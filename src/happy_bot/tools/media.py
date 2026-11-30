@@ -264,7 +264,11 @@ def play_music(arguments: dict[str, Any]) -> str:
     tracks = _music_matches(words, folder)
     if not tracks:
         return f"Nothing in {folder} matches '{' '.join(words)}'. A music service can be connected as a tool."
-    playlist = _write_playlist(tracks, "assistant-now-playing", Path(tempfile.gettempdir()))
+    from ..runtime_paths import ensure_runtime_root
+    with tempfile.NamedTemporaryFile(prefix="playlist-", suffix=".m3u", dir=ensure_runtime_root(),
+                                     mode="w", encoding="utf-8", delete=False) as output:
+        output.write("#EXTM3U\n" + "".join(f"{track}\n" for track in tracks))
+        playlist = Path(output.name)
     from ..desktop_actions import open_location
 
     open_location(str(playlist))
@@ -274,7 +278,11 @@ def play_music(arguments: dict[str, Any]) -> str:
 def _write_playlist(tracks: list[Path], name: str, folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{re.sub(r'[^A-Za-z0-9 _-]', '', name).strip() or 'playlist'}.m3u"
-    path.write_text("#EXTM3U\n" + "".join(f"{track}\n" for track in tracks), encoding="utf-8")
+    try:
+        with path.open("x", encoding="utf-8") as output:
+            output.write("#EXTM3U\n" + "".join(f"{track}\n" for track in tracks))
+    except FileExistsError as error:
+        raise ToolFailure(f"{path} already exists. Choose another playlist name.") from error
     return path
 
 

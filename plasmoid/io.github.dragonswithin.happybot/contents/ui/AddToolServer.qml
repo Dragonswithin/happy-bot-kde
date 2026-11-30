@@ -13,7 +13,7 @@ import org.kde.kirigami as Kirigami
 import "commandLine.js" as CommandLine
 
 /**
- * Form in SetupTools.qml for connecting a tool server (an MCP server) that
+ * Form on Settings → Advanced (AdvancedTools.qml) for connecting a tool server (an MCP server) that
  * the scan did not find: a name, the command that starts it (one line, split
  * by commandLine.js) or, for one reached over HTTP, its web address, and
  * whether it only looks things up. Its environment, allowed tools and role
@@ -43,7 +43,7 @@ ColumnLayout {
         text: i18n("Name:")
     }
 
-    QQC2.TextField {
+    ThemedControls.TextField {
         id: name
         Layout.fillWidth: true
         placeholderText: i18n("For example notes-search")
@@ -62,13 +62,13 @@ ColumnLayout {
         text: i18n("Start command or web address:")
     }
 
-    QQC2.TextField {
+    ThemedControls.TextField {
         id: commandLine
         Layout.fillWidth: true
         placeholderText: i18n("For example npx -y some-mcp-server, or https://example.com/mcp")
     }
 
-    QQC2.CheckBox {
+    SetupCheckBox {
         id: readOnly
         text: i18n("This server only reads information")
     }
@@ -82,7 +82,7 @@ ColumnLayout {
         text: i18n("The tool's own instructions give this command or address. API keys go in its Environment (or Headers, for an address) after adding it.")
     }
 
-    QQC2.Button {
+    ThemedControls.Button {
         text: i18n("Connect")
         icon.name: "list-add"
         enabled: form.serverName.length > 0 && !form.nameTaken && form.words.length > 0

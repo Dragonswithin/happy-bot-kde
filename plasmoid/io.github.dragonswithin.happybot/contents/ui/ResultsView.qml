@@ -26,12 +26,16 @@ import org.kde.plasma.extras as PlasmaExtras
  *   matches, scrolling, with an "Ask Happy Bot to find" row pinned below
  *   them). The panel bar's own results show above the bar instead
  *   (PanelResults.qml), never here.
- * - ARTICLE while `session.article` is set (an offline Wikipedia article
- *   opened from "Search the web"'s Wikipedia results): ArticleView.qml. Back returns to the
+ * - ARTICLE while `session.article` is set (an offline library page
+ *   opened from "Search the web"'s offline results): ArticleView.qml. Back returns to the
  *   matches; "Ask about this" starts a request about the article.
  * - SYSTEM while `session.showingSystem` is true (the start screen's
  *   System info button): SystemInfoView.qml, which fills the body and
  *   scrolls. Back or Escape returns to the start screen.
+ * - PICTURES while `session.showingPictures` is true (the start screen's
+ *   "Make a picture" button): MakePicture.qml, whose "Set up picture
+ *   making…" opens the wizard's Image generation step. Back or Escape
+ *   returns to the start screen.
  * - FIX while `session.fixing` is set (the "Fix selected text" shortcut):
  *   SelectionFixCard.qml, the selected text with its rewrite buttons and
  *   the result. The field then takes an instruction for the text (main.qml),
@@ -39,9 +43,19 @@ import org.kde.plasma.extras as PlasmaExtras
  * - ASSISTANT otherwise: the welcome screen or the conversation,
  *   whose rows are TranscriptEntry.qml. It sizes to its content up to
  *   `heightInGridUnits` and then scrolls, keeping the newest part in view.
+ *   The welcome becomes the setup wizard's theme step (AssistantWelcome.qml
+ *   `firstRun`) while no model is chosen and setup was not skipped, or
+ *   after `openSetup` (`revisitingSetup`); its "Start setup" opens
+ *   FirstRunSetup.qml in its place (`firstRunWizardOpen`).
  *
- * The arrow beside the composer opens the saved conversations drawer.
- * Selecting a row resumes that chat, including its in-session draft.
+ * The conversations drawer slides out to the left of the chat when the user
+ * presses its handle, a small arrow tab centred on the chat's left edge
+ * (`drawerHandle`); the handle, or Escape, slides it back (`toggleDrawer`;
+ * `drawerStandIn` catches a second click made without moving the mouse,
+ * which Wayland reports at the handle's old place). It stays closed
+ * until opened. Selecting a row resumes that chat, including its in-session
+ * draft. In a chat, the Back button (`backButton`) returns to the start
+ * screen, as it does from every other view.
  *
  * ResultsPopup.qml wraps this in the popup window; keeping the content in
  * its own item lets it be rendered and checked outside Plasma. `session` is
@@ -94,23 +108,33 @@ AssistantSurface {
     readonly property bool fixVisible: session.fixing !== null
     readonly property bool articleVisible: !fixVisible && session.article !== null
     readonly property bool tasksVisible: !fixVisible && !articleVisible && session.showingTasks
+    readonly property bool picturesVisible: !fixVisible && !articleVisible && session.showingPictures
     readonly property bool systemVisible: !fixVisible && !articleVisible && session.showingSystem
-    readonly property bool filesVisible: !fixVisible && !articleVisible && !systemVisible && !tasksVisible && (hasHits || hasSearchError || session.finding
+    readonly property bool filesVisible: !fixVisible && !articleVisible && !systemVisible && !tasksVisible && !picturesVisible && (hasHits || hasSearchError || session.finding
         || session.searchedText.length > 0)
     readonly property bool conversationVisible: !filesVisible && !fixVisible && !articleVisible && !systemVisible && !tasksVisible
+        && !picturesVisible
     readonly property bool welcomeVisible: conversationVisible && !helpVisible && (session.chatParked || session.entries.count === 0)
     property bool historyOpen: false
     Shortcut {
         sequence: "Escape"
         enabled: view.historyOpen && view.sidebarVisible && !!view.Window.window?.active
         onActivated: {
-            view.parkChat();
+            view.historyOpen = false;  // Escape closes the drawer; the chat stays
             view.focusInput();
         }
     }
-    readonly property bool chatNavigationVisible: conversationVisible && !helpVisible
+    property bool firstRunWizardOpen: false
+    property bool revisitingSetup: false
+    readonly property bool setupAvailable: session.uiLoaded && session.status !== "offline"
+    readonly property bool firstRunVisible: welcomeVisible && setupAvailable
+        && (revisitingSetup || (session.needsSetup && session.ui.first_run_skipped !== true))
+    // The conversations drawer belongs to chats and to Make a picture, whose sessions it also lists.
+    readonly property bool chatNavigationVisible: (conversationVisible || picturesVisible) && !helpVisible && !firstRunVisible
+        && !firstRunWizardOpen
     onChatNavigationVisibleChanged: if (!chatNavigationVisible) historyOpen = false
-    readonly property bool sidebarVisible: chatNavigationVisible && (historyOpen || (!welcomeVisible && session.hasTranscript))
+    // The conversation list is a drawer: open only while the user has it open (its handle, `drawerHandle`).
+    readonly property bool sidebarVisible: chatNavigationVisible && historyOpen
     readonly property var drawerChats: {
         const rows = session.history.slice();
         const id = session.conversationId;
@@ -144,6 +168,23 @@ AssistantSurface {
         if (!session.chatParked || inputText)
             session.saveChatDraft(session.chatParked ? "" : session.conversationId, inputText);
     }
+    // Slide the conversations drawer out or back (its handle, `drawerHandle`, and `drawerStandIn`).
+    function toggleDrawer() {
+        const from = drawerHandle.mapToItem(drawerStandIn.parent, 0, 0);
+        drawerStandIn.x = from.x;
+        drawerStandIn.y = from.y;
+        drawerStandIn.width = drawerHandle.width;
+        drawerStandIn.height = drawerHandle.height;
+        drawerStandIn.pointerAt = drawerPointer.point.position;
+        drawerStandIn.armed = drawerPointer.hovered;
+        if (sidebarVisible) {
+            historyOpen = false;
+        } else {
+            historyOpen = true;
+            session.refreshHistory();
+        }
+    }
+
     function parkChat() {
         historyOpen = false;
         ++session.conversationLoad;
@@ -154,6 +195,21 @@ AssistantSurface {
         if (!session.replacing) session.stopFixing();
         clearInput();
     }
+    /** "Setup wizard…" (the right-click menus, `happy-bot app setup`): park the chat so the welcome
+     *  shows, then show the wizard's first step; a wizard already open keeps its place. With `step`
+     *  (Settings' Setup page, `happy-bot app setup --step`), the wizard opens on that step. */
+    function openSetup(step = "") {
+        parkChat();
+        if (step) {
+            setupStep = "";
+            setupStep = step;  // a change, even when asked for the same step again
+            firstRunWizardOpen = true;
+        } else if (!firstRunWizardOpen) {
+            revisitingSetup = true;
+        }
+        welcomeArea.contentY = 0;
+    }
+    property string setupStep: ""  // the step the wizard should show (FirstRunSetup.qml `step`)
     function resumeChat(id) {
         rememberInput();
         if (!id && !session.busy && session.conversationId) {
@@ -168,12 +224,31 @@ AssistantSurface {
         focusInput();
     }
     readonly property int sidebarWidth: Kirigami.Units.gridUnit * 15
+    // The width the conversation list takes in the window now (its item below), for the windows that keep the
+    // chat still while it slides out (PositionedWindow.qml `leftExtra`).
+    readonly property int sidebarShownWidth: sidebarVisible ? sidebarWidth : 0
+    // The chat's own width, without the list. It never changes as the list opens or closes, so where the
+    // chat starts can be worked out from it at any moment, even half way through that change.
+    readonly property int mainWidth: Kirigami.Units.gridUnit * widthInGridUnits
     readonly property string query: inputText.trim()
     readonly property bool webStartVisible: filesVisible && session.finder === "web" && !query.length
+    property string setupFeature: ""
+    onFilesVisibleChanged: if (!filesVisible) setupFeature = ""
+    Connections {
+        target: view.session
+        function onFinderChanged() { view.setupFeature = ""; }
+    }
+    function finishSearchSetup() {
+        setupFeature = "";
+        session.refreshStatus();
+        if (query) session.search(query);
+        else session.showRecent();
+        focusInput();
+    }
     property int webStartIndex: -1
     onWebStartVisibleChanged: webStartIndex = -1
     readonly property int maximumHeight: Kirigami.Units.gridUnit * heightInGridUnits
-    readonly property bool fullSizeTool: session.finding || articleVisible || systemVisible || tasksVisible
+    readonly property bool fullSizeTool: firstRunWizardOpen || session.finding || articleVisible || systemVisible || tasksVisible || picturesVisible
         || helpVisible || (conversationVisible && !welcomeVisible && session.helpChat)
     readonly property real contentHeight: fixVisible
         ? fixCard.naturalHeight + inset * 2
@@ -233,8 +308,11 @@ AssistantSurface {
     signal resultActivated(var hit)
     signal fileActionRequested(var hit, string action)
 
-    readonly property bool choosingFiles: attachmentPicker.visible
     Dialogs.FileDialog {
+        // A chooser is an ordinary window: belong to Happy Bot's own window, and let it step below
+        // the chooser while open (PositionedWindow.qml). Not set by default for a dialog inside an item.
+        parentWindow: view.Window.window
+        onVisibleChanged: parentWindow?.chooserVisible?.(visible)
         id: attachmentPicker
         objectName: "attachmentPicker"
         title: i18n("Attach files")
@@ -280,11 +358,13 @@ AssistantSurface {
 
     // The selected match's row answers this by opening its own menu.
     function openSelectedMenu() {
+        if (setupFeature) return;
         if (webStartVisible) webStart.openSelectedMenu();
         else fileResults.openSelectedMenu();
     }
 
     function moveInField(delta) {
+        if (setupFeature) return;
         if (webStartVisible)
             webStartIndex = Math.max(-1, Math.min(webStart.itemCount - 1, webStartIndex + delta));
         else
@@ -292,6 +372,7 @@ AssistantSurface {
     }
 
     function acceptField() {
+        if (setupFeature) return;
         if (webStartVisible) webStart.activateSelected();
         else accepted(query);
     }
@@ -306,12 +387,16 @@ AssistantSurface {
         id: viewHeadingRow
 
         readonly property var heading: {
+            if (view.firstRunWizardOpen)
+                return { text: i18n("Happy Bot setup"), icon: view.assistantIcon };
             if (view.fixVisible)
                 return { text: i18n("Fix selected text"), icon: "document-edit" };
             if (view.articleVisible)
-                return { text: i18n("Wikipedia"), icon: "documentation" };
+                return { text: view.session.article?.shelf || i18n("Offline library"), icon: "documentation" };
             if (view.tasksVisible)
                 return { text: i18n("Tasks"), icon: "view-task" };
+            if (view.picturesVisible)
+                return { text: i18n("Make a picture"), icon: "draw-brush" };
             if (view.systemVisible)
                 return { text: i18n("System info"), icon: "speedometer" };
             if (view.filesVisible) {
@@ -362,7 +447,7 @@ AssistantSurface {
                 font.weight: Font.DemiBold
             }
 
-            PlasmaComponents3.BusyIndicator {
+            ThemedControls.BusyIndicator {
                 running: view.conversationVisible && view.session.busy
                 visible: running
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
@@ -377,7 +462,7 @@ AssistantSurface {
                 opacity: 0.7
             }
 
-            PlasmaComponents3.ToolButton {
+            ThemedControls.ToolButton {
                 text: i18n("Stop")
                 visible: view.session.busy && view.conversationVisible
                 onClicked: view.session.cancel()
@@ -388,14 +473,16 @@ AssistantSurface {
                 visible: view.backAtTop
             }
 
-            PlasmaComponents3.ToolButton {
+            ThemedControls.ToolButton {
                 objectName: "windowPin"
                 Layout.preferredHeight: Kirigami.Units.gridUnit * 1.5
                 icon.name: "pin"
                 text: checked ? i18n("Unpin window") : i18n("Pin window")
                 display: QQC2.AbstractButton.IconOnly
                 checkable: true
-                checked: view.windowPinned
+                // A click toggles `checked` itself, which would end a plain binding; this one keeps the
+                // button on `windowPinned` when the window unpins on its own (`popupHidden`).
+                Binding on checked { value: view.windowPinned }
                 onClicked: view.windowPinned = checked
                 AssistantToolTip {
                     nativeLook: view.nativeLook
@@ -405,7 +492,7 @@ AssistantSurface {
                 }
             }
 
-            PlasmaComponents3.ToolButton {
+            ThemedControls.ToolButton {
                 Layout.preferredHeight: Kirigami.Units.gridUnit * 1.5
                 objectName: "assistantClose"
                 icon.name: "window-close"
@@ -440,14 +527,16 @@ AssistantSurface {
         }
     }
 
-    PlasmaComponents3.ToolButton {
+    ThemedControls.ToolButton {
         id: backButton
         objectName: "assistantBack"
         parent: view.backAtTop ? topBackSlot : view.fieldAtBottom ? composer : bottomRow
         Layout.row: 0
         Layout.column: 0
-        visible: view.session.finding || view.fixVisible || view.systemVisible || view.tasksVisible
-            || view.helpVisible || view.articleVisible
+        // In a chat, Back returns to the start screen (the chat is kept, and listed in the drawer).
+        readonly property bool inChat: view.conversationVisible && !view.welcomeVisible
+        visible: view.session.finding || view.fixVisible || view.systemVisible || view.tasksVisible || view.picturesVisible
+            || view.helpVisible || view.articleVisible || inChat
         icon.name: "go-previous"
         text: i18n("Back")
         AssistantToolTip {
@@ -465,6 +554,8 @@ AssistantSurface {
                 view.session.stopFixing();
             } else if (view.tasksVisible) {
                 if (!tasksPage.back()) view.session.stopFinding();
+            } else if (view.picturesVisible) {
+                view.session.stopFinding();
             } else if (view.systemVisible) {
                 if (!systemInfo.back()) view.session.closeSystemInfo();
             } else if (view.articleVisible) {
@@ -473,6 +564,9 @@ AssistantSurface {
                 }
             } else if (view.session.finding) {
                 view.session.stopFinding();
+            } else if (inChat) {
+                view.parkChat();
+                view.focusInput();
             }
         }
     }
@@ -496,7 +590,7 @@ AssistantSurface {
         // but the field (tests/tst_FieldSide.qml).
         y: view.fieldAtBottom ? view.height - height : viewHeadingRow.height
         height: implicitHeight
-        implicitHeight: composer.implicitHeight + composer.anchors.topMargin + composer.anchors.bottomMargin
+        implicitHeight: view.firstRunWizardOpen ? 0 : composer.implicitHeight + composer.anchors.topMargin + composer.anchors.bottomMargin
 
         GridLayout {
             id: composer
@@ -506,31 +600,6 @@ AssistantSurface {
             anchors.leftMargin: view.inset + Math.max(0, view.width - Kirigami.Units.gridUnit * view.widthInGridUnits)
             anchors.rightMargin: view.inset
             columnSpacing: Kirigami.Units.largeSpacing
-
-            PlasmaComponents3.ToolButton {
-                Layout.row: 0
-                Layout.column: 1
-                visible: view.chatNavigationVisible
-                icon.name: view.sidebarVisible ? "go-next" : "go-previous"
-                text: view.sidebarVisible ? i18n("Return to start screen") : i18n("Previous chats")
-                display: QQC2.AbstractButton.IconOnly
-                checked: view.sidebarVisible
-                Accessible.name: text
-                onClicked: {
-                    if (view.sidebarVisible) {
-                        view.parkChat();
-                        view.focusInput();
-                    } else {
-                        view.historyOpen = true;
-                        view.session.refreshHistory();
-                    }
-                }
-                AssistantToolTip {
-                    accent: view.accent
-                    text: parent.text
-                    visible: parent.hovered || parent.visualFocus
-                }
-            }
 
             AttachmentTray {
                 Layout.row: 1
@@ -543,6 +612,8 @@ AssistantSurface {
 
             PlasmaExtras.SearchField {
                 id: field
+                objectName: "assistantSearchField"
+                visible: !view.firstRunVisible && !view.firstRunWizardOpen
                 readOnly: !!view.session.loadingChatId
                 Layout.row: 0
                 Layout.column: 2
@@ -572,7 +643,7 @@ AssistantSurface {
                     spacing: Kirigami.Units.smallSpacing
                     LayoutMirroring.enabled: field.effectiveHorizontalAlignment === TextInput.AlignRight
 
-                    component FieldButton: PlasmaComponents3.ToolButton {
+                    component FieldButton: ThemedControls.ToolButton {
                         height: fieldButtons.height
                         width: implicitHeight
                         focusPolicy: Qt.TabFocus
@@ -635,7 +706,7 @@ AssistantSurface {
                 Keys.onDownPressed: view.moveInField(1)
                 Keys.onUpPressed: view.moveInField(-1)
                 Keys.onTabPressed: event => {
-                    if (view.webStartVisible) event.accepted = false;
+                    if (view.webStartVisible || view.setupFeature || view.firstRunWizardOpen) event.accepted = false;
                     else view.completeRequested();
                 }
                 // The Menu key (or Shift+F10) opens the selected match's actions, as a right-click does.
@@ -647,8 +718,10 @@ AssistantSurface {
                     }
                 }
                 Keys.onEscapePressed: {
-                    if (view.historyOpen) {
-                        view.parkChat();
+                    if (view.setupFeature) {
+                        view.setupFeature = "";
+                    } else if (view.historyOpen) {
+                        view.historyOpen = false;
                     } else if (text.length > 0) {
                         text = "";
                     } else if (view.helpVisible) {
@@ -660,6 +733,8 @@ AssistantSurface {
                         view.session.closeArticle();
                     } else if (view.tasksVisible) {
                         if (!tasksPage.back()) view.session.stopFinding();
+                    } else if (view.picturesVisible) {
+                        view.session.stopFinding();
                     } else if (view.systemVisible) {
                         if (!systemInfo.back()) view.session.closeSystemInfo();
                     } else if (view.session.finding) {
@@ -674,6 +749,8 @@ AssistantSurface {
                 Layout.row: 0
                 Layout.column: 3
                 spacing: Kirigami.Units.smallSpacing
+                // Not on setup's start screen or in the wizard: there is nothing to send yet, as with the field.
+                visible: !view.firstRunVisible && !view.firstRunWizardOpen
 
                 ModelPicker {
                     nativeLook: view.nativeLook
@@ -700,8 +777,10 @@ AssistantSurface {
         kind: view.session.nudges?.[0] || ""
         needsSetup: view.session.needsSetup
         accent: view.accent
+        // Never over setup (its theme step or the wizard): a nudge is about the computer, not about setting up.
         visible: suggestion !== null && view.conversationVisible && !view.helpVisible && !view.session.busy && !view.session.listening
                  && !view.session.pendingApprovals && view.inputText.length === 0
+                 && !view.firstRunVisible && !view.firstRunWizardOpen
         height: visible ? implicitHeight : 0
         onChosen: message => view.askRequested(message)
         onSetupRequested: view.settingsRequested()
@@ -730,7 +809,9 @@ AssistantSurface {
             clip: true
             color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.alpha(view.accent, 0.065))
             property real reveal: 0
-            x: (reveal - 1) * width
+            // Start just inside the window's 1-pixel border (AssistantSurface.qml), which a child would
+            // otherwise paint over: the drawer's fill hid the window's left edge.
+            x: view.border.width + (reveal - 1) * width
             NumberAnimation on reveal {
                 running: sidebar.visible
                 from: 0; to: 1
@@ -741,7 +822,8 @@ AssistantSurface {
 
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: Math.min(parent.width * 0.4, view.sidebarWidth)
+            width: Math.max(0, view.sidebarShownWidth - view.border.width)  // its right edge stays where the
+                                                                           // windows keep the chat still
             visible: view.sidebarVisible
 
             PlasmaComponents3.Label {
@@ -797,10 +879,19 @@ AssistantSurface {
                                         : saved.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.07) : "transparent"
                                     border.color: saved.visualFocus ? view.accent : "transparent"
                                 }
-                                Accessible.name: i18n("Conversation: %1", modelData.title)
-                                highlighted: modelData.id === view.session.conversationId
-                                enabled: !view.session.busy || modelData.id === view.session.conversationId
-                                onClicked: view.resumeChat(modelData.id)
+                                // A picture session (Make a picture) opens there; a chat opens here.
+                                readonly property bool pictures: modelData.kind === "pictures"
+                                Accessible.name: pictures ? i18n("Pictures: %1", modelData.title) : i18n("Conversation: %1", modelData.title)
+                                highlighted: pictures ? view.picturesVisible && modelData.id === view.session.pictureSession
+                                                      : !view.picturesVisible && modelData.id === view.session.conversationId
+                                enabled: pictures || !view.session.busy || modelData.id === view.session.conversationId
+                                onClicked: {
+                                    if (pictures) {
+                                        view.session.showPictures(modelData.id);  // the drawer stays as it is
+                                    } else {
+                                        view.resumeChat(modelData.id);
+                                    }
+                                }
                                 AssistantToolTip {
                                     nativeLook: view.nativeLook
                                     accent: view.accent
@@ -812,7 +903,7 @@ AssistantSurface {
                                     spacing: Kirigami.Units.smallSpacing
 
                                     Kirigami.Icon {
-                                        source: "dialog-messages"
+                                        source: saved.pictures ? "draw-brush" : "dialog-messages"
                                         Layout.alignment: Qt.AlignTop
                                         Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                         Layout.preferredHeight: Kirigami.Units.iconSizes.small
@@ -844,7 +935,7 @@ AssistantSurface {
                                         }
                                     }
 
-                                    PlasmaComponents3.ToolButton {
+                                    ThemedControls.ToolButton {
                                         icon.name: "pin"
                                         text: saved.modelData.pinned ? i18n("Unpin") : i18n("Pin: keep it at the top and never expire it")
                                         display: QQC2.AbstractButton.IconOnly
@@ -862,9 +953,9 @@ AssistantSurface {
                                         onToggled: view.session.pinConversation(saved.modelData.id, checked)
                                     }
 
-                                    PlasmaComponents3.ToolButton {
+                                    ThemedControls.ToolButton {
                                         icon.name: "edit-delete"
-                                        text: i18n("Delete this conversation")
+                                        text: saved.pictures ? i18n("Delete these pictures") : i18n("Delete this conversation")
                                         display: QQC2.AbstractButton.IconOnly
                                         visible: !!saved.modelData.updated && (saved.hovered || saved.highlighted)
                                         Layout.preferredWidth: Kirigami.Units.iconSizes.medium
@@ -892,21 +983,120 @@ AssistantSurface {
             }
         }
 
+        // The drawer's handle: a small arrow tab, centred on the chat's left edge (or the drawer's right edge
+        // while it is open). It slides the conversation list out to the left and back; nothing else.
+        ThemedControls.ToolButton {
+            id: drawerHandle
+            objectName: "drawerHandle"
+            z: 3
+            visible: view.chatNavigationVisible
+            // Clear of the window's rounded border; the same gap open or closed, so the handle stays put.
+            readonly property int edgeGap: Kirigami.Units.smallSpacing
+            x: (view.sidebarVisible ? sidebar.width : 0) + edgeGap
+            anchors.verticalCenter: content.verticalCenter
+            width: Kirigami.Units.gridUnit
+            height: Kirigami.Units.gridUnit * 3
+            leftPadding: 0
+            rightPadding: 0
+            icon.name: view.sidebarVisible ? "go-next" : "go-previous"
+            icon.width: Kirigami.Units.iconSizes.small
+            icon.height: Kirigami.Units.iconSizes.small
+            display: QQC2.AbstractButton.IconOnly
+            text: view.sidebarVisible ? i18n("Hide conversations") : i18n("Show conversations")
+            Accessible.name: text
+            onClicked: view.toggleDrawer()
+            AssistantToolTip {
+                accent: view.accent
+                text: parent.text
+                visible: parent.hovered || parent.visualFocus
+            }
+        }
+
+        // Wayland gives a click no position of its own: the app uses the last pointer position the compositor
+        // sent, measured from the window's corner. The drawer grows or shrinks the window on its left, which
+        // moves that corner, so a click with the mouse held still lands where the handle was, not where it is.
+        // This stand-in keeps the handle's old place until the pointer next moves (`drawerPointer`), so a
+        // second click without moving the mouse still toggles the drawer. If the compositor does report the
+        // new position, the stand-in turns itself off at once.
+        MouseArea {
+            id: drawerStandIn
+            objectName: "drawerStandIn"
+            property bool armed: false
+            property point pointerAt
+            z: 4
+            visible: armed && drawerHandle.visible
+            acceptedButtons: Qt.LeftButton
+            onClicked: view.toggleDrawer()
+        }
+        HoverHandler {
+            id: drawerPointer
+            onPointChanged: {
+                const at = point.position;
+                if (drawerStandIn.armed && (Math.abs(at.x - drawerStandIn.pointerAt.x) > 0.5
+                        || Math.abs(at.y - drawerStandIn.pointerAt.y) > 0.5))
+                    drawerStandIn.armed = false;
+            }
+            onHoveredChanged: if (!hovered) drawerStandIn.armed = false
+        }
+
         // --- files or conversation -----------------------------------------
         Item {
             id: content
 
+            // Room for the drawer's handle on the left, so it never covers the chat.
+            anchors.leftMargin: drawerHandle.visible ? drawerHandle.width + drawerHandle.edgeGap : 0
             anchors.left: view.sidebarVisible ? sidebar.right : parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
 
+            Flow {
+                id: setupActions
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: view.inset
+                anchors.rightMargin: view.inset
+                spacing: Kirigami.Units.smallSpacing
+                visible: view.filesVisible && view.session.finding && !view.setupFeature
+                ThemedControls.Button {
+                    objectName: "setUpFinder"
+                    readonly property bool web: view.session.finder === "web"
+                    visible: !!view.session.searchSetup && (!view.session.searchSetup[web ? "web_search" : "file_search"] || view.hasSearchError)
+                    text: web ? i18n("Set up web search…") : i18n("Set up file search…")
+                    icon.name: "configure"
+                    onClicked: view.setupFeature = web ? "web_search" : "file_search"
+                }
+                ThemedControls.Button {
+                    objectName: "setUpLibrary"
+                    visible: !!view.session.searchSetup && view.session.finder === "web" && !view.session.libraryReady
+                    text: i18n("Set up the offline library…")
+                    icon.name: "documentation"
+                    onClicked: view.setupFeature = "library"
+                }
+            }
+
+            Loader {
+                anchors.fill: parent
+                active: !!view.setupFeature && view.filesVisible
+                visible: active
+                sourceComponent: FinderSetup {
+                    popup: view
+                    feature: view.setupFeature
+                    session: view.session
+                    onDone: view.finishSearchSetup()
+                    onDismissed: { view.setupFeature = ""; view.focusInput(); }
+                }
+            }
+
             FileResults {
                 id: fileResults
                 popup: view
 
-                anchors.fill: parent
-                visible: view.filesVisible && !view.webStartVisible
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: setupActions.visible ? setupActions.bottom : parent.top
+                anchors.bottom: parent.bottom
+                visible: view.filesVisible && !view.webStartVisible && !view.setupFeature
                 session: view.session
                 query: view.query
                 selectedIndex: view.selectedIndex
@@ -920,8 +1110,11 @@ AssistantSurface {
             WebStartPage {
                 id: webStart
                 popup: view
-                anchors.fill: parent
-                visible: view.webStartVisible
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: setupActions.visible ? setupActions.bottom : parent.top
+                anchors.bottom: parent.bottom
+                visible: view.webStartVisible && !view.setupFeature
                 sites: view.session.webStartData.sites ?? []
                 searches: view.session.webStartData.searches ?? []
                 historyEnabled: view.session.webStartData.history_enabled ?? view.session.ui.search_history ?? false
@@ -989,6 +1182,37 @@ AssistantSurface {
                         y: view.inset
                         width: tasksFlick.width - view.inset * 2
                         onDraftChanged: tasksFlick.contentY = 0
+                    }
+                }
+            }
+
+            PopupScrollView {  // the start screen's "Make a picture" (MakePicture.qml)
+                popup: view
+                anchors.fill: parent
+                visible: view.picturesVisible
+                QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+
+                Flickable {
+                    acceptedButtons: Qt.NoButton
+                    contentWidth: width
+                    contentHeight: picturesPage.implicitHeight + view.inset * 2
+                    flickableDirection: Flickable.VerticalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+
+                    MakePicture {
+                        id: picturesPage
+                        objectName: "assistantPictures"
+                        visible: view.picturesVisible
+                        session: view.session
+                        nativeLook: view.nativeLook
+                        accent: view.accent
+                        x: view.inset
+                        y: view.inset
+                        width: parent.width - view.inset * 2
+                        onSetupRequested: { view.session.stopFinding(); view.openSetup("pictures"); }
+                        sessionId: view.session.pictureSession
+                        onSessionStarted: id => { view.session.pictureSession = id; view.session.refreshHistory(); }
                     }
                 }
             }
@@ -1067,7 +1291,7 @@ AssistantSurface {
                         onLinkActivated: link => view.hitActivated(link)
                         onAskRequested: title => {
                             view.session.stopFinding();
-                            view.setInput(i18n("About the Wikipedia article “%1”: ", title));
+                            view.setInput(i18n("About the %1 article “%2”: ", view.session.article?.shelf || i18n("offline library"), title));
                             view.focusInput();
                         }
                     }
@@ -1177,21 +1401,19 @@ AssistantSurface {
                             width: parent.width
                             visible: view.session.helpChat && !view.session.busy && view.session.hasTranscript
                             spacing: Kirigami.Units.smallSpacing
-                            PlasmaComponents3.Button {
+                            ThemedControls.Button {
                                 text: i18n("Next step")
-                                visible: view.session.walkthrough
                                 onClicked: view.askRequested(text)
                             }
-                            PlasmaComponents3.Button {
+                            ThemedControls.Button {
                                 text: i18n("I don’t see that")
-                                visible: view.session.walkthrough
                                 onClicked: {
                                     if (!view.inputText.trim()) view.setInput(text);
                                     view.session.captureForHelp();
                                     view.focusInput();
                                 }
                             }
-                            PlasmaComponents3.Button {
+                            ThemedControls.Button {
                                 text: i18n("Update screenshot")
                                 icon.name: "camera-photo"
                                 onClicked: { view.session.captureForHelp(); view.focusInput(); }
@@ -1208,19 +1430,32 @@ AssistantSurface {
                 visible: view.conversationVisible && view.helpVisible
                 session: view.session
                 onFocusQuestion: view.focusInput()
-                onExplainRequested: {
-                    if (!view.inputText.trim()) view.setInput(i18n("What does this error mean and how can I fix it?"));
-                    view.focusInput();
+            }
+
+            Loader {
+                active: view.firstRunWizardOpen && view.welcomeVisible
+                anchors.fill: parent
+                anchors.margins: view.inset
+                sourceComponent: FirstRunSetup {
+                    session: view.session
+                    step: view.setupStep
+                    wizardAccent: view.accent
+                    nativeLook: view.nativeLook
+                    onReturned: view.firstRunWizardOpen = false
+                    onFinished: {
+                        view.revisitingSetup = false;
+                        view.firstRunWizardOpen = false;
+                        view.session.refreshStatus();
+                    }
                 }
             }
 
             PopupScrollView {
                 popup: view
                 anchors.fill: parent
-                visible: view.welcomeVisible
+                visible: view.welcomeVisible && !view.firstRunWizardOpen
 
-                Flickable {
-
+                contentItem: Flickable {
                     acceptedButtons: Qt.NoButton
                     id: welcomeArea
                     contentWidth: width
@@ -1229,6 +1464,34 @@ AssistantSurface {
 
                     AssistantWelcome {
                         id: welcome
+                        needsModel: view.session.needsSetup && view.session.status !== "offline"
+                        setupAvailable: view.setupAvailable
+                        revisitingSetup: view.revisitingSetup
+                        onSetupLeft: {
+                            view.revisitingSetup = false;
+                            view.focusInput();
+                        }
+                        firstRun: view.firstRunVisible
+                        nativeLook: view.nativeLook
+                        onThemeChosen: changes => {
+                            const theme = changes.robot_mascot === false ? "wand" : changes.robot_style;
+                            const sounds = {};
+                            for (const event of Object.keys(view.session.ui.event_sounds || {}))
+                                sounds[event] = {theme};
+                            welcome.savingTheme = true;
+                            welcome.themeError = "";
+                            view.session.request("POST", "/ui", {changes: Object.assign({event_sounds: sounds}, changes)}, data => {
+                                view.session.ui = data.ui;
+                                welcome.savingTheme = false;
+                            }, data => {
+                                welcome.savingTheme = false;
+                                welcome.themeError = data.error || i18n("Could not save the theme. Choose it again to retry.");
+                            });
+                        }
+                        onSetupChosen: {
+                            view.firstRunWizardOpen = true;
+                            welcomeArea.contentY = 0;
+                        }
                         locatingApplication: view.session.locatingApplication
                         x: view.inset
                         y: Kirigami.Units.smallSpacing
@@ -1244,9 +1507,10 @@ AssistantSurface {
                             view.setInput("");
                             view.focusInput();
                         }
-                        buttons: view.session.ui.start_screen || ["files", "web", "help"]
+                        buttons: firstRun ? [] : (view.session.ui.start_screen || ["files", "web", "help"])
                         onTasksChosen: view.session.showTasks()
                         onSystemInfoChosen: view.session.showSystemInfo()
+                        onPicturesChosen: view.session.showPictures()
                         onWebSearchChosen: {
                             view.session.startFinding("web");
                             view.setInput("");

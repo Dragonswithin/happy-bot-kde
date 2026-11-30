@@ -6,11 +6,13 @@ import shutil
 import subprocess
 import threading
 
+from .. import tool_storage
 from .registry import RISK_READ, Tool, ToolFailure, object_schema
 
 
 def search(arguments):
     root = Path(str(arguments.get("folder", ""))).expanduser()
+    tool_storage.checked_path(root)
     needle = arguments.get("text")
     if not root.is_absolute() or not root.is_dir() or not isinstance(needle, str) or not needle.strip():
         raise ToolFailure("Choose a project folder and enter the text to find.")
@@ -30,6 +32,10 @@ def search(arguments):
                 data = event["data"]
                 name = data["path"].get("text")
                 if name:
+                    try:
+                        tool_storage.checked_path(root / name)
+                    except tool_storage.PrivateStorageError:
+                        continue
                     matches.append({"path": str(root / name), "line": data["line_number"],
                                     "text": data["lines"].get("text", "").strip()[:160]})
                 if len(matches) == 15:

@@ -15,9 +15,10 @@ import org.kde.plasma.plasmoid
  * The settings the daemon stores (src/happy_bot/settings.py), loaded
  * for one page of the applet's settings dialog, with the page's status line.
  *
- * Every daemon-backed page (ConfigModels.qml, ConfigTools.qml,
- * ConfigBehavior.qml, ConfigHistory.qml) puts one of these at the top of its
- * column and hands it to its sections as their `page`. Sections read
+ * Every daemon-backed settings page (ConfigSetup.qml, ConfigBehavior.qml,
+ * ConfigHistory.qml, ConfigRoutines.qml, ConfigAdvanced.qml) puts one of
+ * these at the top of its column and hands it to its sections as their
+ * `page`; the setup wizard (FirstRunSetup.qml) keeps one too. Sections read
  * `settings`, change them through `save`, show outcomes through `report`, and
  * make other requests through `client`.
  *
@@ -35,27 +36,28 @@ import org.kde.plasma.plasmoid
  * the settings are read again, so other changes show up.
  *
  * The status strip appears while loading and when there is feedback to show.
- * ConfigTools.qml groups the app-wide self-check with the connections it tests.
+ * Settings → Setup (SetupOverview.qml) holds the app-wide self-check.
  */
 ColumnLayout {
     id: store
 
     property var settings: null
     property var effectiveFolders: ({})
+    property var rankedModels: []
     property var terminals: []
     property string suggestedInstructions: ""
     property string message: ""
     property bool messageIsError: false
     property bool offline: false
     readonly property bool ready: settings !== null
-    readonly property alias client: daemon
+    property var client: daemon
 
     visible: !ready || offline || message.length > 0
     spacing: Kirigami.Units.smallSpacing
 
     DaemonClient {
         id: daemon
-        configuredUrl: Plasmoid.configuration.daemonUrl || ""
+        configuredUrl: Plasmoid.configuration?.daemonUrl || ""
     }
 
     Component.onCompleted: reload()
@@ -66,9 +68,10 @@ ColumnLayout {
     }
 
     function reload() {
-        daemon.request("GET", "/settings", null, function(data) {
+        store.client.request("GET", "/settings", null, function(data) {
             if (store.offline) store.report("", false);
             store.offline = false;
+            store.rankedModels = data.ranked_models || [];
             store.settings = data.settings;
             store.effectiveFolders = data.effective_folders || {};
             store.terminals = data.terminals || [];
@@ -79,13 +82,15 @@ ColumnLayout {
         });
     }
 
-    function save(mutate, then) {
+    // `then` runs after a successful save, `failed(message)` after a refused one (both optional), so a form
+    // can also say so beside what was changed.
+    function save(mutate, then, failed) {
         if (!store.settings) {
             return;
         }
         const changed = JSON.parse(JSON.stringify(store.settings));
         mutate(changed);
-        daemon.request("PUT", "/settings", { settings: changed }, function(data) {
+        store.client.request("PUT", "/settings", { settings: changed }, function(data) {
             store.settings = data.settings;
             store.report(i18n("Saved."), false);
             store.reload();
@@ -96,19 +101,21 @@ ColumnLayout {
             store.report(data.error || i18n("That could not be saved"), true);
             // Rebind controls that already show the refused value.
             store.settings = JSON.parse(JSON.stringify(store.settings));
+            if (failed) {
+                failed(data.error || i18n("That could not be saved"));
+            }
         });
     }
 
-    Kirigami.InlineMessage {
+    ClosableMessage {
+        objectName: "settingsMessage"
         Layout.fillWidth: true
-        visible: store.message.length > 0
-        text: store.message
+        message: store.message
         type: store.messageIsError ? Kirigami.MessageType.Error : Kirigami.MessageType.Positive
-        showCloseButton: true
-        onVisibleChanged: if (!visible) store.message = ""
+        onDismissed: store.message = ""
     }
 
-    QQC2.Button {
+    ThemedControls.Button {
         visible: store.offline
         text: i18n("Try again")
         icon.name: "view-refresh"
@@ -117,7 +124,7 @@ ColumnLayout {
 
     RowLayout {
         visible: !store.ready && !store.offline
-        QQC2.BusyIndicator {
+        ThemedControls.BusyIndicator {
             running: parent.visible
             Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
             Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium

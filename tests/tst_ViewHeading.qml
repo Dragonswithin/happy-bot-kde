@@ -41,8 +41,8 @@ Item {
                     success({tasks: savedTasks});
                 } else if (path === "/system/overview") {
                     success({cpu: {model: "Test CPU", cores: 8, percent: 25, load: []},
-                        memory: {used: 100, total: 200}, history: {cpu: [20, 25], memory: [50, 50], receive: [50, 80], send: [20, 40], gpu: {test: [3, 7]}, disk: [42, 61]},
-                        gpus: [{id: "test", name: "Test GPU", busy_percent: 7, memory_used: 25, memory_total: 50, shared_used: 0, shared_total: 75}], network: {interface: "eth0"}, disks: [{mount: "/", total: 200, used: 100}],
+                        memory: {used: 67967000000, total: 100937000000}, history: {cpu: [20, 25], memory: [50, 50], receive: [50, 80], send: [20, 40], gpu: {test: [3, 7]}, disk: [42, 61]},
+                        gpus: [{id: "test", name: "Test GPU", busy_percent: 7, memory_used: 25, memory_total: 50, shared_used: 0, shared_total: 75}], network: {interface: "enp191s0f1np1wide"}, disks: [{mount: "/", total: 200, used: 100}],
                         hardware: {model: "Test workstation", board: "Test board", drives: [{device: "/dev/sda", model: "Test drive", total: 200, rotational: 0}]},
                         os: {name: "Test Linux", logo: "test-linux", version: "1", kernel: "6.0", architecture: "x86_64", desktop: "KDE", session: "wayland"},
                         uptime_seconds: 4500, last_restart: "reboot"});
@@ -142,7 +142,7 @@ Item {
             waitForRendering(view);
             mouseClick(button(view, data.text));
             tryCompare(heading, "text", data.text);
-            verify(!button(view, "Previous chats"));
+            verify(!button(view, "Show conversations"));  // a tool's view has no drawer handle
             verify(!view.sidebarVisible);
             compare(view.gradient, surface);
             compare(view.width, width);
@@ -210,6 +210,19 @@ Item {
             keyClick(Qt.Key_Return);
             tryCompare(session, "chatModel", "Local AI");
             compare(picker.displayText, "Local AI");
+            // Setup has no use for it: hidden in the setup wizard, back afterwards.
+            view.firstRunWizardOpen = true;
+            verify(!picker.visible);
+            view.firstRunWizardOpen = false;
+            verify(picker.visible);
+            const loaded = session.uiLoaded;
+            session.uiLoaded = true;  // setup's start screen needs a running daemon
+            view.revisitingSetup = true;
+            verify(view.firstRunVisible);
+            verify(!picker.visible);
+            view.revisitingSetup = false;
+            session.uiLoaded = loaded;
+            verify(picker.visible);
         }
 
         function test_contextMeterTracksProviderFallbackAndModelSelection() {
@@ -273,6 +286,13 @@ Item {
             }
             verify(memory.visible);
             tryVerify(() => Math.abs(processor.width - processor.height) <= 1);
+            // A long network name stops before the card's arrow; a long memory value shrinks to fit, whole.
+            const networkTitle = findChild(view, "systemTitle-network");
+            verify(networkTitle.truncated);
+            verify(networkTitle.x + networkTitle.width <= networkTitle.parent.width - Kirigami.Units.iconSizes.small);
+            const memoryValue = findChild(view, "systemValue-memory");
+            verify(!memoryValue.truncated);
+            verify(memoryValue.contentWidth <= memoryValue.width + 1);
             const activity = findChild(view, "systemCard-disk-activity");
             verify(activity && activity.visible && activity !== hardware);
             verify(!findChild(view, "systemGraph-hardware").visible);
@@ -352,7 +372,7 @@ Item {
             verify(!view.historyOpen && !view.chatNavigationVisible);
             session.openArticle("Robots", "Robots");
             verify(!view.chatNavigationVisible);
-            compare(heading.text, "Wikipedia");
+            compare(heading.text, "Offline library");  // the archive's own title once the daemon names it
             session.closeArticle();
             compare(heading.text, "Search the web");
             session.stopFinding();
@@ -394,6 +414,39 @@ Item {
             compare(session.entries.count, 1);
         }
 
+        function test_a_picture_session_in_conversations_opens_make_a_picture() {
+            view.parkChat();
+            session.history = [{id: "pics", kind: "pictures", title: "a fox in snow", updated: 2},
+                               {id: "a", title: "Storage", updated: 1}];
+            waitForRendering(view);
+            mouseClick(button(view, "Show conversations"));
+            wait(250);
+            const drawer = findChild(view, "conversationDrawer");
+            tryCompare(drawer, "reveal", 1, 2000);
+            // The drawer stays inside the window's 1-pixel border, and ends where the chat starts.
+            verify(view.border.width >= 1);
+            compare(drawer.x, view.border.width);
+            compare(drawer.x + drawer.width, view.sidebarShownWidth);
+            const row = findChild(view, "conversation-pics");
+            verify(row.pictures);
+            compare(row.Accessible.name, "Pictures: a fox in snow");
+            mouseClick(row);
+            compare(heading.text, "Make a picture");
+            compare(session.pictureSession, "pics");
+            // The drawer stays open on Make a picture, marks the open session, and still opens a chat.
+            verify(view.sidebarVisible);
+            verify(findChild(view, "drawerHandle").visible);
+            verify(row.highlighted);
+            mouseClick(findChild(view, "conversation-a"));
+            verify(!view.picturesVisible);  // the chat (empty here) replaces the picture page
+            verify(view.sidebarVisible);
+            view.historyOpen = false;
+            session.showPictures("");  // reached from the start screen: the handle is there, the drawer closed
+            verify(findChild(view, "drawerHandle").visible && !view.sidebarVisible);
+            session.stopFinding();
+            session.history = [];
+        }
+
         function test_reopenAndResumeDraft() {
             session.conversationId = "a";
             session.history = [{id: "a", title: "Storage", updated: 1}];
@@ -409,16 +462,19 @@ Item {
             compare(heading.text, "Start screen");
             compare(view.inputText, "");
             waitForRendering(view);
-            mouseClick(button(view, "Previous chats"));
+            mouseClick(button(view, "Show conversations"));
             wait(250);
             mouseClick(findChild(view, "conversation-a"));
             compare(heading.text, "Storage");
             compare(view.inputText, "And the second disk?");
-            verify(!findChild(view, "assistantBack").visible);
-            const closeDrawer = button(view, "Return to start screen");
-            compare(closeDrawer.icon.name, "go-next");
-            mouseClick(closeDrawer);
+            compare(findChild(view, "drawerHandle").icon.name, "go-next");
+            // Back, as on every other screen, returns to the start screen from a chat and closes the drawer.
+            const back = findChild(view, "assistantBack");
+            verify(back.visible);
+            mouseClick(back);
             compare(heading.text, "Start screen");
+            verify(!back.visible);
+            verify(!view.sidebarVisible);
             compare(session.entries.count, 1);
             session.busy = true;
             view.resumeChat("a");
@@ -433,43 +489,73 @@ Item {
             verify(!view.sidebarVisible);
             verify(!findChild(view, "conversationDrawer").visible);
             const width = view.width;
-            mouseClick(button(view, "Previous chats"));
+            const handle = findChild(view, "drawerHandle");
+            compare(handle.icon.name, "go-previous");
+            mouseClick(button(view, "Show conversations"));
             verify(view.sidebarVisible);
             wait(250);
             compare(view.width, width + view.sidebarWidth);
             view.popupHidden();
             view.prepareOpen(Date.now());
             verify(!findChild(view, "conversationDrawer").visible);
-            mouseClick(button(view, "Previous chats"));
+            mouseClick(button(view, "Show conversations"));
             wait(250);
             mouseClick(findChild(view, "conversation-context-test"));
             compare(session.conversationId, "context-test");
             verify(view.sidebarVisible);
-            mouseClick(button(view, "Return to start screen"));
+            // The handle only closes the drawer: the chat stays.
+            mouseClick(button(view, "Hide conversations"));
             verify(!view.sidebarVisible);
             compare(view.width, width);
+            compare(session.conversationId, "context-test");
             verify(!session.busy);
         }
 
-        function test_firstMessageOpensCurrentChatInSidebar() {
+        // A click with the mouse held still lands where the handle was (Wayland reuses the last pointer
+        // position): the stand-in left there toggles the drawer back, until the pointer moves.
+        function test_drawerTogglesTwiceWithoutMovingTheMouse() {
+            session.history = [{id: "a", title: "Storage", updated: 1}];
+            waitForRendering(view);
+            const handle = findChild(view, "drawerHandle");
+            const standIn = findChild(view, "drawerStandIn");
+            const spot = handle.mapToItem(view, handle.width / 2, handle.height / 2);
+            mouseMove(view, spot.x, spot.y);
+            mouseClick(view, spot.x, spot.y);
+            verify(view.sidebarVisible);
+            verify(handle.mapToItem(view, 0, 0).x > spot.x);  // the handle moved away from the pointer
+            verify(standIn.visible);
+            mouseClick(view, spot.x, spot.y);
+            verify(!view.sidebarVisible);
+            mouseMove(view, spot.x + 40, spot.y + 40);
+            verify(!standIn.visible);  // a real pointer position turns it off
+            mouseMove(view, spot.x, spot.y);
+            mouseClick(view, spot.x, spot.y);  // the handle is back under the pointer
+            verify(view.sidebarVisible);
+            mouseMove(view, spot.x + 40, spot.y + 40);
+            verify(!standIn.visible);
+            view.historyOpen = false;
+        }
+
+        function test_firstMessageLeavesTheDrawerClosed() {
             const compactWidth = view.width;
             verify(!view.sidebarVisible);
             session.appendEntry("user", "Check storage");
-            verify(view.sidebarVisible);
+            verify(!view.sidebarVisible);  // the drawer opens only from its handle
+            compare(view.width, compactWidth);
             compare(view.drawerChats.length, 1);
             compare(view.drawerChats[0].title, "Check storage");
-            compare(view.width, compactWidth + view.sidebarWidth);
             session.applyEvent({type: "start", conversation_id: "first", title: "Storage check"});
             compare(view.drawerChats[0].id, "first");
-            compare(view.drawerChats[0].title, "Storage check");
             compare(heading.text, "Storage check");
-            session.history = [{id: "first", title: "Storage check", updated: 1}];
-            compare(view.drawerChats.length, 1);
-            view.popupHidden();
-            view.prepareOpen(Date.now());
-            verify(view.sidebarVisible);
             waitForRendering(view);
-            mouseClick(button(view, "Return to start screen"));
+            mouseClick(button(view, "Show conversations"));
+            verify(view.sidebarVisible);
+            compare(view.width, compactWidth + view.sidebarWidth);
+            keyClick(Qt.Key_Escape);  // Escape closes the drawer and keeps the chat
+            verify(!view.sidebarVisible);
+            compare(heading.text, "Storage check");
+            mouseClick(button(view, "Show conversations"));
+            mouseClick(findChild(view, "assistantBack"));
             compare(heading.text, "Start screen");
             verify(!view.sidebarVisible);
             compare(view.width, compactWidth);

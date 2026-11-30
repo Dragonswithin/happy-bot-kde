@@ -2,9 +2,9 @@
 
 ``run_command`` is what makes "control anything" true: whatever has no
 dedicated tool can still be done with a command. Each call is classified by
-``shell_risk.classify_command`` before it runs, so a command that deletes or
-makes an OS-level change waits for the user's approval and everything else
-runs at once.
+``shell_risk.classify_command`` before it runs: a command that deletes or makes an OS-level change is
+``danger`` and waits for the user's approval; one that only reads is ``read`` and one that changes
+something is ``change``, and both run at once under the default approval policy.
 
 The command runs under ``bash -c`` in its own process group, with no terminal
 and no standard input, in the user's home directory unless
@@ -51,6 +51,15 @@ and its command running, because killing an install half-way can leave the
 system in a broken state.
 Waiting ends after ``TERMINAL_WAIT_SECONDS`` at most.
 
+Both tools run the command in tool_storage.py's sandbox (``shell_command``), which hides Happy Bot's
+private stores but keeps the desktop's buses, display and sound, so settings commands (``qdbus6``,
+``kwriteconfig6``, ``timedatectl``, ``nmcli``) work. A command that becomes root (``shell_risk.
+raises_privileges``: sudo, pkexec, a package install asking for a password) cannot work in it: no
+capabilities, privilege raising blocked. Such a command is always ``danger``, so the user approved it,
+and ``run_in_terminal`` runs it as typed, outside the sandbox, where they watch it and type the
+password. When this process itself cannot raise privileges (``privilege_blocked``), ``terminal_precheck``
+says so before any approval is asked.
+
 Because tools run one at a time, nothing else can run (or kill the install)
 while the user is busy in the terminal.
 """
@@ -70,7 +79,8 @@ from typing import Any
 
 from ..desktop_context import run_command as run_program
 from ..runtime_paths import ensure_runtime_root
-from ..shell_risk import classify_command, needs_password
+from ..shell_risk import classify_command, needs_password, raises_privileges
+from .. import tool_storage
 from .registry import RISK_CHANGE, Tool, ToolFailure, cancel_requested, object_schema, report_progress
 from .terminal_text import clean, keep_head_and_tail
 
@@ -123,6 +133,25 @@ def precheck(arguments: dict[str, Any]) -> None:
             "Use run_in_terminal so the user can watch it and enter their password.")
 
 
+def privilege_blocked() -> str:
+    """Why nothing Happy Bot starts can become root, or "" when it can (``NoNewPrivs`` of this process)."""
+    try:
+        status = Path("/proc/self/status").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return ""
+    if any(line.split()[1:] == ["1"] for line in status.splitlines() if line.startswith("NoNewPrivs:")):
+        return "Happy Bot itself runs with privilege raising blocked (NoNewPrivileges), so sudo cannot work from it"
+    return ""
+
+
+def terminal_precheck(arguments: dict[str, Any]) -> None:
+    """Refuse, before the approval card, an administrator command that cannot work from here."""
+    if raises_privileges(_command(arguments)):
+        reason = privilege_blocked()
+        if reason:
+            raise ToolFailure(f"Not run: {reason}. Tell the user to run the command in their own terminal.")
+
+
 def _kill(process: subprocess.Popen) -> None:
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -141,7 +170,7 @@ def run_command(arguments: dict[str, Any], default_timeout: int = DEFAULT_TIMEOU
     timeout = max(1, min(MAX_TIMEOUT_SECONDS, int(timeout)))
     try:
         process = subprocess.Popen(
-            ["bash", "-c", command], cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            tool_storage.shell_command(command, directory), cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as error:
         raise ToolFailure(f"could not start the command: {error}") from error
@@ -317,7 +346,10 @@ def pending_reboot() -> str:
     return ""
 
 
-def run_in_terminal(arguments: dict[str, Any], terminal: str = "") -> str:
+def run_in_terminal(arguments: dict[str, Any], terminal: str = "", sandbox: bool = True) -> str:
+    """Run the command in a terminal window and wait for it (see module docstring). ``sandbox`` False is only
+    for Happy Bot's own fixed commands the user started from its settings (office_routes.py installs an
+    office suite for this user, which writes to the home folder the sandbox keeps read-only)."""
     command = _command(arguments)
     directory = _working_directory(arguments)
     if not os.path.isdir(directory):
@@ -326,7 +358,10 @@ def run_in_terminal(arguments: dict[str, Any], terminal: str = "") -> str:
     work = ensure_runtime_root()
     log, status_file = str(work / f"terminal-{token}.log"), str(work / f"terminal-{token}.status")
     try:
-        window = subprocess.Popen(terminal_command(terminal_program(terminal), command, directory, log, status_file),
+        # An administrator command (sudo, pkexec, ...) cannot work in the sandbox; it was approved, and runs as
+        # typed where the user watches it and types the password. Everything else runs in the sandbox.
+        shown = command if not sandbox or raises_privileges(command) else shlex.join(tool_storage.shell_command(command, directory))
+        window = subprocess.Popen(terminal_command(terminal_program(terminal), shown, directory, log, status_file),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   start_new_session=True)
     except OSError as error:
@@ -404,6 +439,7 @@ def shell_tools(default_timeout: int = DEFAULT_TIMEOUT_SECONDS, terminal: str = 
             "command finishes and returns its exit status and last output; do not check on it or stop it meanwhile.",
             object_schema({"command": command, "working_directory": directory}, ["command"]),
             RISK_CHANGE, lambda arguments: run_in_terminal(arguments, terminal), classify=classify,
+            precheck=terminal_precheck,
             summarize=lambda arguments: f"Open a terminal running: {str(arguments.get('command', ''))[:300]}",
         ),
     ]

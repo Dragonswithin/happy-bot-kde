@@ -7,7 +7,7 @@
 # the global-shortcut entry, the "Happy Bot" app (happy-bot-app and its menu
 # entry), with any po/*.po translations compiled into the
 # applet. Each user then runs, once:
-#   systemctl --user enable --now happy-bot-daemon.service
+#   systemctl --user enable --now app-io.github.dragonswithin.happybot.service
 # and adds "Happy Bot" to a panel. Settings stay per user in
 # ~/.config/happy-bot. For publishing to the AUR, replace the local
 # source below with a release tarball and its checksum.
@@ -19,7 +19,8 @@ arch=('any')
 license=('MIT')
 depends=('python' 'python-gobject' 'plasma-workspace' 'kpackage' 'glib2' 'qt6-declarative')
 makedepends=('gettext')
-optdepends=('tesseract: reading text in pictures'
+optdepends=('bubblewrap: isolated shell commands and local tool servers'
+            'tesseract: reading text in pictures'
             'imagemagick: picture conversion and edits'
             'ffmpeg: sound and video conversion'
             'poppler: PDF pages and text'
@@ -33,8 +34,8 @@ optdepends=('tesseract: reading text in pictures'
             'pipewire-audio: mascot event sounds with pw-play'
             'libpulse: alternative mascot sound playback with paplay'
             'alsa-utils: alternative mascot sound playback with aplay'
-            'qt6-webengine: offline Wikipedia articles shown as Wikipedia looks (else as plain text)'
-            'uv: the offline Wikipedia reader (openzim-mcp), unless it is installed itself')
+            'qt6-webengine: offline library pages shown as their site looks (else as plain text)'
+            'uv: the offline library reader (openzim-mcp), unless it is installed itself')
 source=()
 _root="$(realpath "${startdir}/../..")"
 
@@ -50,8 +51,8 @@ package() {
   python3 "${_root}/scripts/mascot_tray_icons.py" "${pkgdir}/usr/share/icons/hicolor/scalable/apps"
   install -Dm644 "${_root}/desktop/io.github.dragonswithin.happybot.desktop" \
     "${pkgdir}/usr/share/applications/io.github.dragonswithin.happybot.desktop"
-  sed 's|^ExecStart=%h/.local/bin/|ExecStart=/usr/bin/|' "${_root}/systemd/user/happy-bot-daemon.service" \
-    | install -Dm644 /dev/stdin "${pkgdir}/usr/lib/systemd/user/happy-bot-daemon.service"
+  sed 's|^ExecStart=%h/.local/bin/|ExecStart=/usr/bin/|' "${_root}/systemd/user/app-io.github.dragonswithin.happybot.service" \
+    | install -Dm644 /dev/stdin "${pkgdir}/usr/lib/systemd/user/app-io.github.dragonswithin.happybot.service"
   install -d "${pkgdir}/usr/share/plasma/plasmoids"
   cp -r "${_root}/plasmoid/io.github.dragonswithin.happybot" "${pkgdir}/usr/share/plasma/plasmoids/"
   "${_root}/scripts/translations.sh" build "${pkgdir}/usr/share/plasma/plasmoids/io.github.dragonswithin.happybot"

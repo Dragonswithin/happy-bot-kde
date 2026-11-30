@@ -12,21 +12,27 @@ import org.kde.kirigami as Kirigami
 
 /**
  * The one-press setup for a search job (`role`: `file_search` or
- * `web_search`), shown under that job's row in SetupTools.qml when the user
- * presses "Set up". It is the easy route; RoleEditor.qml stays as the
+ * `web_search`): the setup wizard's File search and Web search steps
+ * (FirstRunSetup.qml, `guided`) and the finders' own guides (FinderSetup.qml).
+ * It is the easy route; RoleEditor.qml (Settings → Advanced) stays as the
  * by-hand one.
  *
  * When shown it asks the daemon what can do the job (`POST /search/choices`,
  * src/happy_bot/search_choices.py) and lists the choices best first, the
  * recommended one marked. Each says in plain words what it does, where the
  * user's words would go, and anything missing (a program to install). A
- * choice that needs an address or a key shows a field for it, with a link
- * to where to get one. "Use this" sends `POST /search/use`
- * (src/happy_bot/search_setup.py), which adds the tool, gives it the job
- * and runs a test search; it can take a minute the first time, so the
- * section shows that it is busy. On success the page's settings are
- * replaced with the daemon's and `done()` is emitted; on failure the reason
- * is shown under that choice and nothing has changed.
+ * choice that needs an address or a key shows a field for it, named above
+ * it, with a link to where to get one and, when the field has one, a note
+ * under it on what it is for. An `optional` field ("Contact (optional)" for
+ * SearXNG) may stay empty; the others must be filled before the choice can
+ * be used (`filled`). The source doing the job now is marked "In use"
+ * (`inUse`) instead of having a button. "Use this one" sends
+ * `POST /search/use` (src/happy_bot/search_setup.py), which adds the tool,
+ * gives it the job and runs a test search; it can take a minute the first
+ * time, so the section shows that it is busy. On success the page's settings
+ * are replaced with the daemon's, the list is read again (so the new source
+ * shows as in use) and `done()` is emitted; on failure the reason is shown
+ * under that choice and nothing has changed.
  *
  * It holds only transient state: the choices, typed inputs and which
  * choice is being set up. Typed keys go to the daemon once and are never
@@ -38,6 +44,8 @@ ColumnLayout {
     required property var page
     required property string role
 
+    property bool guided: false
+    readonly property bool setupBusy: usingId !== ""
     property var choices: []
     property bool loading: true
     property string usingId: ""
@@ -45,14 +53,28 @@ ColumnLayout {
     property var typed: ({})
 
     signal done()
+    property bool closed: false  // the step was left: replies that arrive later are ignored
+    Component.onDestruction: closed = true
+    // The tool server doing this job now; its "connected:" choice is the one in use.
+    readonly property string currentServer: page.settings?.roles?.[role]?.server || ""
+
+    function inUse(choice) {
+        return choice.id === "connected:" + currentServer;
+    }
 
     spacing: Kirigami.Units.largeSpacing
 
     function load() {
         chooser.loading = true;
         chooser.page.client.request("POST", "/search/choices", { role: chooser.role }, function(data) {
+            if (chooser.closed) return;
             chooser.loading = false;
-            chooser.choices = data.choices || [];
+            chooser.choices = (data.choices || []).filter(choice => choice.guided !== false);
+            if (chooser.guided) {
+                const current = chooser.choices.findIndex(choice => chooser.inUse(choice));
+                sources.currentIndex = Math.max(0, current >= 0 ? current
+                                                  : chooser.choices.findIndex(choice => choice.recommended));
+            }
             const typed = {};
             for (const choice of chooser.choices) {
                 for (const field of choice.inputs) {
@@ -61,13 +83,16 @@ ColumnLayout {
             }
             chooser.typed = typed;
         }, function(data) {
+            if (chooser.closed) return;
             chooser.loading = false;
             chooser.page.report(data.error || i18n("Could not look for search tools"), true);
         });
     }
 
+    // Every field the choice needs is filled in; an `optional` one may stay empty.
     function filled(choice) {
-        return choice.inputs.every(field => String(chooser.typed[choice.id + "/" + field.name] || "").trim().length > 0);
+        return choice.inputs.every(field => field.optional
+            || String(chooser.typed[choice.id + "/" + field.name] || "").trim().length > 0);
     }
 
     function use(choice) {
@@ -84,6 +109,7 @@ ColumnLayout {
                 ? i18n("File search is set up with %1. It works.", choice.title)
                 : i18n("Web search is set up with %1. It works.", choice.title), false);
             chooser.page.reload();
+            chooser.load();
             chooser.done();
         }, function(data) {
             chooser.usingId = "";
@@ -97,7 +123,7 @@ ColumnLayout {
         visible: chooser.loading
         spacing: Kirigami.Units.smallSpacing
 
-        QQC2.BusyIndicator {
+        ThemedControls.BusyIndicator {
             running: chooser.loading
             Layout.preferredWidth: Kirigami.Units.iconSizes.medium
             Layout.preferredHeight: Kirigami.Units.iconSizes.medium
@@ -114,11 +140,31 @@ ColumnLayout {
         visible: !chooser.loading && chooser.choices.length === 0
         Layout.maximumWidth: Kirigami.Units.gridUnit * 24
         wrapMode: Text.Wrap
-        text: i18n("Nothing on this computer can do this yet. Use Connect by hand below if you have a tool for it.")
+        text: chooser.role === "file_search"
+            ? i18n("No file index was found. Install KDE’s Baloo file search from your software manager if it’s missing, then check again.")
+            : i18n("Web search needs internet access. If Local only is enabled in Privacy, turn it off to see web sources.")
     }
 
+    ThemedControls.Button {
+        visible: !chooser.loading && chooser.choices.length === 0
+        text: i18n("Check again")
+        icon.name: "view-refresh"
+        onClicked: chooser.load()
+    }
+
+    AssistantComboBox {
+        id: sources
+        visible: chooser.guided && chooser.choices.length > 1
+        Layout.fillWidth: true
+        Accessible.name: i18n("Search source")
+        accent: Look.assistantAccent(chooser.page.settings?.ui?.robot_mascot ?? true,
+            chooser.page.settings?.ui?.robot_style || "pip", Kirigami.Theme.highlightColor)
+        nativeLook: !(chooser.page.settings?.ui?.robot_mascot ?? true)
+        model: chooser.choices.map(choice => choice.title)
+        enabled: !chooser.setupBusy
+    }
     Repeater {
-        model: chooser.loading ? [] : chooser.choices
+        model: chooser.loading ? [] : chooser.guided ? chooser.choices.slice(Math.max(0, sources.currentIndex), Math.max(0, sources.currentIndex) + 1) : chooser.choices
 
         ColumnLayout {
             id: option
@@ -148,16 +194,38 @@ ColumnLayout {
                     font: Kirigami.Theme.smallFont
                 }
 
-                QQC2.BusyIndicator {
+                ThemedControls.BusyIndicator {
                     visible: option.busy
                     running: option.busy
                     Layout.preferredWidth: Kirigami.Units.iconSizes.small
                     Layout.preferredHeight: Kirigami.Units.iconSizes.small
                 }
 
-                QQC2.Button {
-                    text: option.busy ? i18n("Setting up…") : i18n("Use this")
-                    icon.name: "dialog-ok-apply"
+                // The source in use says so; the others offer to switch. No check mark on the button,
+                // so it never looks chosen before it is pressed.
+                RowLayout {
+                    objectName: "sourceInUse-" + option.modelData.id
+                    visible: chooser.inUse(option.modelData)
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.Icon {
+                        source: "dialog-ok"
+                        color: Kirigami.Theme.positiveTextColor
+                        isMask: true
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    }
+                    QQC2.Label {
+                        text: i18n("In use")
+                        color: Kirigami.Theme.positiveTextColor
+                        font.weight: Font.DemiBold
+                    }
+                }
+
+                ThemedControls.Button {
+                    objectName: "chooseSource-" + option.modelData.id
+                    visible: !chooser.inUse(option.modelData)
+                    text: option.busy ? i18n("Setting up…") : i18n("Use this one")
+                    icon.name: "go-next"
                     highlighted: option.modelData.recommended
                     enabled: option.modelData.ready && chooser.usingId === "" && chooser.filled(option.modelData)
                     onClicked: chooser.use(option.modelData)
@@ -167,6 +235,7 @@ ColumnLayout {
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
+                textFormat: Text.PlainText
                 text: option.modelData.detail
             }
 
@@ -182,8 +251,11 @@ ColumnLayout {
             Repeater {
                 model: option.modelData.inputs
 
-                RowLayout {
+                // A field: its name above it (it says "(optional)" when it may stay empty), the box, and
+                // the field's own note under it when it has one (`help`: what it is for).
+                ColumnLayout {
                     id: input
+                    objectName: "choiceInput-" + key
                     Layout.fillWidth: true
 
                     required property var modelData
@@ -191,20 +263,43 @@ ColumnLayout {
 
                     spacing: Kirigami.Units.smallSpacing
 
-                    QQC2.TextField {
+                    QQC2.Label {
                         Layout.fillWidth: true
-                        placeholderText: input.modelData.label
-                        echoMode: input.modelData.secret ? TextInput.Password : TextInput.Normal
-                        text: chooser.typed[input.key] || ""
-                        Accessible.name: input.modelData.label
-                        onTextEdited: chooser.typed = Object.assign({}, chooser.typed, { [input.key]: text })
+                        wrapMode: Text.Wrap
+                        font.weight: Font.DemiBold
+                        text: input.modelData.label
                     }
 
-                    QQC2.Button {
-                        visible: (input.modelData.help_url || "").length > 0
-                        text: input.modelData.secret ? i18n("Get one") : i18n("What is this?")
-                        icon.name: "internet-services"
-                        onClicked: Qt.openUrlExternally(input.modelData.help_url)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        ThemedControls.TextField {
+                            Layout.fillWidth: true
+                            placeholderText: input.modelData.optional ? i18n("Leave empty if you prefer") : input.modelData.label
+                            echoMode: input.modelData.secret ? TextInput.Password : TextInput.Normal
+                            text: chooser.typed[input.key] || ""
+                            Accessible.name: input.modelData.label
+                            Accessible.description: input.modelData.help || ""
+                            onTextEdited: chooser.typed = Object.assign({}, chooser.typed, { [input.key]: text })
+                        }
+
+                        ThemedControls.Button {
+                            visible: (input.modelData.help_url || "").length > 0
+                            text: input.modelData.secret ? i18n("Get one") : i18n("What is this?")
+                            icon.name: "internet-services"
+                            onClicked: Qt.openUrlExternally(input.modelData.help_url)
+                        }
+                    }
+
+                    QQC2.Label {
+                        objectName: "choiceInputHelp"
+                        visible: !!input.modelData.help
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.8
+                        text: input.modelData.help || ""
                     }
                 }
             }
@@ -214,7 +309,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 font: Kirigami.Theme.smallFont
-                text: i18n("Setting it up and trying a search. The first time can take a minute.")
+                text: i18n("Setting it up and trying a search. The first time can take a few minutes while it downloads.")
             }
 
             Kirigami.InlineMessage {

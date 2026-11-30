@@ -7,7 +7,8 @@ see any of it:
 
 - ``"off"``: no AI is told about the application, and what tools read inside applications is
   never shown to an online AI. ``/context/app`` answers empty, so nothing is noted at all.
-- ``"local"`` (default): AIs on this computer (``redaction.is_local_address``) get it all; online
+- ``"local"`` (default): AIs on this computer, or on a server the user added as their own
+  (``network.is_private_model``), get it all; online
   AIs get none of it, even when a local AI read it earlier in the same request and then handed
   the request over (``ask_stream``'s fallback down the model order).
 - ``"any"``: every AI gets it.
@@ -33,13 +34,16 @@ Older clients request an attachment by window ID without displaying a preview.
 from __future__ import annotations
 
 import re
+import stat
 import threading
 from pathlib import Path
 from typing import Any
 
 from . import app_snapshot, desktop_context
 from .conversation import Message
-from .redaction import is_local_address, redact
+from .redaction import redact
+from .network import is_private_model
+from .model_routing import ranked_names
 from .runtime_paths import clear_cache_files
 from .settings import APP_CONTEXT_DEFAULT as DEFAULT_POLICY, APP_CONTEXT_POLICIES as POLICIES  # noqa: F401
 
@@ -71,9 +75,9 @@ def context_models(settings: dict[str, Any], vision: bool = False) -> list[str]:
     agent = settings.get("agent") or {}
     policy = agent.get("app_context", DEFAULT_POLICY)
     names = []
-    for name in settings.get("model_order") or []:
+    for name in ranked_names(settings, vision=vision):
         model = (settings.get("models") or {}).get(name) or {}
-        local = is_local_address(str(model.get("base_url") or ""))
+        local = is_private_model(model)
         if (not vision or model.get("vision")) and shows_context(policy, local) and (local or not agent.get("local_only")):
             names.append(name)
     return names
@@ -93,7 +97,11 @@ def preview_path(runtime_dir: Path, capture_id: Any) -> str:
     if not isinstance(capture_id, str) or not re.fullmatch("[0-9a-f]{32}", capture_id):
         return ""
     path = runtime_dir / "screenshots" / f"{capture_id}.png"
-    return str(path) if path.is_file() else ""
+    try:
+        info = path.lstat()
+    except OSError:
+        return ""
+    return str(path) if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 else ""
 
 
 def remember_screenshot(settings: dict[str, Any], window_id: str, runtime_dir: Path) -> bool:

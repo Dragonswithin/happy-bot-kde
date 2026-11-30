@@ -5,7 +5,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 
 import org.kde.kirigami as Kirigami
@@ -31,7 +30,8 @@ ColumnLayout {
         { id: "web", label: i18n("Search the web"), icon: "globe" },
         { id: "help", label: i18n("Help with the current app"), icon: "help-contents" },
         { id: "tasks", label: i18n("Tasks"), icon: "view-task" },
-        { id: "system", label: i18n("System info"), icon: "speedometer" }
+        { id: "system", label: i18n("System info"), icon: "speedometer" },
+        { id: "pictures", label: i18n("Make a picture"), icon: "draw-brush" }
     ]
     // Shown buttons in their order, then the rest.
     readonly property var rows: list.shown.map(id => list.all.find(item => item.id === id)).filter(item => !!item)
@@ -71,7 +71,7 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
 
-            QQC2.CheckBox {
+            SetupCheckBox {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 text: row.modelData.label
@@ -80,23 +80,27 @@ ColumnLayout {
                 onToggled: list.toggle(row.modelData.id, checked)
             }
 
-            QQC2.ToolButton {
+            ThemedControls.ToolButton {
                 icon.name: "go-up"
                 enabled: row.position > 0
                 opacity: row.position >= 0 ? 1 : 0
                 Accessible.name: i18n("Move %1 up", row.modelData.label)
-                QQC2.ToolTip.text: i18n("Earlier on the start screen")
-                QQC2.ToolTip.visible: hovered || visualFocus
+                AssistantToolTip {
+                    text: i18n("Earlier on the start screen")
+                    visible: parent.hovered || parent.visualFocus
+                }
                 onClicked: list.move(row.modelData.id, -1)
             }
 
-            QQC2.ToolButton {
+            ThemedControls.ToolButton {
                 icon.name: "go-down"
                 enabled: row.position >= 0 && row.position < list.shown.length - 1
                 opacity: row.position >= 0 ? 1 : 0
                 Accessible.name: i18n("Move %1 down", row.modelData.label)
-                QQC2.ToolTip.text: i18n("Later on the start screen")
-                QQC2.ToolTip.visible: hovered || visualFocus
+                AssistantToolTip {
+                    text: i18n("Later on the start screen")
+                    visible: parent.hovered || parent.visualFocus
+                }
                 onClicked: list.move(row.modelData.id, 1)
             }
         }

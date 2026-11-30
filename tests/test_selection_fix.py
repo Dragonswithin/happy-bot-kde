@@ -34,7 +34,7 @@ ONLINE = {"provider": "openai_compatible", "base_url": "https://api.example.com/
 
 
 def settings(policy: str = "local", local_only: bool = False, order=("online", "local")) -> dict:
-    return {"model_order": list(order), "models": {"online": dict(ONLINE), "local": dict(LOCAL)},
+    return {"auto_rank_models": False, "model_order": list(order), "models": {"online": dict(ONLINE), "local": dict(LOCAL)},
             "agent": {"app_context": policy, "local_only": local_only}}
 
 
@@ -88,6 +88,16 @@ class RewriteTests(unittest.TestCase):
             with mock.patch.object(text_rewrite, "create_provider", return_value=FakeProvider(reply="Bonjour.")):
                 self.assertEqual(text_rewrite.rewrite(settings(), "Hello.", "", "translate into French")["text"],
                                  "Bonjour.")
+
+    def test_a_replacement_keeps_the_whitespace_around_the_selection(self) -> None:
+        # A whole selected line ends with its newline; putting the fix back must not join it to the next line.
+        provider = FakeProvider(reply="This sentence has two mistakes.")
+        with mock.patch.object(text_rewrite, "create_provider", return_value=provider):
+            self.assertEqual(text_rewrite.rewrite(settings(), "  this sentense have two mistake.\n", "fix")["text"],
+                             "  This sentence has two mistakes.\n")
+            self.assertEqual(text_rewrite.rewrite(settings(), "  Hello.\n", "explain")["text"],
+                             "This sentence has two mistakes.")  # an explanation is read, not put back
+        self.assertIn("Text:\nthis sentense have two mistake.", provider.seen[0][0][1].text)  # the AI sees it trimmed
 
     def test_explaining_has_its_own_instructions(self) -> None:
         provider = FakeProvider(reply="It says hello.")

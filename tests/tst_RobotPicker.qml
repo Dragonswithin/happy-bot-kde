@@ -69,6 +69,7 @@ Item {
             picker.useRobotMascot = false;
             picker.robotStyle = "sonar";
             verify(tile("wand").checked);
+            compare(tile("wand").text, "Native");
             verify(tile("sonar").visible && !tile("sonar").checked);
             mouseClick(tile("sonar"));
             compare(picker.changes[0], {robot_mascot: true, robot_style: "sonar"});

@@ -53,7 +53,7 @@ saved when the turn ends however it ends, so it can be reopened later (see
 ``conversations``).
 
 The user's ``agent`` settings shape the turn: their instructions, the
-abilities they switched off and, when offline Wikipedia's question tool is
+abilities they switched off and, when the offline library's question tool is
 lent to the AI, a note to look facts up there before the web go into a new
 conversation's system prompt, the
 switched-off tool groups are left out of the registry, and ``max_steps``
@@ -63,7 +63,7 @@ long request finishes" switch) ends with a desktop notification, so the
 user learns it finished even with the popup closed; its Open button opens
 the popup again, and its icon follows the mascot setting.
 
-Models: requests go down the user's ``model_order`` (a request that names a
+Models: automatic requests rank suitable models by capability, price and measured speed; manual requests use ``model_order`` (a request that names a
 ``model`` uses only that one). Models that cannot be used are skipped with a
 notice: an online one while "local only" is on, one whose ``monthly_cap`` is
 reached (``spend.over_cap``), one whose settings cannot make a provider.
@@ -79,7 +79,8 @@ and cost are recorded. Online models may be anywhere in the order: the user
 placed them there, and the settings page marks them online. When
 a local model service says all its slots are busy (``model_busy``; services
 with one slot queue requests), a notice says the request is waiting. With a hosted model
-(``redaction.is_local_address`` false) tool results are redacted before they
+(``network.is_private_model`` false: neither on this computer nor the user's own server) tool
+results are redacted before they
 are sent (see ``agent_loop``).
 Work a tool deferred to after the turn (a Plasma shell restart requested by
 ``tools.app_visibility``) runs once the turn has finished streaming.
@@ -95,20 +96,21 @@ import json
 import shutil
 import threading
 import time
-import urllib.request
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import attachments, app_context, desktop_actions, remembered_facts
+from . import attachments, app_context, desktop_actions, offline_catalog, offline_library, remembered_facts
 from . import settings as settings_store
 from . import sounds, spend, ui_settings
 from .agent_loop import run_turn, system_prompt
 from .conversation import Message, trim_history
-from .context_meter import FALLBACK_WINDOW, estimate
+from .context_meter import estimate, history_window
 from .desktop_context import run_command
 from .permissions import PermissionGate
-from .redaction import is_local_address
-from .tools import app_visibility
+from .network import is_local_address, urlopen, is_private_model
+from .model_routing import ranked_names
+from .tool_storage import hide_json, hide_values, secret_values
+from .tools import app_visibility, photo_search
 from .providers import ProviderError, create_provider
 from .tools.catalog import GROUP_DESCRIPTIONS, build_registry
 from .tools.choices import choice_tools
@@ -186,14 +188,14 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         chain, skipped = _usable(settings, names)
         if not chain:
             deliver({"type": "error", "code": "not_configured", "message": "No AI in your list can answer: "
-                  + "; ".join(skipped) + ". Change this on the AI Model page."})
+                  + "; ".join(skipped) + ". Change this in the setup wizard's Chat step."})
             return
         try:
             files = attachments.load(body.get("attachments", []))
             if files and [item.digest for item in files] != body.get("attachment_digests"):
                 raise ValueError("An attachment changed after preview. Remove it and attach it again.")
             if any(item.kind == "image" for item in files):
-                if not chain[0][1].get("vision"):
+                if not any(model.get("vision") for _, model, _ in chain):
                     raise ValueError("Choose a model with vision or remove the image.")
                 chain = [entry for entry in chain if entry[1].get("vision")]
         except (OSError, ValueError) as error:
@@ -209,6 +211,13 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
 
     agent = settings.get("agent") or settings_store.default_agent()
     try:
+        help_image = (body.get("full_context") and body.get("include_screenshot", True)
+                      and (body.get("screenshot_id") or body.get("about_window")))
+        if not chosen and help_image:
+            allowed = app_context.context_models(settings, vision=True)
+            seeing = [row for row in chain if row[0] in allowed]
+            if seeing:
+                chain = seeing
         registry, warnings = build_registry(server.mcp, settings, lambda: server.settings, server.mutate_settings)
         dry_run = body.get("dry_run") is True
         if body.get("buttons") is True and not dry_run:
@@ -223,14 +232,14 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
             conversation.history.insert(0, system)
         policy = agent.get("app_context", app_context.DEFAULT_POLICY)
         # Read the application only when some AI in the chain may be told about it.
-        can_share_context = any(app_context.shows_context(policy, is_local_address(model["base_url"]))
+        can_share_context = any(app_context.shows_context(policy, is_private_model(model))
                                 for _, model, _ in chain)
         full = body.get("full_context") is True and body.get("cropped_screenshot") is not True
         note = app_context.background_note(body.get("about_window"), full=full) if can_share_context else ""
         shot = ""
         if body.get("full_context") is True and body.get("include_screenshot", True) is True:
             if "screenshot_id" in body:
-                if any(model.get("vision") and app_context.shows_context(policy, is_local_address(model["base_url"]))
+                if any(model.get("vision") and app_context.shows_context(policy, is_private_model(model))
                        for _, model, _ in chain):
                     shot = app_context.preview_path(server.runtime_dir, body["screenshot_id"])
             elif note:  # older clients associate their pending capture with the window
@@ -238,10 +247,9 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         # Help attachments selected per request never become replayable conversation history.
         turn_image = shot if "include_screenshot" in body else None
         stored_images = (shot,) if shot and turn_image is None else ()
-        error_text = body.get("help_error_text")
-        if can_share_context and isinstance(error_text, str) and error_text.strip() and body.get("full_context") is True:
-            note += "\n[Text reviewed in the Help preview, quoted from the application]\n" + error_text.strip()[:4000]
         conversation.history.append(Message("user", message, context=note, images=stored_images))
+        vision = bool(help_image) or any(item.kind == "image" for item in files)
+        chain = _ordered_chain(settings, chain, conversation.history, registry, files, vision=vision)
         server.conversations.begin_turn(conversation, message)
         server.state.update(status="thinking", last_error="")
 
@@ -296,7 +304,7 @@ def model_busy(base_url: str) -> bool:
     """Whether a local llama.cpp-style service reports every slot busy (``GET /slots``); False if it cannot say."""
     root = base_url.rstrip("/").removesuffix("/v1")
     try:
-        with urllib.request.urlopen(root + "/slots", timeout=1) as response:
+        with urlopen(root + "/slots", timeout=1) as response:
             slots = json.loads(response.read(200_000))
     except (OSError, ValueError):
         return False
@@ -313,7 +321,7 @@ def _usable(settings: dict[str, Any], names: list[str]) -> tuple[list[tuple[str,
     chain, skipped = [], []
     for name in names:
         model = settings["models"][name]
-        if local_only and not is_local_address(model["base_url"]):
+        if local_only and not is_private_model(model):
             skipped.append(f"{name} (online, and local only is on)")
         elif spend.over_cap(name, model):
             skipped.append(f"{name} (it reached its monthly limit of {model['monthly_cap']})")
@@ -323,6 +331,15 @@ def _usable(settings: dict[str, Any], names: list[str]) -> tuple[list[tuple[str,
             except ProviderError as error:
                 skipped.append(f"{name} ({error})")
     return chain, skipped
+
+
+def _ordered_chain(settings, chain, history, registry, files=(), *, vision=False):
+    if len(chain) < 2 or not settings.get("auto_rank_models", True):
+        return chain
+    by_name = {row[0]: row for row in chain}
+    messages = attachments.include(list(history), files)
+    needed = estimate(messages, registry.specs(), 0)["used"]
+    return [by_name[name] for name in ranked_names(settings, names=by_name, input_tokens=needed, vision=vision)]
 
 
 def _run_chain(chain, conversation, registry, emit, gate, agent, turn_image=None, walkthrough=False, files=()) -> None:
@@ -368,23 +385,35 @@ def _model_memory(history: list[Message], facts: list[str], allowed: bool) -> li
 
 def _system_message(settings, agent):
     unavailable = [GROUP_DESCRIPTIONS[group] for group in agent["disabled_tool_groups"]]
-    wikipedia = settings.get("wikipedia") or {}
-    reader = settings["tool_servers"].get(wikipedia.get("server") or "") or {}
+    library = settings.get("library") or {}
+    reader = settings["tool_servers"].get(library.get("server") or "") or {}
     lent = reader.get("enabled", True) and (reader.get("tools") is None or "zim_query" in reader["tools"])
-    wikipedia_tool = bridged_name(wikipedia["server"], "zim_query") if reader and lent else ""
+    library_tool = bridged_name(library["server"], "zim_query") if reader and lent else ""
+    archives = [(offline_catalog.describe(archive.book)["title"], archive.path)
+                for archive in offline_library.in_use(library)] if library_tool else []
     return Message("system", system_prompt(settings.get("folders"), agent["instructions"], unavailable,
-                                           agent["confirm_plans"], settings.get("routines"), wikipedia_tool))
+                                           agent["confirm_plans"], settings.get("routines"), library_tool, archives))
 
 
 def _prepare_model_input(history, model, agent, turn_image=None, walkthrough=False):
-    local = is_local_address(model["base_url"])
+    local = is_private_model(model)
     policy = agent.get("app_context", app_context.DEFAULT_POLICY)
     facts = [remembered_facts.display(fact) for fact in agent.get("remembered_facts", [])
              if local or not fact["local_only"]]
     memories = _model_memory(history, facts, app_context.shows_context(policy, local))
     prepared = app_context.for_model(memories, policy, local, bool(model.get("vision")), turn_image)
+    hidden = list(secret_values.get())
+    if not local:
+        hidden.extend(fact["text"] for fact in agent.get("remembered_facts", []) if fact["local_only"])
+    if hidden:
+        prepared = [replace(message, text=hide_values(message.text, hidden),
+                            echo=hide_values(message.echo, hidden),
+                            tool_calls=tuple(replace(call, arguments=hide_json(call.arguments, hidden),
+                                                     echo=hide_values(call.echo, hidden))
+                                             for call in message.tool_calls))
+                    for message in prepared]
     if walkthrough:
-        prepared[0] = replace(prepared[0], text=prepared[0].text + "\nThe user chose a walkthrough. "
+        prepared[0] = replace(prepared[0], text=prepared[0].text + "\nThis is a Help chat: walk the user through it. "
                              "Give one action they can take now and what they should see. Wait for their reply before continuing.")
     return prepared
 
@@ -392,11 +421,10 @@ def _prepare_model_input(history, model, agent, turn_image=None, walkthrough=Fal
 def preview_context(server, conversation_id: str, chosen: str) -> dict:
     settings = server.settings
     agent = settings["agent"]
-    names = [chosen] if chosen in settings["models"] else ([] if chosen else settings["model_order"])
+    names = [chosen] if chosen in settings["models"] else ([] if chosen else ranked_names(settings))
     chain, _ = _usable(settings, names)
     if not chain:
         return {}
-    name, model, _ = chain[0]
     conversation = server.conversations.get(conversation_id) if conversation_id else None
     if conversation_id and conversation is None:
         return {}
@@ -416,11 +444,32 @@ def preview_context(server, conversation_id: str, chosen: str) -> dict:
         history.insert(0, system)
     registry, _ = build_registry(server.mcp, settings, lambda: server.settings, server.mutate_settings)
     registry = registry.with_tools(choice_tools())
-    if not app_context.shows_context(agent.get("app_context", app_context.DEFAULT_POLICY), is_local_address(model["base_url"])):
+    name, model, _ = _ordered_chain(settings, chain, history, registry)[0]
+    if not app_context.shows_context(agent.get("app_context", app_context.DEFAULT_POLICY), is_private_model(model)):
         registry = registry.without(frozenset({"recall"}))
     capacity = model["context_window"]
-    outgoing = trim_history(_prepare_model_input(history, model, agent), capacity or FALLBACK_WINDOW)
-    return {"model": name, **estimate(outgoing, registry.specs(), capacity)}
+    specs = registry.specs()
+    outgoing = trim_history(_prepare_model_input(history, model, agent), history_window(specs, capacity))
+    return {"model": name, **estimate(outgoing, specs, capacity)}
+
+
+def opening_request(server, name: str, message: str = "Hello") -> tuple[list[Message], list]:
+    """The messages and tool specs a new conversation's first request to model ``name`` sends, built as a real
+    turn builds them (the popup's answer buttons included), for warming the local engine's prompt cache
+    (engine_warmup.py). Everything before the user's message is what the engine can reuse."""
+    settings = server.settings
+    agent = settings["agent"]
+    model = settings["models"][name]
+    registry, _ = build_registry(server.mcp, settings, lambda: server.settings, server.mutate_settings)
+    registry = registry.with_tools(choice_tools())
+    local = is_private_model(model)
+    if not app_context.shows_context(agent.get("app_context", app_context.DEFAULT_POLICY), local):
+        registry = registry.without(frozenset({"recall"}))
+    if not local:
+        registry = registry.without(frozenset({photo_search.TOOL_NAME}))
+    specs = registry.specs()
+    history = [_system_message(settings, agent), Message("user", message)]
+    return trim_history(_prepare_model_input(history, model, agent), history_window(specs, model["context_window"])), specs
 
 
 def _attempt(provider, name: str, model: dict[str, Any], conversation, registry, emit, gate, agent,
@@ -452,12 +501,14 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
                 return
         emit(event)
 
-    local = is_local_address(model["base_url"])
+    local = is_private_model(model)
     policy = agent.get("app_context", app_context.DEFAULT_POLICY)
 
     allow_facts = app_context.shows_context(policy, local)
     if not allow_facts:
         registry = registry.without(frozenset({"recall"}))
+    if not local:  # photo details go only to the user's own AIs (tools/photo_search.py)
+        registry = registry.without(frozenset({photo_search.TOOL_NAME}))
 
     def prepare(history):
         return attachments.include(_prepare_model_input(history, model, agent, turn_image, walkthrough), files)

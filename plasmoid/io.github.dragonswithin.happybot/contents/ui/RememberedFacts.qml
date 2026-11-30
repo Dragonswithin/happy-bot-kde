@@ -118,7 +118,7 @@ SettingsSection {
                     wrapMode: Text.Wrap
                 }
 
-                QQC2.TextField {
+                ThemedControls.TextField {
                     id: answer
                     objectName: "rememberedFact-" + guided.modelData.key
                     visible: !guided.modelData.options
@@ -135,13 +135,13 @@ SettingsSection {
                     objectName: "rememberedFactChoice-" + guided.modelData.key
                     visible: !!guided.modelData.options
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 9
-                    nativeLook: !section.appearance?.robot_mascot
+                    nativeLook: section.nativeLook
                     accent: section.accent
                     Accessible.name: guided.modelData.label
                     model: [i18n("Unspecified"), ...guided.options.map(choice => choice[1])]
                 }
 
-                QQC2.CheckBox {
+                SetupCheckBox {
                     id: guidedPrivacy
                     objectName: "rememberedFactPrivacy-" + guided.modelData.key
                     text: i18n("Local only")
@@ -151,7 +151,7 @@ SettingsSection {
                 RowLayout {
                     spacing: Kirigami.Units.smallSpacing
 
-                    QQC2.Button {
+                    ThemedControls.Button {
                         id: saveAnswer
                         objectName: "saveRememberedFact-" + guided.modelData.key
                         text: i18n("Save")
@@ -167,7 +167,7 @@ SettingsSection {
                         }
                     }
 
-                    QQC2.ToolButton {
+                    ThemedControls.ToolButton {
                         icon.name: "edit-delete"
                         Accessible.name: i18n("Clear %1", guided.modelData.label)
                         visible: guided.saved !== null
@@ -185,11 +185,11 @@ SettingsSection {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                 }
-                QQC2.Button {
+                ThemedControls.Button {
                     text: i18n("Cancel")
                     onClicked: { section.deleting = null; guided.restore(); }
                 }
-                QQC2.Button {
+                ThemedControls.Button {
                     text: i18n("Clear")
                     enabled: !section.busy
                     onClicked: section.change("delete", guided.saved, "")
@@ -198,7 +198,7 @@ SettingsSection {
         }
     }
 
-    QQC2.TextField {
+    ThemedControls.TextField {
         id: search
         objectName: "rememberedFactsSearch"
         Layout.fillWidth: true
@@ -208,7 +208,7 @@ SettingsSection {
 
     RowLayout {
         Layout.fillWidth: true
-        QQC2.TextField {
+        ThemedControls.TextField {
             id: entry
             objectName: "rememberedFactEntry"
             Layout.fillWidth: true
@@ -218,14 +218,14 @@ SettingsSection {
             maximumLength: 500
             onAccepted: if (store.enabled) store.clicked()
         }
-        QQC2.Button {
+        ThemedControls.Button {
             id: store
             text: section.editing ? i18n("Save fact") : i18n("Add fact")
             icon.name: section.editing ? "document-save" : "list-add"
             enabled: entry.text.trim().length > 0 && !section.busy && !!section.page.settings
             onClicked: section.change(section.editing ? "edit" : "add", section.editing, entry.text, localCheck.checked)
         }
-        QQC2.Button {
+        ThemedControls.Button {
             visible: section.editing !== null
             enabled: !section.busy
             text: i18n("Cancel")
@@ -233,7 +233,7 @@ SettingsSection {
         }
     }
 
-    QQC2.CheckBox {
+    SetupCheckBox {
         id: localCheck
         text: i18n("Local only for this fact")
         checked: true
@@ -259,7 +259,7 @@ SettingsSection {
                     textFormat: Text.PlainText
                     text: row.modelData.text
                 }
-                QQC2.ToolButton {
+                ThemedControls.ToolButton {
                     icon.name: "document-edit"
                     Accessible.name: i18n("Edit %1", row.modelData.text)
                     enabled: !section.busy
@@ -272,7 +272,7 @@ SettingsSection {
                         entry.selectAll();
                     }
                 }
-                QQC2.ToolButton {
+                ThemedControls.ToolButton {
                     icon.name: "edit-delete"
                     objectName: "deleteRememberedFact"
                     Accessible.name: i18n("Delete %1", row.modelData.text)
@@ -280,7 +280,7 @@ SettingsSection {
                     onClicked: section.deleting = row.modelData
                 }
             }
-            QQC2.CheckBox {
+            SetupCheckBox {
                 text: i18n("Local only")
                 Accessible.name: i18n("Local only for %1", row.modelData.text)
                 checked: row.modelData.local_only
@@ -299,8 +299,8 @@ SettingsSection {
                     wrapMode: Text.Wrap
                     text: i18n("Delete this remembered fact?")
                 }
-                QQC2.Button { text: i18n("Cancel"); onClicked: section.deleting = null }
-                QQC2.Button {
+                ThemedControls.Button { text: i18n("Cancel"); onClicked: section.deleting = null }
+                ThemedControls.Button {
                     text: i18n("Delete")
                     objectName: "confirmRememberedFactDelete"
                     enabled: !section.busy
@@ -314,7 +314,7 @@ SettingsSection {
         Layout.fillWidth: true
         visible: section.legacy.length > 0
         enabled: section.instructionsSaved && !section.busy
-        QQC2.ComboBox {
+        AssistantComboBox {
             id: oldLine
             Layout.fillWidth: true
             currentIndex: -1
@@ -322,7 +322,7 @@ SettingsSection {
             Accessible.name: i18n("Fact in Your instructions")
             model: section.legacy
         }
-        QQC2.Button {
+        ThemedControls.Button {
             text: i18n("Move to facts")
             enabled: oldLine.currentIndex >= 0
             onClicked: section.change("move", oldLine.currentText, "")

@@ -133,7 +133,7 @@ ColumnLayout {
                                 opacity: 0.6
                             }
 
-                            PlasmaComponents3.ToolButton {
+                            ThemedControls.ToolButton {
                                 icon.name: "edit-copy"
                                 text: i18n("Copy")
                                 font: Kirigami.Theme.smallFont
@@ -172,7 +172,7 @@ ColumnLayout {
                     Repeater {
                         model: IndexModel { length: part.block?.paths?.length ?? 0 }
 
-                        PlasmaComponents3.ItemDelegate {
+                        ThemedControls.ItemDelegate {
                             id: fileRow
 
                             required property int index

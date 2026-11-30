@@ -11,7 +11,7 @@ ColumnLayout {
     signal edited(string event, var fields)
     signal previewRequested(string event, string theme)
 
-    readonly property var themes: Look.appearanceThemes(i18n("Wand"))
+    readonly property var themes: Look.appearanceThemes(i18n("Native"))
     spacing: Kirigami.Units.largeSpacing
     readonly property var groups: [
         { title: i18n("Assistant"), icon: "audio-volume-high-symbolic", events: [
@@ -49,7 +49,7 @@ ColumnLayout {
                     columns: width < Kirigami.Units.gridUnit * 22 ? 2 : 3
                     rowSpacing: 0
                     columnSpacing: Kirigami.Units.smallSpacing
-                    QQC2.CheckBox {
+                    SetupCheckBox {
                         objectName: "enable-" + row.eventId
                         Layout.fillWidth: true
                         Layout.columnSpan: row.columns === 2 ? 2 : 1
@@ -57,7 +57,7 @@ ColumnLayout {
                         checked: row.choice.enabled
                         onToggled: editor.edited(row.eventId, {enabled: checked})
                     }
-                    QQC2.ComboBox {
+                    AssistantComboBox {
                         id: voice
                         objectName: "theme-" + row.eventId
                         Layout.fillWidth: row.columns === 2
@@ -70,14 +70,16 @@ ColumnLayout {
                         wheelEnabled: false
                         onActivated: index => editor.edited(row.eventId, {theme: valueAt(index)})
                     }
-                    QQC2.ToolButton {
+                    ThemedControls.ToolButton {
                         objectName: "preview-" + row.eventId
                         icon.name: "media-playback-start"
                         display: QQC2.AbstractButton.IconOnly
                         text: i18n("Preview %1 — %2", voice.currentText, row.modelData.label)
                         Accessible.name: text
-                        QQC2.ToolTip.text: text
-                        QQC2.ToolTip.visible: hovered || visualFocus
+                        AssistantToolTip {
+                            text: parent.text
+                            visible: parent.hovered || parent.visualFocus
+                        }
                         onClicked: editor.previewRequested(row.eventId, row.choice.theme)
                     }
                 }

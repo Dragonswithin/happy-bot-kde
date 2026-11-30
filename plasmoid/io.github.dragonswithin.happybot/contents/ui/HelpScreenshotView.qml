@@ -144,7 +144,7 @@ Rectangle {
         }
     }
 
-    PC3.BusyIndicator {
+    ThemedControls.BusyIndicator {
         anchors.centerIn: parent
         running: viewport.busy || picture.status === Image.Loading
         visible: running

@@ -27,7 +27,7 @@ safety net, not a guarantee, and the settings page says so for hosted models.
 from __future__ import annotations
 
 import re
-from urllib.parse import urlparse
+from .network import is_local_address as is_local_address
 
 HIDDEN = "[hidden secret]"
 
@@ -49,9 +49,3 @@ def redact(text: str) -> str:
     text = _AUTH_HEADER.sub(lambda match: match.group(1) + HIDDEN, text)
     text = _JSON_VALUE.sub(lambda match: match.group(1) + HIDDEN + match.group(3), text)
     return _ASSIGNMENT.sub(lambda match: match.group(1) + match.group(2) + HIDDEN + match.group(4), text)
-
-
-def is_local_address(base_url: str) -> bool:
-    """Whether a model service address is on this computer (loopback), so nothing read leaves it."""
-    host = (urlparse(base_url).hostname or "").lower()
-    return host in ("localhost", "::1") or host.startswith("127.")

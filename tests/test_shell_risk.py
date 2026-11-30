@@ -93,10 +93,36 @@ class ShellRiskTests(unittest.TestCase):
                     self.assertTrue(reason)
 
     def test_ordinary_commands_run_freely(self) -> None:
+        # The user's rule: only deletion and OS-level changes wait for approval.
         with tempfile.TemporaryDirectory() as tmp:
             for command in SAFE:
                 with self.subTest(command=command):
-                    self.assertEqual(classify_command(command, tmp), ("change", ""))
+                    self.assertIn(classify_command(command, tmp), (("change", ""), ("read", "")))
+
+    def test_reads_are_told_apart_from_changes(self) -> None:
+        # Reads stay unasked even for a user who approves every change (approval_policy "changes"); these are
+        # the commands a local model ran on 2026-11-29 while looking for the panel's setting.
+        reads = [
+            r'grep -i "placement\|Position" ~/.config/plasma-org.kde.plasma.desktop-appsrcrc 2>/dev/null || cat x 2>/dev/null',
+            r'grep -A5 -i "\[org.kde.plasma.panel\]" ~/.config/plasmarc',
+            'echo "===localerc==="; cat ~/.config/plasma-localerc; echo "===appletsrc==="; grep -i "x" ~/.config/y 2>/dev/null',
+            'ls ~/.local/share/plasma/plasmoids 2>/dev/null; find ~/.config -iname "*.src" 2>/dev/null | grep -i "panel" | head',
+            r'find ~/.config ~/.local -maxdepth 4 -name "*.src" 2>/dev/null | grep -iv "cache\|chromium"',
+            "sleep 3; grep -B1 -A2 x ~/.config/y; systemctl --user status plasma-plasmashell.service --no-pager | head -3",
+            "git status", "git log --oneline -5", "pacman -Qi firefox", "sed -n 1,5p file.txt", "ls 2>&1 | wc -l",
+            "kreadconfig6 --file kdeglobals --group General --key ColorScheme", "qdbus6 org.kde.plasmashell",
+            "journalctl --user -n 20", "nmcli device wifi list", "echo $(ls ~)",
+        ]
+        for command in reads:
+            with self.subTest(command=command):
+                self.assertEqual(classify_command(command), ("read", ""))
+        changes = ["sed -i 's/^location=5$/location=8/' ~/.config/x", "mkdir -p ~/x", "cat a | tee b", "ls > /tmp/out.txt",
+                   "qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'x'", "git commit -m x",
+                   "systemctl --user restart foo", "awk '{print > \"f\"}' x", "find . -exec ls {} \\;", "X=1 ls",
+                   "kwriteconfig6 --file kdeglobals --group KDE --key x y", "python3 script.py"]
+        for command in changes:
+            with self.subTest(command=command):
+                self.assertEqual(classify_command(command)[0], "change")
 
     def test_overwriting_depends_on_what_exists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

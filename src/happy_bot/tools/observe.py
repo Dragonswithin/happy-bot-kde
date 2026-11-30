@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import desktop_context, kwin_bridge
+from .. import tool_storage
 from .registry import RISK_READ, Tool, ToolFailure, object_schema
 
 MAX_READ_CHARS = 20000
@@ -33,7 +34,7 @@ def _path_argument(arguments: dict[str, Any], name: str = "path") -> Path:
     value = arguments.get(name)
     if not isinstance(value, str) or not value.strip():
         raise ToolFailure(f"'{name}' is required and must be a path")
-    return Path(os.path.expanduser(value.strip())).resolve()
+    return tool_storage.checked_path(Path(os.path.expanduser(value.strip()))).resolve()
 
 
 def _int_argument(arguments: dict[str, Any], name: str, default: int, low: int, high: int) -> int:
@@ -145,7 +146,10 @@ def read_text_file(arguments: dict[str, Any]) -> str:
     path = _path_argument(arguments)
     limit = _int_argument(arguments, "max_chars", 8000, 100, MAX_READ_CHARS)
     try:
-        with open(path, "rb") as handle:
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ToolFailure("Choose a regular text file.")
+            tool_storage.checked_path(os.readlink(f"/proc/self/fd/{handle.fileno()}"))
             raw = handle.read(limit * 4 + 1)
     except OSError as error:
         raise ToolFailure(f"cannot read {path}: {error.strerror or error}") from error
@@ -184,6 +188,7 @@ def read_kde_setting(arguments: dict[str, Any]) -> str:
     for name in ("file", "group", "key"):
         if not isinstance(arguments.get(name), str) or not arguments[name]:
             raise ToolFailure("'file', 'group' and 'key' are required")
+    tool_storage.checked_kde_file(arguments["file"])
     result = desktop_context.run_command(
         ["kreadconfig6", "--file", arguments["file"], "--group", arguments["group"], "--key", arguments["key"]])
     if not result["ok"]:

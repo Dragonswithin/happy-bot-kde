@@ -23,11 +23,11 @@ cd happy-bot-kde
 scripts/install.sh
 ```
 
-1. Right-click the **Happy Bot** panel icon and choose **Configure Happy Bot…**.
+1. Right-click the **Happy Bot** search bar (or icon) in the panel and choose **Setup wizard…**.
    You can also open **Happy Bot** from the application menu and right-click its floating button.
-2. Under **AI Model**, choose **Find on this computer** or **Online service…**.
-   Under **Search & Tools**, choose **Set up** next to **File search** or **Web search**.
-3. To type directly into a horizontal panel, select **Appearance → Panel widget → Search bar**.
+2. Set up **Chat**, then **File search** or **Web search**; everything is set up and changed in the wizard.
+3. On a horizontal panel you type straight into Happy Bot's search bar. To show an icon instead,
+   right-click Happy Bot, choose **Settings…**, then turn off **Appearance → Panel widget → Search bar**.
 
 For dependencies, updates and removal, see the [installation guide](docs/INSTALL.md).
 

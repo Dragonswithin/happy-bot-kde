@@ -67,6 +67,7 @@ on an approval.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import datetime
 import json
 import os
@@ -76,13 +77,13 @@ import threading
 import time
 from typing import Any, Callable
 
-from .context_meter import FALLBACK_WINDOW, estimate
+from .context_meter import estimate, history_window
 from .conversation import Message, TextDelta, ThinkingDelta, ToolCallReady, TurnEnd, trim_history
 from .redaction import redact as redact_secrets
 from .routines import prompt_lines
 from .permissions import PermissionGate
 from .providers.base import ModelProvider, ProviderError
-from .tools.registry import RISK_DANGER, RISK_READ, CallContext, ToolRegistry, call_context
+from .tools.registry import AssessedArguments, RISK_DANGER, RISK_READ, CallContext, ToolRegistry, call_context
 
 # Operating an application's interface takes a snapshot, an action and a
 # check per step of the task, so a turn needs room for a few dozen requests.
@@ -119,13 +120,17 @@ def user_folders(overrides: dict[str, str] | None = None) -> dict[str, str]:
     return folders
 
 
+LISTED_ARCHIVES = 40  # offline archives named in the system prompt; a library is rarely larger
+
+
 def system_prompt(
     folder_overrides: dict[str, str] | None = None,
     instructions: str = "",
     unavailable: list[str] | None = None,
     confirm_plans: bool = False,
     routines: dict[str, Any] | None = None,
-    wikipedia_tool: str = "",
+    library_tool: str = "",
+    library_archives: list[tuple[str, str]] | None = None,
 ) -> str:
     """Instructions given to the model at the start of every conversation.
 
@@ -140,11 +145,14 @@ def system_prompt(
     (``tools.catalog.GROUP_DESCRIPTIONS``). ``confirm_plans`` (the user's
     ``agent.confirm_plans`` setting) asks for a plan before multi-step
     changes. ``routines`` (the ``routines`` setting) are listed so the
-    user can run one by name (``routines.prompt_lines``). ``wikipedia_tool``
-    is the bridged name of the offline Wikipedia's question tool when it is
-    set up (``wikipedia``): the model is told to look facts up there before
-    the web, as the web finder lists it first; left to itself the local model
-    searched the web and read the same article from wikipedia.org.
+    user can run one by name (``routines.prompt_lines``). ``library_tool``
+    is the bridged name of the offline library's question tool when it is
+    set up (``library``), and ``library_archives`` the title and file of each
+    archive in use (at most ``LISTED_ARCHIVES``): the model is told to look
+    facts up there before the web, as the web finder lists it first, and which
+    file to name, since the reader asks for one once it holds several. Left to
+    itself the local model searched the web and read the same article from
+    wikipedia.org.
     """
     now = datetime.datetime.now().astimezone().strftime("%A, %d %B %Y, %H:%M %Z")
     lines = [
@@ -153,6 +161,8 @@ def system_prompt(
         "",
         "How to work:",
         "- Use the tools. Do not guess at facts about this computer, its files, or current events; look them up.",
+        "- Work out every sum, percentage, unit or currency conversion and date calculation with calculate, and "
+        "quote its result; never calculate in your head. Say the exchange rates' date for money.",
         "- You can act on this computer with the tools: open and arrange windows, start applications, change "
         "settings, sound, network and displays, work with files, and run shell commands. Prefer a specific tool "
         "over a shell command when one fits. When asked how to do something, explain the steps. "
@@ -169,16 +179,28 @@ def system_prompt(
         "words, not sentences, and try other wording if the first search misses.",
         "- For news or anything that may have changed recently, use the tool described as preferred for the web, "
         "and give the links you relied on.",
+        "- After changing something, check the real result (read the setting back, or look again) before saying it "
+        "worked; if you could not check it or it did not take, say exactly that. Never edit the configuration file "
+        "of a running program such as the Plasma shell by hand: it keeps its own copy and overwrites the file. Use a "
+        "tool for it, such as change_panel for the desktop's panels.",
         "- You can only do what the tools allow. If nothing fits, say so plainly instead of pretending.",
         "- Answers appear in a small popup. Be brief and direct. Give full paths for files and full URLs for "
         "links, each on its own line, so the user can open them. After acting, say in one line what you did.",
         "- If a tool fails, read the error, fix the call or try another way, and tell the user if it still fails. "
         "Never repeat a command that failed or was stopped without changing something.",
-        "- Change desktop settings with the tools; they apply at once, with no restart. Do not write configuration "
-        "keys you are not sure exist. Never end or start plasmashell or KWin yourself; if the desktop shell "
+        "- Change desktop settings with the tools; they apply at once, with no restart. For a setting no specific "
+        "tool covers, find it with find_desktop_setting and change it with change_desktop_setting; if none fits, "
+        "open its page with open_settings_page and operate it with ui_snapshot and ui_press, or let the user "
+        "finish there. Do not write configuration keys you are not sure exist. Never end or start plasmashell or KWin yourself; if the desktop shell "
         "really must be restarted, run: systemctl --user restart plasma-plasmashell.service",
         "- A change is done only when you have seen that it took: the tool's result says so, or you read it back. "
         "If it did not take, say so plainly; never report success you have not checked.",
+        "- Before installing anything for a desktop feature, check what this computer already has: KDE ships many "
+        "widgets (weather, clocks, notes; list_widgets, add_widget) and settings the tools change. Prefer what "
+        "needs no administrator rights: per-user installs (flatpak --user), and commands that ask for permission "
+        "themselves (timedatectl, nmcli, bluetoothctl, flatpak) over sudo. Install only a package search_software "
+        "found; never download and unpack a distribution's package files by hand. If sudo fails, stop and tell "
+        "the user why instead of working around it.",
         "- Installing software, and anything else that needs the user's password or takes many minutes (builds, "
         "large downloads), goes in run_in_terminal: the user watches it and types their password there. Tell the "
         "user it is waiting for them in the terminal. It returns when the command is done; report the outcome.",
@@ -191,11 +213,14 @@ def system_prompt(
         "Folders: " + ", ".join(f"{name} is {path}" for name, path in user_folders(folder_overrides).items()) + ".",
     ]
     lines += prompt_lines(routines or {})
-    if wikipedia_tool:
-        lines += ["", f"The user keeps Wikipedia on this computer. For facts about people, places, history, science, "
-                  f"words and the like, look in it first with {wikipedia_tool}: it needs no internet and keeps the "
-                  "question on this computer. Use the web for news, recent events, prices and anything the offline "
-                  "Wikipedia does not have."]
+    if library_tool:
+        lines += ["", f"The user keeps an offline library on this computer. For facts about people, places, history, "
+                  f"science, words and whatever its archives cover, look in it first with {library_tool}: it needs no "
+                  "internet and keeps the question on this computer. Use the web for news, recent events, prices and "
+                  "anything the library does not have."]
+        if library_archives:
+            lines += ["Its archives, one of which to name in zim_file_path: "
+                      + "; ".join(f"{title} ({path})" for title, path in library_archives[:LISTED_ARCHIVES]) + "."]
     if confirm_plans:
         lines += ["", "Before a request that will change more than one thing, first reply with a short numbered "
                   "plan of the changes and ask the user to confirm. Look things up first if needed, but change "
@@ -245,6 +270,7 @@ def run_turn(
                 r"(?:show|tell) me how\b|(?:can|could) you (?:show|tell) me how\b)", request, re.I):
         registry = registry.reads_only()
     specs = registry.specs()
+    message_window = history_window(specs, context_window)
     succeeded: set[tuple[str, str]] = set()  # danger calls that already succeeded this turn
     actions: list[dict[str, str]] = []
     usage = {"input_tokens": 0, "output_tokens": 0, "requests": 0}
@@ -262,7 +288,7 @@ def run_turn(
         thinking_reported = False
         try:
             outgoing = prepare(history) if prepare else history
-            outgoing = trim_history(outgoing, context_window or FALLBACK_WINDOW)
+            outgoing = trim_history(outgoing, message_window)
             meter = estimate(outgoing, specs, context_window) if report_context else None
             if meter is not None:
                 emit({"type": "context_usage", **meter})
@@ -306,6 +332,7 @@ def run_turn(
             if approval_stopped:
                 history.append(Message("tool", "Skipped after approval was withheld.", tool_call_id=call.id))
                 continue
+            call = replace(call, arguments=AssessedArguments(call.arguments))
             risk, summary, detail = registry.assess(call.name, call.arguments)
             outcome = "not_run"
             emit({
@@ -324,10 +351,10 @@ def run_turn(
                 if impossible:
                     ok, text = False, impossible
                 else:
-                    allowed, refusal = (True, "") if gate is None else gate.check(
+                    allowed, refusal = (risk != RISK_DANGER, "This action requires one-time approval.") if gate is None else gate.check(
                         call.id, call.name, call.arguments, risk, summary, detail)
                     approval_stopped = not allowed
-                    ok, text = _run_with_context(registry, call, emit, cancel) if allowed else (False, refusal)
+                    ok, text = _run_with_context(registry, call, emit, cancel) if allowed and not cancel.is_set() else (False, refusal or "Cancelled.")
                     outcome = ("done" if ok else "failed") if allowed else "declined"
             if ok and risk == RISK_DANGER:
                 succeeded.add(key)

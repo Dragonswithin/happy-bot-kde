@@ -75,7 +75,7 @@ class VoiceSettingsTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"test-audio")
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             return mock.Mock(returncode=0, stdout=" words ")
-        with mock.patch("subprocess.run", side_effect=run) as command:
+        with mock.patch.object(voice, "whisper_cli", return_value="whisper-cli"), mock.patch("subprocess.run", side_effect=run) as command:
             self.assertEqual(voice.transcribe(args, b"test-audio"), "words")
         self.assertFalse(Path(command.call_args.args[0][-1]).exists())
 

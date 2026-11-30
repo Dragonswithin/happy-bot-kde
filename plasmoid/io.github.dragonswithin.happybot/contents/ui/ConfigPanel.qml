@@ -5,11 +5,9 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 
 import org.kde.kcmutils as KCM
-import org.kde.kirigami as Kirigami
 
 /**
  * The panel widget's own Plasma settings page, which Plasma opens from its
@@ -35,12 +33,17 @@ KCM.SimpleKCM {
         configuredUrl: page.cfg_daemonUrl || ""
     }
 
+    Component.onCompleted: {
+        SharedUiPreferences.configuredUrl = cfg_daemonUrl;
+        SharedUiPreferences.read();
+    }
+
     SettingsSection {
         title: i18n("Panel widget")
         iconName: "preferences-desktop-plasma"
         description: i18n("Choose an icon or a search bar for this panel in Happy Bot’s Appearance settings.")
 
-        QQC2.Button {
+        ThemedControls.Button {
             text: i18n("Open Happy Bot settings…")
             icon.name: "configure"
             highlighted: true

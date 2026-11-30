@@ -8,11 +8,14 @@ import org.kde.kirigami as Kirigami
 
 QQC2.Menu {
     id: menu
-    property bool nativeLook: false
-    property color accent: Kirigami.Theme.highlightColor
+    readonly property var inheritedTheme: Look.controlTheme(parent, Kirigami.Theme.highlightColor)
+    property bool nativeLook: inheritedTheme.nativeLook
+    property color accent: inheritedTheme.accent
 
-    background: PopupControlBackground {
-        implicitWidth: Kirigami.Units.gridUnit * 8
+    readonly property Item mascotSurface: PopupControlBackground {
+        parent: menu.background
+        anchors.fill: parent
+        visible: !menu.nativeLook
         nativeLook: menu.nativeLook
         accent: menu.accent
         raised: true

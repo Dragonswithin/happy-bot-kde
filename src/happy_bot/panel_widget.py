@@ -1,7 +1,8 @@
 """The Happy Bot widgets on the user's panels, seen and changed from the app's settings.
 
 Most of Happy Bot's settings live in the daemon (``settings.py``), but how a panel widget looks,
-its icon or a search bar (``inputInPanel``) and the bar's width in grid units (``barWidth``, 8 to
+a search bar (``inputInPanel``, the default; a widget that never stored it is read as one) or its
+icon, and the bar's width in grid units (``barWidth``, 8 to
 60), are that widget's own Plasma settings (its ``General`` group,
 ``plasmoid/.../contents/config/main.xml``), because only a widget in a panel has them. Happy Bot
 has one settings dialog, the app's, so its Appearance page (``ConfigAppearance.qml``, through
@@ -32,7 +33,7 @@ _READ = ("var out = [];\n"
          "panels().forEach(function (p) { p.widgets().forEach(function (w) {\n"
          "  if (w.type != %(id)s) return;\n"
          "  w.currentConfigGroup = ['General'];\n"
-         "  out.push({id: w.id, search_bar: w.readConfig('inputInPanel', false) === true,\n"
+         "  out.push({id: w.id, search_bar: w.readConfig('inputInPanel', true) === true,\n"
          "            bar_width: Number(w.readConfig('barWidth', %(width)d)), vertical: p.formFactor == 'vertical'});\n"
          "}); });\n"
          "print(JSON.stringify(out));")

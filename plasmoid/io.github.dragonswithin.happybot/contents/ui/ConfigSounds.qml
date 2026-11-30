@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kcmutils as KCM
 import org.kde.kirigami as Kirigami
@@ -27,14 +26,15 @@ KCM.SimpleKCM {
             visible: page.problem.length > 0
             text: page.problem
             type: Kirigami.MessageType.Error
-            actions: [Kirigami.Action {
-                text: i18n("Try again")
-                visible: !SharedUiPreferences.ui
-                onTriggered: {
-                    page.problem = "";
-                    SharedUiPreferences.read();
-                }
-            }]
+        }
+        ThemedControls.Button {
+            visible: page.problem.length > 0 && !SharedUiPreferences.ui
+            text: i18n("Try again")
+            icon.name: "view-refresh"
+            onClicked: {
+                page.problem = "";
+                SharedUiPreferences.read();
+            }
         }
         EventSounds {
             Layout.fillWidth: true

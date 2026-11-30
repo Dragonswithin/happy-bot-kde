@@ -13,7 +13,9 @@ launcher. This module is the daemon's side of it:
 - ``Waker`` lets a second launch (the menu entry or the hotkey while the app runs) and the panel
   widget reach the running app: ``happy-bot app show`` (or ``settings``) calls ``POST /app/show``
   (``notify``) with what to show, ``open`` (the floating Happy Bot), ``settings`` (its settings,
-  which hold nearly all of Happy Bot's settings) or ``talk`` (open and listen to the microphone:
+  which hold the app's preferences), ``setup`` (open showing the setup wizard: "Setup wizard…" in
+  the menus, ``happy-bot app setup``), ``setup:<step>`` (the wizard open on one of ``SETUP_STEPS``:
+  Settings' Setup page, ``happy-bot app setup --step chat``) or ``talk`` (open and listen to the microphone:
   the "Talk to Happy Bot" shortcut, ``happy-bot app talk``) or ``fix`` (open with the selected
   text and its rewrite buttons: the "Fix selected text" shortcut, ``happy-bot app fix``, for which
   the daemon notes the selection first, ``selection_fix``); the app waits on ``GET /app/wait`` (``wait``),
@@ -83,10 +85,16 @@ def set_autostart(enabled: bool) -> None:
         return
     text = menu_entry_path().read_text(encoding="utf-8")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
+    target.write_text(text.replace("Exec=happy-bot-app --open\n", "Exec=happy-bot-app\n"), encoding="utf-8")
 
 
-ACTIONS = ("open", "settings", "talk", "fix")
+ACTIONS = ("open", "settings", "setup", "talk", "fix")
+# The setup wizard's steps, as FirstRunSetup.qml names them; "setup:<step>" opens the wizard on one.
+SETUP_STEPS = ("chat", "voice", "speech", "files", "web", "library", "photos", "pictures")
+
+
+def valid_action(action: str) -> bool:
+    return action in ACTIONS or (action.startswith("setup:") and action.removeprefix("setup:") in SETUP_STEPS)
 
 
 class Waker:
@@ -102,7 +110,7 @@ class Waker:
     def notify(self, action: str = "open") -> int:
         with self._changed:
             self._count += 1
-            self._action = action if action in ACTIONS else "open"
+            self._action = action if valid_action(action) else "open"
             self._at = time.monotonic()
             self._changed.notify_all()
             return self._count

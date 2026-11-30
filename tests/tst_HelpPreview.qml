@@ -174,32 +174,27 @@ Item {
             verifyFit(image);
         }
 
-        function test_retakeErrorAndPerRequestChoice() {
+        function test_retakeAndPerRequestChoice() {
             clickTile("Help with Kate");
             ready("one");
+            // Help chats always walk through one step at a time; the old choices are gone.
+            const note = findVisible(view, item => item.objectName === "helpChatNote");
+            verify(!!note && note.width > 0);
+            verify(findVisible(note, item => String(item.text).startsWith("Help chat: Happy Bot answers one step at a time")));
+            verify(!findVisible(view, item => item.text === "Walk me through it"));
+            verify(!findVisible(view, item => item.text === "Explain this error"));
             view.setInput("Why did this fail?");
             clickTile("Include screenshot with this request");
             clickTile("Retake");
             ready("two");
             compare(view.inputText, "Why did this fail?");
             compare(session.includeHelpScreenshot, false);
-            clickTile("Walk me through it");
-            clickTile("Explain this error");
-            compare(session.edit.body.id, "two");
-            session.edit.success({ text: "Permission denied" });
-            const editor = findVisible(view, item => item.Accessible.name === "Error text to explain"
-                && typeof item.selectAll === "function");
-            verify(!!editor);
-            editor.forceActiveFocus();
-            editor.selectAll();
-            keyClick(Qt.Key_X);
-            compare(view.inputText, "Why did this fail?");
             view.accepted(view.inputText);
             tryVerify(() => !!session.sent);
             compare(session.sent.screenshot_id, "");
             compare(session.sent.include_screenshot, false);
-            compare(session.sent.help_error_text, "x");
             verify(session.sent.walkthrough);
+            verify(!("help_error_text" in session.sent));
             session.busy = false;
             view.clearInput();
             clickTile("I don’t see that");
@@ -207,9 +202,9 @@ Item {
             verify(session.includeHelpScreenshot);
             compare(view.inputText, "I don’t see that");
             clickTile("Back");
-            verify(session.walkthrough);
             clickTile("Next step");
             tryVerify(() => session.sent.message === "Next step");
+            verify(session.sent.walkthrough);
             verify(!session.sent.include_screenshot);
         }
 
@@ -253,15 +248,42 @@ Item {
             session.capture.success({ id: "sample", url: Qt.resolvedUrl(
                 "../plasmoid/io.github.dragonswithin.happybot/contents/images/happy-bot.svg").toString(), models: [] });
             tryVerify(() => !!findVisible(view, item => item.fillMode === Image.PreserveAspectFit && item.status === Image.Ready));
-            verify(findVisible(view, item => String(item.text).includes("just for your reference")));
+            // No AI sees pictures: one short warning, the include box unchecked and greyed out, no settings button.
+            const include = findVisible(view, item => item.text === "Include screenshot with this request");
+            verify(!!include && !include.enabled && !include.checked);
+            verify(findVisible(view, item => item.text === "None of your AI models can see pictures."));
+            verify(!findVisible(view, item => String(item.text).includes("settings…")));
             compare(session.entries.count, 0);
             session.helpWith = { app: "Another window", window: "{other}" };
             keyClick(Qt.Key_Return);
             tryVerify(() => !!session.sent);
             compare(session.sent.message, "How do I split the view?");
             compare(session.sent.about_window.window, "{kate}");
-            compare(session.sent.screenshot_id, "sample");
+            compare(session.sent.screenshot_id, "");
+            verify(!session.sent.include_screenshot);
             verify(!view.helpVisible);
+        }
+
+        function test_screenshotWarningFollowsModelsAndTheme() {
+            const original = view.useRobotMascot;
+            clickTile("Help with Kate");
+            const url = Qt.resolvedUrl("../plasmoid/io.github.dragonswithin.happybot/contents/images/happy-bot.svg").toString();
+            // A model sees pictures, but none that may receive this one would answer.
+            session.capture.success({ id: "held", url, models: [], vision_models: ["Vision"] });
+            const include = findVisible(view, item => item.text === "Include screenshot with this request");
+            tryVerify(() => !!findVisible(view, item => item.objectName === "helpScreenshotWarning"));
+            verify(findVisible(view, item => item.text === "Screenshots can’t be sent with your current AI settings."));
+            verify(!include.enabled && !include.checked);
+            for (const mascot of [!original, original]) {
+                view.useRobotMascot = mascot;
+                compare(include.nativeLook, !mascot);
+                verify(!include.enabled && !include.checked);
+            }
+            clickTile("Retake");
+            session.capture.success({ id: "seen", url, models: ["Vision"], vision_models: ["Vision"] });
+            tryVerify(() => include.enabled && include.checked);
+            verify(!findVisible(view, item => item.objectName === "helpScreenshotWarning"));
+            view.useRobotMascot = original;
         }
 
         function test_backDiscardsLateCapture() {

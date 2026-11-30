@@ -122,7 +122,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         visible: !view.draft
-        PlasmaComponents.Button {
+        ThemedControls.Button {
             id: addButton
             icon.name: "list-add"
             text: i18n("New task")
@@ -171,7 +171,7 @@ ColumnLayout {
         columns: 2
 
         PlasmaComponents.Label { text: i18n("Task") }
-        PlasmaComponents.TextField {
+        ThemedControls.TextField {
             id: titleField
             objectName: "taskTitle"
             Layout.fillWidth: true
@@ -179,7 +179,7 @@ ColumnLayout {
             onAccepted: saveButton.clicked()
         }
         PlasmaComponents.Label { text: i18n("Group") }
-        PlasmaComponents.TextField {
+        ThemedControls.TextField {
             id: groupField
             Layout.fillWidth: true
             Accessible.name: i18n("Group")
@@ -195,7 +195,7 @@ ColumnLayout {
             model: [i18n("None"), i18n("Low"), i18n("Normal"), i18n("High")]
         }
         PlasmaComponents.Label { text: i18n("Due date") }
-        PlasmaComponents.TextField {
+        ThemedControls.TextField {
             id: dueField
             Layout.fillWidth: true
             Accessible.name: i18n("Due date")
@@ -222,7 +222,7 @@ ColumnLayout {
             model: [i18n("None"), ...view.parents.map(task => task.text)]
         }
         PlasmaComponents.Label { text: i18n("Remind at") }
-        PlasmaComponents.TextField {
+        ThemedControls.TextField {
             id: reminderField
             Layout.fillWidth: true
             Accessible.name: i18n("Reminder time")
@@ -231,11 +231,11 @@ ColumnLayout {
         RowLayout {
             Layout.columnSpan: 2
             Layout.alignment: Qt.AlignRight
-            PlasmaComponents.Button {
+            ThemedControls.Button {
                 text: i18n("Cancel")
                 onClicked: view.back()
             }
-            PlasmaComponents.Button {
+            ThemedControls.Button {
                 id: saveButton
                 text: i18n("Save task")
                 enabled: titleField.text.trim().length > 0
@@ -266,7 +266,7 @@ ColumnLayout {
             Layout.leftMargin: modelData.parent ? Kirigami.Units.largeSpacing : 0
             RowLayout {
                 Layout.fillWidth: true
-                PlasmaComponents.CheckBox {
+                SetupCheckBox {
                     Accessible.name: row.modelData.done ? i18n("Reopen %1", row.modelData.text)
                         : i18n("Complete %1", row.modelData.text)
                     checked: row.modelData.done
@@ -298,20 +298,20 @@ ColumnLayout {
                         font: Kirigami.Theme.smallFont
                     }
                 }
-                PlasmaComponents.ToolButton {
+                ThemedControls.ToolButton {
                     icon.name: "list-add"
                     visible: !row.modelData.parent
                     Accessible.name: i18n("Add subtask to %1", row.modelData.text)
                     enabled: !view.busy
                     onClicked: view.edit(null, row.modelData.id)
                 }
-                PlasmaComponents.ToolButton {
+                ThemedControls.ToolButton {
                     icon.name: "document-edit"
                     Accessible.name: i18n("Edit %1", row.modelData.text)
                     enabled: !view.busy
                     onClicked: view.edit(row.modelData)
                 }
-                PlasmaComponents.ToolButton {
+                ThemedControls.ToolButton {
                     icon.name: "edit-delete"
                     Accessible.name: i18n("Delete %1", row.modelData.text)
                     enabled: !view.busy
@@ -325,8 +325,8 @@ ColumnLayout {
                     wrapMode: Text.Wrap
                     text: i18n("Delete this task and its subtasks?")
                 }
-                PlasmaComponents.Button { text: i18n("Cancel"); onClicked: view.back() }
-                PlasmaComponents.Button {
+                ThemedControls.Button { text: i18n("Cancel"); onClicked: view.back() }
+                ThemedControls.Button {
                     text: i18n("Delete")
                     enabled: !view.busy
                     onClicked: view.save("delete", {id: row.modelData.id})

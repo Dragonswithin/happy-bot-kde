@@ -9,7 +9,7 @@ import time
 import uuid
 from dataclasses import replace
 
-from . import _atspi
+from . import _atspi, _atspi_web
 from ._atspi import AccessibilityUnavailable, Element, ElementGone, REF_PATTERN, Snapshot, find_elements
 
 _lock = threading.Lock()
@@ -42,6 +42,12 @@ def _serve(connection):
                     if len(snapshots) > 16:
                         del snapshots[next(iter(snapshots))]
                     result = _portable(snapshot, token)
+                elif operation == "page":
+                    result = _atspi_web.page_text(*args)
+                elif operation == "fields":
+                    result = _atspi_web.page_fields(*args)
+                elif operation == "focus_field":
+                    result = _atspi_web.focus_page_field(*args)
                 elif operation == "last":
                     result = next((_portable(s, token)
                                    for token, s in reversed(snapshots.items()) if s.pid == args[0]), None)
@@ -170,6 +176,21 @@ def take_snapshot(pid: int, title: str) -> Snapshot:
 
 def last_snapshot(pid: int) -> Snapshot | None:
     return _call("last", pid)
+
+
+def page_text(pid: int, title: str, limit: int) -> dict:
+    """The text and address of the page a browser window shows (``_atspi_web.page_text``)."""
+    return _call("page", pid, title, limit)
+
+
+def page_fields(pid: int, title: str) -> list:
+    """The text fields of the page a browser window shows (``_atspi_web.page_fields``)."""
+    return _call("fields", pid, title)
+
+
+def focus_page_field(pid: int, title: str, label: str) -> str:
+    """Focus the page's field with that label (``_atspi_web.focus_page_field``)."""
+    return _call("focus_field", pid, title, label)
 
 
 def press(element: Element) -> str:

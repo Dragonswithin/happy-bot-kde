@@ -48,7 +48,7 @@ ColumnLayout {
         Repeater {
             model: card.choices.choices
 
-            PlasmaComponents3.Button {
+            ThemedControls.Button {
                 required property string modelData
                 text: modelData
                 icon.name: card.choices.follow_up ? "go-next" : ""

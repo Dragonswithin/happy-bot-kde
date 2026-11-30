@@ -11,29 +11,33 @@ ColumnLayout {
     required property bool useRobotMascot
     required property string robotStyle
     property bool soundsFollowMascot: true
+    property bool showSoundOption: true
     signal choiceRequested(var changes)
 
     Layout.minimumWidth: 0
     spacing: Kirigami.Units.smallSpacing
 
     readonly property string selectedTheme: useRobotMascot ? robotStyle : "wand"
-    readonly property var themeChoices: Look.appearanceThemes(i18n("Wand"))
+    readonly property var themeChoices: Look.appearanceThemes(i18n("Native"))
 
     function chooseTheme(theme: string) {
-        if (selectedTheme === theme)
+        if (selectedTheme === theme && showSoundOption)
             return;
         choiceRequested(theme === "wand" ? {robot_mascot: false}
                         : useRobotMascot ? {robot_style: theme}
                         : {robot_mascot: true, robot_style: theme});
     }
 
-    QQC2.CheckBox {
+    SetupCheckBox {
         objectName: "followMascotSounds"
+        visible: picker.showSoundOption
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         text: i18n("Also change sounds")
-        QQC2.ToolTip.text: i18n("Choosing another appearance theme changes every event sound to match. Each event keeps its on or off setting.")
-        QQC2.ToolTip.visible: hovered || visualFocus
+        AssistantToolTip {
+            text: i18n("Choosing another appearance theme changes every event sound to match. Each event keeps its on or off setting.")
+            visible: parent.hovered || parent.visualFocus
+        }
         checked: picker.soundsFollowMascot
         onToggled: picker.choiceRequested({sounds_follow_mascot: checked})
     }

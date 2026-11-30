@@ -16,7 +16,9 @@ Risk: everything here is ``change`` except
   which is ``danger`` because system services can change the OS;
 - ``write_kde_setting`` aimed at a system path.
 
-``configure_displays`` refuses a request that would leave no display enabled.
+``configure_displays`` refuses a request that would leave no display enabled. ``set_display_mode`` changes
+one display's scale, mode (only one the display offers) or rotation and reads it back; undo restores the
+previous ones (``undo_journal`` kind ``display_mode``).
 
 Changes to the volume, colour scheme, a KDE setting and the clipboard record
 the previous value in ``undo_journal`` so they can be undone
@@ -33,13 +35,14 @@ from typing import Any
 from .. import undo_journal
 from ..desktop_context import run_command
 from ..shell_risk import SYSTEM_PATHS
+from ..tool_storage import checked_kde_file
 from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
 
 SINK = "@DEFAULT_AUDIO_SINK@"
 MEDIA_ACTIONS = {"play_pause": "PlayPause", "play": "Play", "pause": "Pause", "stop": "Stop",
                  "next": "Next", "previous": "Previous"}
 SESSION_ACTIONS = ("lock", "suspend", "logout", "restart", "shutdown")
-_QUERY_METHOD = re.compile(r"^(Get|List|Is|Has|Can|Introspect|Ping|Describe|Enumerate|Find|Lookup|Query|Status)")
+
 
 
 def _run(command: list[str], timeout: float = 20.0) -> str:
@@ -177,6 +180,74 @@ def configure_displays(arguments: dict[str, Any]) -> str:
     return "Displays now: " + ", ".join(f"{name} {'on' if state else 'off'}" for name, state in after.items())
 
 
+ROTATIONS = {"normal": 1, "left": 2, "inverted": 4, "right": 8}  # kscreen-doctor's rotation numbers
+SCALE_RANGE = (0.5, 3.0)
+
+
+def _mode_text(mode: dict[str, Any]) -> str:
+    size = mode.get("size") or {}
+    return f"{size.get('width')}x{size.get('height')}@{round(float(mode.get('refreshRate') or 0))}"
+
+
+def _display(name: str) -> dict[str, Any]:
+    outputs = [output for output in _outputs() if output.get("connected")]
+    found = next((output for output in outputs if output["name"] == name or (not name and len(outputs) == 1)), None)
+    if found is None:
+        raise ToolFailure(f"say which display: {', '.join(output['name'] for output in outputs)}")
+    return found
+
+
+def _display_state(output: dict[str, Any]) -> dict[str, Any]:
+    mode = next((item for item in output.get("modes", []) if str(item.get("id")) == str(output.get("currentModeId"))), {})
+    rotation = next((word for word, number in ROTATIONS.items() if number == output.get("rotation")), "normal")
+    return {"display": output["name"], "scale": float(output.get("scale") or 1), "mode": _mode_text(mode) if mode else "",
+            "rotation": rotation}
+
+
+def set_display_mode(arguments: dict[str, Any]) -> str:
+    """Scale, resolution and refresh rate, or rotation of one display (``kscreen-doctor``), as the Display page does."""
+    output = _display(str(arguments.get("display") or ""))
+    name, before, steps = output["name"], _display_state(output), []
+    scale = arguments.get("scale")
+    if scale is not None:
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not SCALE_RANGE[0] <= scale <= SCALE_RANGE[1]:
+            raise ToolFailure(f"scale is a number from {SCALE_RANGE[0]} to {SCALE_RANGE[1]}, such as 1.25 for 125%")
+        steps.append(f"output.{name}.scale.{round(float(scale), 2):g}")
+    resolution = str(arguments.get("resolution") or "").strip().lower().replace(" ", "")
+    refresh = arguments.get("refresh_rate")
+    if resolution or refresh is not None:
+        size = resolution or before["mode"].split("@")[0]
+        modes = [mode for mode in output.get("modes", []) if _mode_text(mode).split("@")[0] == size]
+        if refresh is not None:
+            modes = [mode for mode in modes if abs(float(mode.get("refreshRate") or 0) - float(refresh)) < 1]
+        if not modes:
+            offered = sorted({_mode_text(mode) for mode in output.get("modes", [])})
+            raise ToolFailure(f"{name} has no mode {size}{'@' + str(refresh) if refresh is not None else ''}. "
+                              f"It offers: {', '.join(offered)}")
+        best = max(modes, key=lambda mode: float(mode.get("refreshRate") or 0))
+        steps.append(f"output.{name}.mode.{best['id']}")
+    rotation = arguments.get("rotation")
+    if rotation is not None:
+        if rotation not in ROTATIONS:
+            raise ToolFailure("rotation is one of " + ", ".join(ROTATIONS))
+        steps.append(f"output.{name}.rotation.{rotation}")
+    if not steps:
+        raise ToolFailure("say what to change: scale, resolution, refresh_rate or rotation")
+    _run(["kscreen-doctor", *steps], timeout=30.0)
+    after = _display_state(_display(name))
+    undo_journal.record("display_mode", f"Changed display {name} from {before['mode']}, scale {before['scale']:g}, "
+                        f"{before['rotation']}", before)
+    return (f"Display {name} is now {after['mode']}, scale {after['scale']:g}, rotation {after['rotation']} "
+            f"(was {before['mode']}, scale {before['scale']:g}, {before['rotation']}).")
+
+
+def restore_display_mode(data: dict[str, Any]) -> str:
+    """Undo of ``set_display_mode`` (tools/undo.py)."""
+    size, _, refresh = str(data.get("mode") or "").partition("@")
+    return set_display_mode({"display": data["display"], "scale": data["scale"], "rotation": data["rotation"],
+                             **({"resolution": size, "refresh_rate": float(refresh)} if size and refresh else {})})
+
+
 def _color_schemes() -> tuple[list[str], str]:
     names, current = [], ""
     for line in _run(["plasma-apply-colorscheme", "--list-schemes"]).splitlines():
@@ -219,6 +290,7 @@ def write_kde_setting(arguments: dict[str, Any]) -> str:
     if not isinstance(value, (str, int, float, bool)):
         raise ToolFailure("'value' is required")
     text = str(value).lower() if isinstance(value, bool) else str(value)
+    checked_kde_file(file)
     previous = read_kde_value(file, group, key)
     _run(["kwriteconfig6", "--file", file, "--group", group, "--key", key, text])
     undo_journal.record("kde_setting", f"Set [{group}] {key} in {file}",
@@ -226,7 +298,9 @@ def write_kde_setting(arguments: dict[str, Any]) -> str:
     return f"Set [{group}] {key} = {text} in {file}. Some applications apply it only after a restart."
 
 
-_UNSET = "\x00unset\x00"
+# What kreadconfig6 prints for a key that is not set. A program argument cannot hold a null byte (the
+# earlier "\x00unset\x00" made every read fail), so it is text no real setting holds.
+_UNSET = "__happy_bot_unset_5c1e__"
 
 
 def read_kde_value(file: str, group: str, key: str) -> str | None:
@@ -276,10 +350,14 @@ def session_action(arguments: dict[str, Any]) -> str:
 
 
 def classify_dbus(arguments: dict[str, Any]) -> tuple[str, str]:
-    method = str(arguments.get("method") or "").rsplit(".", 1)[-1]
-    if arguments.get("bus") == "system" and not _QUERY_METHOD.match(method):
-        return RISK_DANGER, "calls a system service, which can change the operating system"
-    return RISK_CHANGE, ""
+    known = {
+        ("session", "org.kde.KWin", "org.kde.KWin.showDesktop"),
+        ("system", "org.freedesktop.login1", "org.freedesktop.login1.Manager.ListSessions"),
+    }
+    target = arguments.get("bus", "session"), arguments.get("service"), arguments.get("method")
+    if target in known:
+        return RISK_CHANGE, ""
+    return RISK_DANGER, "the effects of this D-Bus method require one-time approval"
 
 
 def dbus_call(arguments: dict[str, Any]) -> str:
@@ -325,6 +403,13 @@ def system_tools() -> list[Tool]:
         change("configure_displays", "Turn displays on or off by name. To use only an external monitor, enable it "
                "and disable the others.", object_schema({"enable": names, "disable": names}), configure_displays,
                lambda a: f"Displays: enable {a.get('enable') or []}, disable {a.get('disable') or []}"),
+        change("set_display_mode", "Change one display's scale (1.25 is 125%), resolution and refresh rate, or "
+               "rotation, as the Display settings page does. list_displays names the displays.",
+               object_schema({"display": text, "scale": {"type": "number"},
+                              "resolution": {"type": "string", "description": "WIDTHxHEIGHT, such as 2560x1440"},
+                              "refresh_rate": {"type": "number", "description": "Hz"},
+                              "rotation": {"type": "string", "enum": list(ROTATIONS)}}, []), set_display_mode,
+               lambda a: "Display " + ", ".join(f"{k} {v}" for k, v in a.items())),
         Tool("list_color_schemes", "The current Plasma colour scheme and the installed ones.", object_schema(),
              RISK_READ, list_color_schemes),
         change("set_color_scheme", "Switch the Plasma colour scheme, for example BreezeDark for dark mode or "

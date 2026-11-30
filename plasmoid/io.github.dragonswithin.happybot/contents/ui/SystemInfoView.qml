@@ -266,9 +266,12 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true
                 PlasmaComponents3.Label {
+                    objectName: "systemTitle-" + card.section
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: card.title
                     font: Kirigami.Theme.smallFont
+                    elide: Text.ElideRight  // a long name ("Network (enp191s0)") stops before the arrow
                     opacity: 0.75
                 }
                 Kirigami.Icon {
@@ -280,10 +283,15 @@ ColumnLayout {
                 }
             }
             PlasmaComponents3.Label {
+                objectName: "systemValue-" + card.section
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: card.value
                 font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.3
                 font.weight: Font.DemiBold
+                // A small card shrinks a long value ("63.3 GB of 94.0 GB") to fit before eliding it.
+                fontSizeMode: card.expanded ? Text.FixedSize : Text.HorizontalFit
+                minimumPointSize: Kirigami.Theme.smallFont.pointSize
                 elide: card.expanded ? Text.ElideNone : Text.ElideRight
                 wrapMode: card.expanded ? Text.Wrap : Text.NoWrap
             }
@@ -295,7 +303,7 @@ ColumnLayout {
                 opacity: 0.75
                 wrapMode: Text.Wrap
             }
-            QQC2.ProgressBar {
+            ThemedControls.ProgressBar {
                 Layout.fillWidth: true
                 visible: card.expanded && card.bar >= 0
                 from: 0
@@ -597,7 +605,7 @@ ColumnLayout {
                     opacity: 0.75
                 }
             }
-            QQC2.ProgressBar {
+            ThemedControls.ProgressBar {
                 Layout.fillWidth: true
                 visible: view.detailSection === "hardware"
                 from: 0
@@ -634,7 +642,7 @@ ColumnLayout {
             wrapMode: Text.Wrap
         }
 
-        QQC2.ProgressBar {
+        ThemedControls.ProgressBar {
             Layout.fillWidth: true
             from: 0
             to: Math.max(1, usage.total ?? 0)
@@ -709,7 +717,7 @@ ColumnLayout {
                 { key: "memory", label: i18n("Memory"), width: view.memoryColumnWidth }
             ]
 
-            PlasmaComponents3.ToolButton {
+            ThemedControls.ToolButton {
                 required property var modelData
                 readonly property bool sorted: view.sort === modelData.key
                 objectName: "systemSort-" + modelData.key
@@ -726,12 +734,12 @@ ColumnLayout {
         Item { Layout.preferredWidth: Kirigami.Units.gridUnit * 2 }
     }
 
-    Kirigami.InlineMessage {
+    ClosableMessage {
+        objectName: "programsMessage"
         Layout.fillWidth: true
-        visible: view.programsVisible && view.message.length > 0
-        text: view.message
-        showCloseButton: true
-        onVisibleChanged: if (!visible) view.message = ""
+        message: view.message
+        shown: view.programsVisible && view.message.length > 0
+        onDismissed: view.message = ""
     }
 
     Repeater {
@@ -772,7 +780,7 @@ ColumnLayout {
                     text: view.size(program.modelData.memory)
                     font: Kirigami.Theme.smallFont
                 }
-                PlasmaComponents3.ToolButton {
+                ThemedControls.ToolButton {
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 2
                     icon.name: "process-stop"
                     enabled: program.modelData.mine && !program.modelData.protected
@@ -797,12 +805,12 @@ ColumnLayout {
                     wrapMode: Text.Wrap
                     text: i18n("Stop %1? Unsaved work in it is lost.", program.modelData.name)
                 }
-                PlasmaComponents3.Button {
+                ThemedControls.Button {
                     text: i18n("Stop")
                     icon.name: "process-stop"
                     onClicked: view.stop(program.modelData)
                 }
-                PlasmaComponents3.Button {
+                ThemedControls.Button {
                     text: i18n("Cancel")
                     onClicked: view.confirmPid = -1
                 }

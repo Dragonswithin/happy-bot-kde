@@ -26,14 +26,18 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from .network import urlopen
+
 from .mcp_client import (
     CLIENT_INFO,
+    MAX_RESPONSE_BYTES,
     PROTOCOL_VERSION,
     STARTUP_TIMEOUT_SECONDS,
     McpError,
     McpServerSpec,
     ToolCalls,
 )
+
 
 
 def _from_event_stream(body: str, request_id: int) -> dict[str, Any] | None:
@@ -84,12 +88,18 @@ class McpHttpSession(ToolCalls):
         request = urllib.request.Request(self.spec.url, data=json.dumps(message).encode(), method="POST",
                                          headers=self._headers())
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 session = response.headers.get("Mcp-Session-Id")
                 if session:
                     self._session_id = session
-                return response.headers.get_content_type(), response.read().decode("utf-8", "replace")
+                if response.length is not None and response.length > MAX_RESPONSE_BYTES:
+                    raise McpError(f"tool server '{self.spec.name}' sent too large a response")
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise McpError(f"tool server '{self.spec.name}' sent too large a response")
+                return response.headers.get_content_type(), body.decode("utf-8", "replace")
         except urllib.error.HTTPError as error:
+            error.close()
             raise McpError(f"tool server '{self.spec.name}' answered HTTP {error.code}"
                            + (" (check its API key or headers)" if error.code in (401, 403) else "")) from error
         except (OSError, ValueError) as error:
@@ -120,13 +130,13 @@ class McpHttpSession(ToolCalls):
         result = reply.get("result")
         return result if isinstance(result, dict) else {}
 
-    def close(self) -> None:
+    def close(self, *, notify=True) -> None:
         if self._closed:
             return
         self._closed = True
-        if self._session_id:
+        if self._session_id and notify:
             request = urllib.request.Request(self.spec.url, method="DELETE", headers=self._headers())
             try:
-                urllib.request.urlopen(request, timeout=3).close()
+                urlopen(request, timeout=3).close()
             except (OSError, ValueError):
                 pass

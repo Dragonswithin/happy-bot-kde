@@ -55,6 +55,8 @@ Item {
             language.currentIndex = language.model.indexOf("Spanish");
             mouseClick(findChild(facts, "saveRememberedFact-language"));
             compare(page.last.fact, "Spanish");
+            // Saving inserts a fact row and moves the editor before the next click.
+            verify(waitForRendering(language));
             language.currentIndex = language.model.indexOf("French");
             mouseClick(findChild(facts, "saveRememberedFact-language"));
             compare(page.last.action, "edit");

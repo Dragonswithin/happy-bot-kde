@@ -1,9 +1,9 @@
-"""``happy-bot file-index-serve``: the file indexes the computer already keeps, offered as a search tool.
+"""``happy-bot file-index-serve``: finding the user's files by name, offered as a search tool.
 
 These are setup's built-in choices for file search (``search_setup``). Each runs as a small stdio MCP
 server, so the ``file_search`` role, the bar's instant search, the self-check and the model's tool
 list treat it exactly like any other tool server. It reads an index that already exists and never
-builds one:
+builds one, or, as the fallback that works everywhere, looks through the folders directly:
 
 - ``kde``: KDE's file index (Baloo, read with ``baloosearch6``): file names and, when KDE indexes
   file contents, words inside documents. It must be switched on (``balooctl6 enable``), which
@@ -11,6 +11,9 @@ builds one:
 - ``locate``: the system's file-name database (``plocate``, refreshed daily by the distribution's
   timer). Names only. The database covers the whole disk, so results are kept to the user's home
   folder, and hidden folders and package caches are skipped.
+- ``folders``: no index at all. Each search walks the home folder (``search_folders``), names only,
+  skipping hidden folders, package caches and symbolic links, and stops after ``WALK_SECONDS`` or
+  ``WALK_ENTRIES`` entries, so a very large home folder gives partial results rather than a hang.
 
 One tool, ``find_files(query, limit)``, returns JSON ``{"results": [{"path", "name"}]}``, which
 ``instant_search.extract_hits`` reads. The protocol loop is ``mcp_serve.serve_lines``. Each search
@@ -24,13 +27,14 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .mcp_client import PROTOCOL_VERSION
 
-INDEXES = ("kde", "locate")
+INDEXES = ("kde", "locate", "folders")
 TOOL_NAME = "find_files"
 DEFAULT_LIMIT = 8
 MAX_LIMIT = 50
@@ -38,6 +42,9 @@ MAX_WORDS = 6
 SEARCH_TIMEOUT_SECONDS = 6
 # plocate stops after this many matches across the whole disk; those outside home are dropped after.
 LOCATE_SCAN = 2000
+# The index-free walk's budget per search: well inside SEARCH_TIMEOUT_SECONDS.
+WALK_SECONDS = 4.0
+WALK_ENTRIES = 300_000
 # Folders whose files are never what a person is looking for.
 SKIPPED_FOLDERS = {"node_modules", "__pycache__", "site-packages", "venv", "target", "build", "dist"}
 
@@ -103,13 +110,39 @@ def search_locate(words: list[str], limit: int, home: str) -> list[str]:
     return _ranked(found, words, limit)
 
 
+def search_folders(words: list[str], limit: int, home: str) -> list[str]:
+    """Names in the home folder containing every word (any case), nearest folders first, within budget."""
+    wanted = [word.lower() for word in words]
+    deadline = time.monotonic() + WALK_SECONDS
+    found: list[str] = []
+    pending = [home]
+    seen = 0
+    # Breadth first, so the folders people use most (near the top of home) are reached before the budget ends.
+    while pending and len(found) < limit * 4 and seen < WALK_ENTRIES and time.monotonic() < deadline:
+        folder = pending.pop(0)
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    seen += 1
+                    if entry.name.startswith(".") or entry.name in SKIPPED_FOLDERS or entry.is_symlink():
+                        continue
+                    if all(word in entry.name.lower() for word in wanted):
+                        found.append(entry.path)
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+        except OSError:
+            continue
+    return _ranked(found, words, limit)
+
+
 def find_files(index: str, query: str, limit: int = DEFAULT_LIMIT, home: str | None = None) -> list[dict[str, str]]:
     words = query.split()[:MAX_WORDS]
     if not words:
         return []
     limit = max(1, min(MAX_LIMIT, limit))
     home = (home or str(Path.home())).rstrip(os.sep)
-    paths = search_kde(words, limit, home) if index == "kde" else search_locate(words, limit, home)
+    search = {"kde": search_kde, "locate": search_locate, "folders": search_folders}[index]
+    paths = search(words, limit, home)
     return [{"path": path, "name": os.path.basename(path)} for path in paths]
 
 

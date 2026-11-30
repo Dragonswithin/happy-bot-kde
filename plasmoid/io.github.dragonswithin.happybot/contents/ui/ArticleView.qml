@@ -11,16 +11,16 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents3
 
 /**
- * An offline Wikipedia article in Happy Bot (ResultsView.qml shows it while
+ * An offline library page in Happy Bot (ResultsView.qml shows it while
  * `session.article` is set): its title and "Ask about this", then the
  * article itself.
  *
- * Normally that is the archive's own page, as Wikipedia shows it, in
+ * Normally that is the archive's own page, as its site shows it, in
  * ArticleWebView.qml (`webMode`): it fills the body, scrolls itself and
  * follows links in place; `back()` steps back through the pages followed.
  * The page view is loaded through a Loader because it needs QtWebEngine:
  * where that is missing or fails, the article is fetched as light Markdown
- * instead (`session.loadArticleText`, src/happy_bot/wikipedia_reader.py, no
+ * instead (`session.loadArticleText`, src/happy_bot/offline_reader.py, no
  * infoboxes or pictures) and drawn by AnswerBody.qml, where a link to
  * another article opens it here (`session.openArticle`) and a web address
  * goes out through `linkActivated`, and a very long article ends with a
@@ -62,7 +62,7 @@ ColumnLayout {
             text: view.article.title || ""
         }
 
-        PlasmaComponents3.Button {
+        ThemedControls.Button {
             visible: !view.article.loading && !view.article.error
             text: i18n("Ask about this")
             icon.name: "help-contents"
@@ -74,7 +74,7 @@ ColumnLayout {
         visible: view.article.loading === true || (view.webMode && !!view.webView && view.webView.loading === true)
         spacing: Kirigami.Units.largeSpacing
 
-        PlasmaComponents3.BusyIndicator {
+        ThemedControls.BusyIndicator {
             running: parent.visible
             Layout.preferredWidth: Kirigami.Units.iconSizes.medium
             Layout.preferredHeight: Kirigami.Units.iconSizes.medium

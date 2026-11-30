@@ -1,17 +1,10 @@
 """Finds model services already running on this computer, for setup.
 
 A user with a local model should not have to know its port. ``discover_local``
-lists the TCP ports that something on this machine is listening on, asks each
-one over loopback whether it is an OpenAI-compatible model service (``GET
-/v1/models``), and returns those that answer like one with the models they
-offer.
-
-Scope and manners: only this machine is probed, only ports above 1023, only
-with one short ``GET`` each, and only when the user asks (setup or the
-settings page), never in the background. Listening ports are read from
-``/proc/net/tcp`` and ``/proc/net/tcp6``; a service bound to all interfaces
-is reachable on loopback and is included. Probes run in parallel with a short
-timeout, so a full scan takes about a second.
+reads listening TCP sockets from Linux's /proc/net and probes at most 200
+unprivileged ports over loopback. It asks for a model list under /v1, then
+/engines/v1 (Docker Model Runner) and /api (Open WebUI). The first matching
+base URL is used for subsequent chat requests. Discovery sends no credentials.
 
 A service's model list can be a catalogue of everything it could serve
 rather than what it is serving. Services that also answer the widely copied
@@ -39,22 +32,29 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import Request
+
+from .network import urlopen
 
 from .providers.base import ProviderError
 from .providers.openai_compatible import list_models
 
 PROBE_TIMEOUT_SECONDS = 1.2
 MAX_PORTS = 200
+_API_PATHS = ("/v1", "/engines/v1", "/api")
 _LISTEN_STATE = "0A"
 _LOCAL_V4 = ("0100007F", "00000000")           # 127.0.0.1, 0.0.0.0 in /proc byte order
-_LOCAL_V6_SUFFIXES = ("00000000000000000000000001000000", "00000000000000000000000000000000",
-                      "0000000000000000FFFF00000100007F")
+_V4 = "127.0.0.1"
+_V6 = "[::1]"
+_V6_LOOPBACK = "00000000000000000000000001000000"
+_V6_ANY = "0" * 32
+_V4_MAPPED_LOOPBACK = "0000000000000000FFFF00000100007F"
 
 
-def listening_ports(proc_root: Path = Path("/proc/net")) -> list[int]:
-    """Ports above 1023 with a listener reachable on loopback, ascending."""
-    ports: set[int] = set()
+def _listening_targets(proc_root: Path) -> list[tuple[int, tuple[str, ...]]]:
+    """Group loopback addresses that can reach the same listening socket."""
+    bindings: dict[int, set[str]] = {}
     for name in ("tcp", "tcp6"):
         try:
             lines = (proc_root / name).read_text(encoding="ascii", errors="replace").splitlines()[1:]
@@ -67,15 +67,33 @@ def listening_ports(proc_root: Path = Path("/proc/net")) -> list[int]:
             address, _, port_hex = fields[1].rpartition(":")
             if name == "tcp" and address not in _LOCAL_V4:
                 continue
-            if name == "tcp6" and address not in _LOCAL_V6_SUFFIXES:
+            if name == "tcp6" and address not in (_V6_LOOPBACK, _V6_ANY, _V4_MAPPED_LOOPBACK):
                 continue
             try:
                 port = int(port_hex, 16)
             except ValueError:
                 continue
             if port > 1023:
-                ports.add(port)
-    return sorted(ports)[:MAX_PORTS]
+                bindings.setdefault(port, set()).add(address)
+
+    targets = []
+    for port in sorted(bindings)[:MAX_PORTS]:
+        addresses = bindings[port]
+        has_v4 = bool(addresses.intersection((*_LOCAL_V4, _V4_MAPPED_LOOPBACK)))
+        if has_v4:
+            targets.append((port, (_V4,)))
+        if _V6_LOOPBACK in addresses or (_V6_ANY in addresses and has_v4):
+            targets.append((port, (_V6,)))
+        elif _V6_ANY in addresses:
+            # A dual-stack socket also accepts IPv4. Keep the existing IPv4
+            # URL when possible, and try IPv6 for a v6-only wildcard socket.
+            targets.append((port, (_V4, _V6)))
+    return targets
+
+
+def listening_ports(proc_root: Path = Path("/proc/net")) -> list[int]:
+    """Ports above 1023 with a listener reachable on loopback, ascending."""
+    return sorted({port for port, _ in _listening_targets(proc_root)})
 
 
 def loaded_model_names(root_url: str) -> set[str] | None:
@@ -98,15 +116,26 @@ def loaded_model_names(root_url: str) -> set[str] | None:
     return names
 
 
-def _probe(port: int) -> dict[str, Any] | None:
-    root_url = f"http://127.0.0.1:{port}"
-    base_url = f"{root_url}/v1"
-    try:
-        models = list_models(base_url, timeout=PROBE_TIMEOUT_SECONDS)
-    except ProviderError:
-        return None
-    if not models:
-        return None
+def _probe(target: tuple[int, tuple[str, ...]]) -> dict[str, Any] | None:
+    port, hosts = target
+    for host in hosts:
+        root_url = f"http://{host}:{port}"
+        for path in _API_PATHS:
+            base_url = root_url + path
+            try:
+                models = list_models(base_url, timeout=PROBE_TIMEOUT_SECONDS)
+            except ProviderError as error:
+                # Only an HTTP response can indicate a different API path.
+                cause = error.__cause__
+                if isinstance(cause, (OSError, http.client.HTTPException)) and not isinstance(cause, HTTPError):
+                    break
+                continue
+            if models:
+                return _service(root_url, base_url, port, models)
+    return None
+
+
+def _service(root_url: str, base_url: str, port: int, models: list[dict[str, Any]]) -> dict[str, Any]:
     loaded = loaded_model_names(root_url) if len(models) > 1 else None
     for model in models:
         model["loaded"] = loaded is None or model["id"] in loaded
@@ -116,7 +145,9 @@ def _probe(port: int) -> dict[str, Any] | None:
 
 def discover_local(skip_ports: tuple[int, ...] = (), ports: list[int] | None = None) -> list[dict[str, Any]]:
     """Local model services: ``[{"base_url", "port", "loaded_known", "models": [{"id", "context_window", "loaded"}]}]``."""
-    candidates = [port for port in (ports if ports is not None else listening_ports()) if port not in skip_ports]
+    targets = (_listening_targets(Path("/proc/net")) if ports is None
+               else [(port, (_V4, _V6)) for port in ports])
+    candidates = [target for target in targets if target[0] not in skip_ports]
     if not candidates:
         return []
     with ThreadPoolExecutor(max_workers=24) as pool:
@@ -158,7 +189,8 @@ def sees_pictures(base_url: str, model_id: str) -> bool | None:
                 said = True
                 if any(item in _PICTURE_CAPABILITIES for item in entry["capabilities"]):
                     return True
-    service_root = root[:-3] if root.endswith("/v1") else root
+    path = urlsplit(root).path
+    service_root = root.removesuffix(path) if path in _API_PATHS else root.removesuffix("/v1")
     shown = _fetch_json(f"{service_root}/api/show", {"model": model_id})
     if isinstance(shown, dict) and isinstance(shown.get("capabilities"), list):
         said = True

@@ -8,7 +8,9 @@ and echo tagging; only the wire format differs:
 - Request: ``model``, ``input`` (the conversation as items), ``tools`` (flat ``{"type": "function",
   "name", "description", "parameters", "strict": false}``: non-strict, because the assistant's tool
   schemas have optional fields), ``stream``, and ``store: false`` so OpenAI keeps no copy; the whole
-  history is sent each time. Leading system messages become ``instructions``.
+  history is sent each time. Leading system messages become ``instructions``. The model's
+  ``thinking`` setting becomes ``reasoning: {"effort"}`` ("none" for off; a model that refuses it with
+  HTTP 400 is asked again without it) and ``max_reply_tokens`` becomes ``max_output_tokens``.
 - History: user and system messages are ``{"role", "content"}`` items (a user message with
   pictures has list content: ``input_text``, then one ``input_image`` per picture); a tool result is a
   ``function_call_output`` item. An assistant message from this same address is replayed from its
@@ -34,7 +36,9 @@ import json
 import threading
 from typing import Any, Iterator, Sequence
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from ..network import urlopen
 
 from ..conversation import Message, ProviderEvent, TextDelta, ThinkingDelta, ToolCallReady, ToolSpec, TurnEnd
 from .base import ProviderError, image_data_url
@@ -76,12 +80,16 @@ class OpenAIResponsesProvider:
         api_key: str = "",
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         headers: dict[str, str] | None = None,
+        thinking: str = "",
+        max_reply_tokens: int = 0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
         self.headers = dict(headers or {})
+        self.thinking = thinking  # the model setting: "" (its default), "off" or a level
+        self.max_reply_tokens = max_reply_tokens
 
     def _open(self, body: dict[str, Any]) -> Any:
         request = Request(f"{self.base_url}/responses", data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -90,6 +98,8 @@ class OpenAIResponsesProvider:
             return urlopen(request, timeout=self.timeout)
         except HTTPError as error:
             with error:
+                if error.code == 400 and "reasoning" in body:  # a model without reasoning levels: ask again without
+                    return self._open({key: value for key, value in body.items() if key != "reasoning"})
                 raise ProviderError(_explain_http_error(error, self.base_url)) from error
         except (URLError, TimeoutError, OSError, http.client.HTTPException) as error:
             reason = getattr(error, "reason", error)
@@ -105,6 +115,10 @@ class OpenAIResponsesProvider:
         body: dict[str, Any] = {"model": self.model, "input": items, "stream": True, "store": False}
         if instructions:
             body["instructions"] = instructions
+        if self.thinking:
+            body["reasoning"] = {"effort": "none" if self.thinking == "off" else self.thinking}
+        if self.max_reply_tokens:
+            body["max_output_tokens"] = self.max_reply_tokens
         if tools:
             body["tools"] = [{"type": "function", "name": tool.name, "description": tool.description,
                               "parameters": tool.parameters, "strict": False} for tool in tools]

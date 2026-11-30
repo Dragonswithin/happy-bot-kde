@@ -182,7 +182,7 @@ class PermissionGate:
         decision, remember = self.broker.wait(approval_id, self.cancel, self.timeout)
         self.emit({"type": "approval_resolved", "id": approval_id, "decision": decision})
         self._audit(tool, arguments, risk, decision)
-        if decision == "allow":
+        if decision == "allow" and not self.cancel.is_set():
             if remember and risk != RISK_DANGER:
                 self.broker.grant_for_session(tool)
             return True, ""

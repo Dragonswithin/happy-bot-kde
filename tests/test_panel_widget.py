@@ -46,6 +46,14 @@ class FakeShell:
 
 
 class PanelWidgetTests(unittest.TestCase):
+    def test_a_widget_with_no_stored_choice_is_read_as_the_search_bar(self):
+        # main.xml's default for inputInPanel is the search bar; the reader must agree with it.
+        self.assertIn("readConfig('inputInPanel', true)", panel_widget._READ)
+        import xml.etree.ElementTree as ElementTree
+        main = Path(__file__).resolve().parent.parent / "plasmoid/io.github.dragonswithin.happybot/contents/config/main.xml"
+        entry = next(e for e in ElementTree.parse(main).iter() if e.get("name") == "inputInPanel")
+        self.assertEqual(next(child.text for child in entry if child.tag.endswith("default")), "true")
+
     def test_the_search_bar_is_switched_on_and_checked(self) -> None:
         shell = FakeShell([{"id": 189, "search_bar": False, "bar_width": 18, "vertical": False}])
         with mock.patch.object(panel_widget, "_evaluate", side_effect=shell):

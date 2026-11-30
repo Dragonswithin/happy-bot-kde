@@ -4,21 +4,49 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import QtCore as QtCore
-import QtQuick.Dialogs as Dialogs
 import org.kde.kirigami as Kirigami
 
+/**
+ * Read aloud's settings, the setup wizard's Read aloud step
+ * (FirstRunSetup.qml): how Happy Bot speaks a reply (src/happy_bot/read_aloud.py).
+ *
+ * The recommended way is the first thing shown until a voice is ready:
+ * "Set up a voice for me" (`setUp`, `POST /speech/setup`) installs the Piper
+ * speech engine and the best voice for the user's language, tests it and
+ * switches Read aloud to it; it can take minutes the first time, so the page
+ * says it is busy (`working`, which the wizard reads as `setupBusy`). Once a
+ * voice works the page says so (`ready`) beside a preview, and emits
+ * `voiceReady` when it was just set up.
+ *
+ * There is no engine drop-down. "Other voices…" (or "Change voice…" once a
+ * voice is ready, `showOptions`) opens VoiceChooser.qml: the catalog's voices
+ * by language, each to listen to and use, and the user's own voice file;
+ * the one picked is used with Piper at once (`usePiper`). "Use the system voice instead" switches
+ * to Speech Dispatcher, and is offered only when it can speak (`system`, from
+ * `GET /speech/voices`); otherwise the reason and the fix are shown under it.
+ * `page` is the DaemonSettings.qml store that saves each choice.
+ */
 SettingsSection {
     id: section
     required property var page
-    readonly property bool nativeLook: !(appearance?.robot_mascot ?? true)
     readonly property var voice: page.settings?.voice || ({})
-    property var voices: []
-    property var localVoices: []
+    property var system: ({ready: false, voices: [], problem: ""})
     readonly property bool usingPiper: voice.speech_engine === "piper"
-    onUsingPiperChanged: if (usingPiper) refreshInstalled()
-    property var downloads: []
+    // A voice that can speak now: the Piper voice that was set up, or a system voice with a synthesizer.
+    readonly property bool ready: usingPiper ? !!voice.piper_model : system.ready
+    readonly property string readyName: !usingPiper ? i18n("the system voice")
+        : String(voice.piper_model || "").split("/").pop().replace(/\.onnx$/, "")
+          + (voice.piper_speaker > 0 ? " " + i18n("(speaker %1)", voice.piper_speaker + 1) : "")
+    signal voiceReady()
+    readonly property bool setupBusy: working
     property bool working: false
+    property bool showOptions: false  // the other Piper voices are open
+    // The one thing playing on this page (ReadAloudButton.qml `playback`): the other play buttons wait.
+    QtObject {
+        id: playback
+        objectName: "readAloudPlayback"
+        property string owner: ""
+    }
     property string failure: ""
     title: i18n("Read aloud")
     iconName: "audio-speakers-symbolic"
@@ -27,103 +55,157 @@ SettingsSection {
     function save(key, value) {
         page.save(settings => { settings.voice[key] = value })
     }
-    function refreshInstalled() {
-        page.client.request("GET", "/speech/voices?engine=piper", null, data => {
-            localVoices = data.voices
-        }, data => { failure = data.error })
+    // A Piper voice picked from the other choices: Read aloud uses it (and Piper) at once.
+    function usePiper(path, speaker) {
+        page.save(settings => {
+            settings.voice.speech_engine = "piper";
+            settings.voice.piper_model = path;
+            settings.voice.piper_speaker = speaker || 0;
+        });
     }
-    function fetchVoices(body) {
-        working = true
-        failure = ""
-        page.client.request("POST", "/speech/piper-voices", body, data => {
-            working = false
-            if (data.path) {
-                save("piper_model", data.path)
-                refreshInstalled()
-            } else downloads = data.voices
+    function refreshSystem() {
+        page.client.request("GET", "/speech/voices", null, data => {
+            system = {ready: !!data.ready, voices: data.voices || [], problem: data.problem || ""};
+        }, data => { system = {ready: false, voices: [], problem: data.error || ""}; })
+    }
+    function setUp() {
+        working = true;
+        failure = "";
+        page.client.request("POST", "/speech/setup", {locale: Qt.locale().name}, data => {
+            working = false;
+            if (data.settings) page.settings = data.settings;
+            voiceReady();
         }, data => {
-            working = false
-            failure = data.error
-        })
+            working = false;
+            failure = data.error || i18n("The voice could not be set up. Try again.");
+        });
     }
-    Kirigami.FormLayout {
+    Component.onCompleted: refreshSystem()
+
+    // The recommended way, first, until a voice is ready.
+    ColumnLayout {
         Layout.fillWidth: true
-        AssistantComboBox {
-            Kirigami.FormData.label: i18n("Speech engine")
-            nativeLook: section.nativeLook
-            accent: section.accent
-            Accessible.name: i18n("Speech engine")
-            model: [i18n("Speech Dispatcher"), i18n("Piper")]
-            currentIndex: section.voice.speech_engine === "piper" ? 1 : 0
-            onActivated: index => section.save("speech_engine", index ? "piper" : "dispatcher")
-        }
-        AssistantComboBox {
-            visible: section.voice.speech_engine !== "piper"
-            Kirigami.FormData.label: i18n("Voice")
-            nativeLook: section.nativeLook
-            accent: section.accent
-            Accessible.name: i18n("Speech Dispatcher voice")
-            model: [i18n("System default")].concat(section.voices)
-            displayText: section.voice.dispatcher_voice || i18n("System default")
-            currentIndex: section.voices.indexOf(section.voice.dispatcher_voice) + 1
-            onPressedChanged: if (pressed) {
-                section.page.client.request("GET", "/speech/voices", null, data => {
-                    section.voices = data.voices
-                    section.failure = ""
-                }, data => { section.failure = data.error })
-            }
-            onActivated: index => section.save("dispatcher_voice", index ? section.voices[index - 1] : "")
-        }
-        AssistantComboBox {
-            visible: section.usingPiper && section.localVoices.length > 0
-            Kirigami.FormData.label: i18n("Installed voices")
-            Accessible.name: i18n("Installed Piper voices")
+        spacing: Kirigami.Units.smallSpacing
+        visible: !(section.usingPiper && section.ready)
+        SetupButton {
+            objectName: "setUpVoice"
             accent: section.accent
             nativeLook: section.nativeLook
-            model: section.localVoices.map(path => path.split("/").pop().replace(/\.onnx$/, ""))
-            currentIndex: section.localVoices.indexOf(section.voice.piper_model)
-            displayText: currentIndex < 0 ? i18n("Choose a voice…") : currentText
-            onActivated: index => section.save("piper_model", section.localVoices[index])
+            primary: true
+            icon.name: "download"
+            text: section.working ? i18n("Setting up the voice…") : i18n("Set up a voice for me")
+            enabled: !section.working && section.page.settings?.agent?.local_only !== true
+            onClicked: section.setUp()
         }
-        QQC2.Button {
-            visible: section.voice.speech_engine === "piper"
-            Kirigami.FormData.label: i18n("Piper voice")
-            text: section.voice.piper_model?.split("/").pop() || i18n("Choose voice file…")
-            onClicked: picker.open()
+        QQC2.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: section.working
+                ? i18n("Downloading the speech engine and a voice, then trying it. The first time can take a few minutes.")
+                : i18n("Recommended. Happy Bot downloads the Piper speech engine and a natural-sounding voice for your language (about 100 MB to download, about 250 MB on disk), checks that it speaks, and uses it. Speech is made on this computer.")
         }
-        QQC2.Button {
-            visible: section.voice.speech_engine === "piper"
-            text: i18n("Browse downloadable voices…")
-            enabled: !section.working
-            onClicked: section.fetchVoices({})
+    }
+    RowLayout {
+        objectName: "voiceReadyStatus"
+        Layout.fillWidth: true
+        visible: section.ready
+        spacing: Kirigami.Units.smallSpacing
+        Kirigami.Icon {
+            source: "dialog-ok"
+            color: Kirigami.Theme.positiveTextColor
+            isMask: true
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+            Layout.preferredHeight: Kirigami.Units.iconSizes.small
         }
-        AssistantComboBox {
-            id: downloadPicker
-            nativeLook: section.nativeLook
-            accent: section.accent
-            visible: section.voice.speech_engine === "piper" && count > 0
-            model: section.downloads
-            Kirigami.FormData.label: i18n("Available voices")
-            Accessible.name: i18n("Available Piper voices")
+        QQC2.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: Kirigami.Theme.positiveTextColor
+            text: i18n("Voice ready: %1", section.readyName)
         }
-        QQC2.Button {
-            visible: downloadPicker.visible
-            enabled: !section.working && !!downloadPicker.currentText
-            text: section.working ? i18n("Downloading…") : i18n("Download and use voice")
-            onClicked: section.fetchVoices({voice: downloadPicker.currentText})
-        }
+    }
+    Kirigami.InlineMessage {
+        objectName: "readAloudFailure"
+        Layout.fillWidth: true
+        visible: !!section.failure
+        type: Kirigami.MessageType.Error
+        text: section.failure
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        visible: section.ready
+        spacing: Kirigami.Units.smallSpacing
         ReadAloudButton {
+            objectName: "previewVoice"
+            playback: playback
             client: section.page.client
             passage: i18n("Hello from Happy Bot. This is your reading voice.")
             label: i18n("Preview voice")
         }
-        QQC2.Label { visible: !!section.failure; text: section.failure }
+        SetupButton {
+            objectName: "changeVoice"
+            accent: section.accent
+            nativeLook: section.nativeLook
+            visible: section.usingPiper
+            text: section.showOptions ? i18n("Hide other voices") : i18n("Change voice…")
+            onClicked: section.showOptions = !section.showOptions
+        }
     }
-    Dialogs.FileDialog {
-        id: picker
-        currentFolder: QtCore.StandardPaths.writableLocation(QtCore.StandardPaths.GenericDataLocation) + "/happy-bot/voices"
-        title: i18n("Choose a Piper voice")
-        nameFilters: [i18n("Piper voices (*.onnx)")]
-        onAccepted: section.save("piper_model", decodeURIComponent(String(selectedFile).replace(/^file:\/\//, "")))
+    SetupButton {
+        objectName: "otherVoices"
+        accent: section.accent
+        nativeLook: section.nativeLook
+        visible: !(section.usingPiper && section.ready)
+        text: section.showOptions ? i18n("Hide other voices") : i18n("Other voices…")
+        onClicked: section.showOptions = !section.showOptions
+    }
+
+    // Other voices, by language, to listen to and use; or the user's own voice file. Loaded when opened.
+    Loader {
+        objectName: "piperOptions"
+        Layout.fillWidth: true
+        active: section.showOptions
+        visible: active
+        sourceComponent: VoiceChooser {
+            page: section.page
+            nativeLook: section.nativeLook
+            accent: section.accent
+            playback: playback
+            onChosen: (path, speaker) => section.usePiper(path, speaker)
+        }
+    }
+
+    // The desktop's own voice, only when it can speak; otherwise why not, and how to fix it.
+    SetupCheckBox {
+        objectName: "useSystemVoice"
+        Layout.fillWidth: true
+        text: i18n("Use the system voice instead")
+        checked: !section.usingPiper && section.system.ready
+        enabled: section.system.ready
+        onToggled: section.save("speech_engine", checked ? "dispatcher" : "piper")
+    }
+    QQC2.Label {
+        objectName: "systemVoiceProblem"
+        Layout.fillWidth: true
+        visible: !section.system.ready && !!section.system.problem
+        wrapMode: Text.Wrap
+        font: Kirigami.Theme.smallFont
+        opacity: 0.8
+        text: section.system.problem
+    }
+    Kirigami.FormLayout {
+        Layout.fillWidth: true
+        visible: !section.usingPiper && section.system.ready
+        AssistantComboBox {
+            Kirigami.FormData.label: i18n("System voice")
+            nativeLook: section.nativeLook
+            accent: section.accent
+            Accessible.name: i18n("Speech Dispatcher voice")
+            model: [i18n("System default")].concat(section.system.voices)
+            displayText: section.voice.dispatcher_voice || i18n("System default")
+            currentIndex: section.system.voices.indexOf(section.voice.dispatcher_voice) + 1
+            onActivated: index => section.save("dispatcher_voice", index ? section.system.voices[index - 1] : "")
+        }
     }
 }

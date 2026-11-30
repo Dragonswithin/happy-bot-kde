@@ -101,6 +101,11 @@ class ConversationStore:
         while len(self._conversations) > MAX_CONVERSATIONS and idle:
             del self._conversations[idle.pop(0).id]
 
+    def busy(self) -> bool:
+        """Whether any conversation is in the middle of a turn (engine_warmup.py waits for it)."""
+        with self._lock:
+            return any(item.turn_lock.locked() for item in self._conversations.values())
+
     def get(self, conversation_id: str) -> Conversation | None:
         """The conversation with this id from memory or the archive, else None."""
         if not conversation_id:

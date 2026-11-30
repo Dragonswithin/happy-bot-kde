@@ -7,6 +7,10 @@ service reported (``TurnEnd`` in ``conversation.py``) and their cost to the
 ledger, ``$XDG_DATA_HOME/happy-bot/spend.json`` (0600), kept as one
 entry per month and model so it survives restarts but stays small.
 
+Pictures from an online image service (pictures.py) are recorded by their cost alone
+(``record_amount``, no tokens) under their own name, ``pictures:<service>:<model>``, and their own cap
+is checked by pictures.py.
+
 A model's ``monthly_cap`` (settings.py; 0 = no limit) stops new requests to
 that model once its own spending this month reaches it (``over_cap``), and
 the request goes on to the next AI in the user's order. Local and unpriced
@@ -71,6 +75,19 @@ def record(name: str, model: dict[str, Any], input_tokens: int, output_tokens: i
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_private_file(target, json.dumps({month: data[month] for month in months}, indent=1))
     return spent
+
+
+def record_amount(name: str, amount: float, path: Path | None = None) -> None:
+    """Add a cost the service reported (or a fixed price), with no tokens: a picture, for example."""
+    target = path or ledger_path()
+    with _lock:
+        data = _load(target)
+        entry = data.setdefault(_month(), {}).setdefault(name, {"input_tokens": 0, "output_tokens": 0, "cost": 0.0})
+        entry["cost"] = round(entry["cost"] + float(amount), 6)
+        entry["pictures"] = int(entry.get("pictures", 0)) + 1
+        months = sorted(data)[-24:]
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private_file(target, json.dumps({month: data[month] for month in months}, indent=1))
 
 
 def clear_past_usage(path: Path | None = None) -> None:

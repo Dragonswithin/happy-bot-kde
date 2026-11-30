@@ -41,9 +41,15 @@ Item {
         const match = runtimeLocation.match(/\/run\/user\/([0-9]+)/);
         return match ? parseInt(match[1]) : 1000;
     }
-    readonly property string daemonUrl: configuredUrl.length > 0
-        ? configuredUrl
-        : "http://127.0.0.1:" + (19000 + Math.max(0, sessionUid - 1000))
+    readonly property string daemonUrl: {
+        const fallback = "http://127.0.0.1:" + (19000 + Math.max(0, sessionUid - 1000));
+        const match = /^(https?:\/\/)(localhost|127(?:\.\d{1,3}){3}|\[::1\])(:[0-9]+)?\/?$/i.exec(configuredUrl);
+        if (!match) return fallback;
+        const host = match[2].toLowerCase();
+        if (host.startsWith("127.") && host.split(".").some(part => String(Number(part)) !== part || Number(part) > 255))
+            return fallback;
+        return match[1] + (host === "localhost" ? "127.0.0.1" : host) + (match[3] || "");
+    }
     readonly property string tokenFile: runtimeLocation + "/happy-bot/token"
 
     property string token: ""

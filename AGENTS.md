@@ -15,6 +15,19 @@
 - Keep the UI/backend bridge reusable. New code should avoid hard-coded
   backend paths when a user-configurable path or environment variable is
   reasonable.
+- Every Happy Bot surface must follow the user's selected appearance, including
+  the panel, floating app, wizard, settings, dialogs, and controls revealed
+  after a click. Pass the active mascot accent and Native mode into
+  shared components and anything created by a Loader. Reuse themed controls
+  for fields, password actions, buttons, and selection controls. Native uses
+  native KDE styling. Preserve keyboard focus, contrast, and checked and
+  disabled states in each theme.
+- For UI changes, exercise the actual entry point and open any affected
+  nested forms. Add or extend a focused QML regression check when coverage
+  is missing. Verify a non-default mascot and Native, including switching
+  themes with the controls open and interacting with them afterward. Run the
+  source check in `tests/test_theme_coverage.py`. The audited surfaces and
+  their test entry points are listed in `docs/THEME-COVERAGE.md`.
 - Prefer user-local install paths for the desktop assistant:
   `~/.local/bin`, `~/.config/systemd/user`, and KDE's per-user Plasma applet
   package store.
@@ -34,6 +47,14 @@
 - Before closeout, run focused checks: Python syntax, shell syntax, service
   unit sanity where possible, and Plasma package install/windowed smoke when a
   KDE session is available.
+
+- The maintainer always runs the newest build (2026-11-28). Once a change's
+  checks pass, install it with `scripts/install.sh` without asking, verify
+  the installed widget matches the source, then restart the panel with
+  `systemctl --user restart plasma-plasmashell.service` and check it came
+  back. Plasma keeps each QML file it has loaded, so without the restart the
+  panel popup runs old (or mixed old and new) code. This covers installing
+  and the panel restart only, not commits or pushes.
 
 - Use `scripts/test_session.sh` for private D-Bus or nested Plasma tests.
   It isolates the runtime directory before the bus starts so test services

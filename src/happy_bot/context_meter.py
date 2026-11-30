@@ -25,3 +25,8 @@ def estimate(messages: Sequence[Message], tools: Sequence[ToolSpec], capacity: i
         "estimated": True,
         "image_count": sum(len(message.images) for message in messages),
     }
+
+
+def history_window(tools: Sequence[ToolSpec], capacity: int) -> int:
+    """Reserve the tool schemas before budgeting space for conversation history."""
+    return max(1, (capacity or FALLBACK_WINDOW) - estimate([], tools, 0)["used"])

@@ -111,18 +111,16 @@ KCM.SimpleKCM {
             visible: page.problem.length > 0
             type: Kirigami.MessageType.Error
             text: page.problem
-            actions: [
-                Kirigami.Action {
-                    visible: page.ui === null
-                    text: i18n("Try again")
-                    icon.name: "view-refresh"
-                    onTriggered: {
-                        page.problem = "";
-                        SharedUiPreferences.read();
-                        page.readPanel();
-                    }
-                }
-            ]
+        }
+        ThemedControls.Button {
+            visible: page.problem.length > 0 && page.ui === null
+            text: i18n("Try again")
+            icon.name: "view-refresh"
+            onClicked: {
+                page.problem = "";
+                SharedUiPreferences.read();
+                page.readPanel();
+            }
         }
 
         SettingsSection {
@@ -130,7 +128,7 @@ KCM.SimpleKCM {
             enabled: page.ui !== null
             title: i18n("Theme")
             iconName: "preferences-desktop-icons"
-            description: i18n("Choose a mascot and its colors, or use Wand to match your KDE desktop.")
+            description: i18n("Choose a mascot and its colors, or use Native to match your KDE desktop.")
             headerArtwork: GreetingPortrait {
                 accent: Look.assistantAccent(page.ui?.robot_mascot ?? true, robotStyle, Kirigami.Theme.highlightColor)
                 robotStyle: page.ui?.robot_style ?? "pip"
@@ -146,14 +144,14 @@ KCM.SimpleKCM {
                 onChoiceRequested: changes => page.save(changes)
             }
 
-            QQC2.CheckBox {
+            SetupCheckBox {
                 enabled: page.ui?.robot_mascot === true
                 text: i18n("Animate the robot")
                 checked: page.ui !== null && page.ui.mascot_animations !== false
                 onToggled: page.save({ mascot_animations: checked })
             }
 
-            QQC2.CheckBox {
+            SetupCheckBox {
                 text: i18n("Show helpful nudges")
                 checked: page.ui !== null && page.ui.mascot_nudges !== false
                 onToggled: page.save({ mascot_nudges: checked })
@@ -181,14 +179,14 @@ KCM.SimpleKCM {
             iconName: "window-keep-above"
             description: i18n("Drag the button to move it. When docked, hover over the tab at the screen edge to reveal the button.")
 
-            QQC2.CheckBox {
+            SetupCheckBox {
                 text: i18n("Start Happy Bot at login")
                 checked: page.appAutostart
                 onToggled: client.request("POST", "/app", { autostart: checked },
                                           data => page.appAutostart = data.autostart === true, () => page.readApp())
             }
 
-            QQC2.CheckBox {
+            SetupCheckBox {
                 text: i18n("Dock to screen edge")
                 checked: page.ui?.floating_docked === true
                 onToggled: page.save({ floating_docked: checked })
@@ -200,12 +198,13 @@ KCM.SimpleKCM {
                 KeySequenceItem {
                     id: hotkey
                     Kirigami.FormData.label: i18n("Keyboard shortcut:")
+                    ThemedControls.EmbeddedButtons { host: hotkey }
                     keySequence: Plasmoid.globalShortcut
                     patterns: ShortcutPattern.Modifier | ShortcutPattern.ModifierAndKey
                     onKeySequenceModified: page.unsavedChanges = keySequence !== Plasmoid.globalShortcut
                 }
 
-                QQC2.SpinBox {
+                ThemedControls.SpinBox {
                     Kirigami.FormData.label: i18n("Shortcut size:")
                     Accessible.name: i18n("Floating shortcut size")
                     wheelEnabled: false
@@ -220,7 +219,7 @@ KCM.SimpleKCM {
                 RowLayout {
                     Kirigami.FormData.label: i18n("Idle opacity:")
 
-                    QQC2.Slider {
+                    ThemedControls.Slider {
                         id: floatingOpacity
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 8
                         Accessible.name: i18n("Idle opacity")
@@ -234,7 +233,7 @@ KCM.SimpleKCM {
                     QQC2.Label { text: i18n("%1%", Math.round(floatingOpacity.value)) }
                 }
 
-                QQC2.Button {
+                ThemedControls.Button {
                     Kirigami.FormData.label: i18n("Position:")
                     enabled: page.ui !== null && (page.ui.floating_x >= 0 || page.ui.floating_y >= 0)
                     text: i18n("Return to corner")
@@ -257,18 +256,18 @@ KCM.SimpleKCM {
                 Layout.fillWidth: true
                 visible: page.onPanel
 
-                QQC2.RadioButton {
+                ThemedControls.RadioButton {
                     Kirigami.FormData.label: i18n("Show:")
                     text: i18n("Happy Bot’s icon")
                     checked: page.onPanel && !page.searchBar
                     onToggled: if (checked) page.changePanel({ search_bar: false })
                 }
-                QQC2.RadioButton {
+                ThemedControls.RadioButton {
                     text: i18n("Search bar")
                     checked: page.searchBar
                     onToggled: if (checked) page.changePanel({ search_bar: true })
                 }
-                QQC2.SpinBox {
+                ThemedControls.SpinBox {
                     wheelEnabled: false
                     visible: page.searchBar
                     Kirigami.FormData.label: i18n("Width in font units:")
@@ -290,7 +289,7 @@ KCM.SimpleKCM {
             Kirigami.FormLayout {
                 Layout.fillWidth: true
 
-                QQC2.SpinBox {
+                ThemedControls.SpinBox {
                     wheelEnabled: false
                     Kirigami.FormData.label: i18n("Width:")
                     from: 20
@@ -298,7 +297,7 @@ KCM.SimpleKCM {
                     value: page.ui !== null ? page.ui.popup_width : 30
                     onValueModified: page.save({ popup_width: value })
                 }
-                QQC2.SpinBox {
+                ThemedControls.SpinBox {
                     wheelEnabled: false
                     Kirigami.FormData.label: i18n("Height:")
                     from: 12

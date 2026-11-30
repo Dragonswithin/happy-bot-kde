@@ -26,6 +26,7 @@ from typing import Any, Callable
 
 from .. import undo_journal
 from ..tasks import TaskError, TaskStore
+from .. import tool_storage
 from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
 
 MAX_TEXT = 2000
@@ -37,8 +38,8 @@ def _file(read_settings: Callable[[], dict[str, Any]], key: str, default_name: s
     settings = read_settings()
     configured = (settings.get("personal") or {}).get(key, "")
     if configured:
-        return Path(os.path.expanduser(configured))
-    return Path(user_folders(settings.get("folders"))["Documents"]) / default_name
+        return tool_storage.checked_path(Path(os.path.expanduser(configured)))
+    return tool_storage.checked_path(Path(user_folders(settings.get("folders"))["Documents"]) / default_name)
 
 
 def _append(path: Path, line: str, what: str) -> None:
@@ -117,6 +118,9 @@ def note_tools(read_settings: Callable[[], dict[str, Any]]) -> list[Tool]:
             raise ToolFailure(str(error)) from error
         warning = store.sync_reminders()
         result = f"{action.capitalize()} task: {item['text']} (id: {item['id']})"
+        if action in {"create", "edit", "reopen"}:
+            result += (f"\nDue date: {item['due'] or 'none'}. Repeat: {item['repeat']}. "
+                       f"Reminder time: {item['reminder'] or 'none'}.")
         return f"{result}\n{warning}" if warning else result
 
     text = {"type": "string"}

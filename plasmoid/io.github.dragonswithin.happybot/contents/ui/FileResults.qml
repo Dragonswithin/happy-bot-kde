@@ -15,7 +15,7 @@ import org.kde.plasma.components as PlasmaComponents3
  * The search results, in the popup's finders (ResultsView.qml,
  * `AssistantSession.finder`: "Find a file", and "Search the web", whose
  * pages show under "On the web" with their address and snippet, after the
- * offline Wikipedia's articles under "Wikipedia" once it is set up)
+ * offline library's pages under "Offline library" once it is set up)
  * and above the panel's search bar
  * (PanelResults.qml): one row per result in `session.hits`, each kind under
  * a heading where it starts (Answer, Applications, Settings, Bookmarks, Recent websites,
@@ -28,6 +28,13 @@ import org.kde.plasma.components as PlasmaComponents3
  * always shows whole, however many results there are. It is highlighted
  * while no result is selected (`selectedIndex` -1), so it is plain when
  * Enter asks rather than opens.
+ *
+ * Photos (`kind` "photo", under "Photos") show their thumbnail and when, where
+ * and who. One from the user's Immich (`immich_url`) opens in Immich, and the
+ * menu adds "Open file" (and Show in folder, Copy path) when Immich keeps the
+ * file on this computer; one from Happy Bot's own photo search is a file here
+ * and opens like one. Documents found by their contents show the
+ * passage that matched.
  *
  * Characters (emoji, symbols) show their glyph in place of an icon. While
  * the empty bar's suggestions are shown (`session.showingRecent`), the same
@@ -87,7 +94,7 @@ Item {
             item => item.pinned && item.host === hit.site_host) } : null
         onSiteActionRequested: (site, action) => results.session.changeWebSite(site.location, action)
 
-        QQC2.MenuItem {
+        ThemedControls.MenuItem {
             text: i18n("Remove from recent")
             icon.name: "edit-clear-history"
             visible: webMenu.hit?.action?.type === "visited"
@@ -95,22 +102,22 @@ Item {
             onTriggered: results.session.removeRecent(webMenu.hit)
         }
         QQC2.MenuSeparator {}
-        QQC2.MenuItem {
+        ThemedControls.MenuItem {
             text: i18n("Open")
             icon.name: "internet-web-browser"
             onTriggered: results.resultActivated(webMenu.hit)
         }
-        QQC2.MenuItem {
+        ThemedControls.MenuItem {
             text: i18n("Copy link")
             icon.name: "edit-copy"
             onTriggered: results.fileActionRequested(webMenu.link, "copy")
         }
-        QQC2.MenuItem {
+        ThemedControls.MenuItem {
             text: i18n("Send to phone")
             icon.name: "kdeconnect"
             onTriggered: results.fileActionRequested(webMenu.link, "phone")
         }
-        QQC2.MenuItem {
+        ThemedControls.MenuItem {
             text: i18n("Ask about this")
             icon.name: "help-contents"
             onTriggered: results.fileActionRequested(webMenu.link, "ask")
@@ -190,6 +197,8 @@ Item {
                             readonly property string group: Look.hitGroup(modelData)
                             readonly property string siteHost: results.web ? modelData.site_host || "" : ""
                             readonly property bool isFile: modelData.kind !== "quick"
+                            readonly property bool isPhoto: modelData.kind === "photo"
+                            readonly property bool inImmich: isPhoto && !!modelData.immich_url
                             readonly property bool isApp: modelData.kind === "quick" && modelData.action.type === "launch"
                             readonly property bool startsGroup: index === 0
                                 || Look.hitGroup(results.session.hits[index - 1]) !== group
@@ -287,24 +296,24 @@ Item {
                                         }
                                     }
 
-                                    QQC2.MenuItem {
+                                    ThemedControls.MenuItem {
                                         text: i18n("Open")
                                         icon.name: "system-run"
                                         onTriggered: results.resultActivated(entry.modelData)
                                     }
-                                    QQC2.MenuItem {
+                                    ThemedControls.MenuItem {
                                         text: i18n("Update…")
                                         icon.name: "update-none"
                                         enabled: !!(appMenu.info && appMenu.info.update)
                                         onTriggered: results.session.appAction(appMenu.path, "update")
                                     }
-                                    QQC2.MenuItem {
+                                    ThemedControls.MenuItem {
                                         text: i18n("Uninstall…")
                                         icon.name: "edit-delete-remove"
                                         enabled: !!(appMenu.info && appMenu.info.uninstall)
                                         onTriggered: results.session.appAction(appMenu.path, "uninstall")
                                     }
-                                    QQC2.MenuItem {
+                                    ThemedControls.MenuItem {
                                         text: i18n("Start at login")
                                         checkable: true
                                         checked: !!(appMenu.info && appMenu.info.autostart)
@@ -318,33 +327,44 @@ Item {
                                     accent: results.accent
                                     id: fileMenu
 
-                                    QQC2.MenuItem {
-                                        text: i18n("Open")
-                                        icon.name: "document-open"
+                                    ThemedControls.MenuItem {
+                                        text: entry.inImmich ? i18n("Open in Immich") : i18n("Open")
+                                        icon.name: entry.inImmich ? "internet-web-browser" : "document-open"
                                         onTriggered: results.resultActivated(entry.modelData)
                                     }
-                                    QQC2.MenuItem {
+                                    // An Immich photo's own file, when Immich keeps it on this computer.
+                                    ThemedControls.MenuItem {
+                                        objectName: "openPhotoFile"
+                                        visible: entry.inImmich
+                                        text: i18n("Open file")
+                                        icon.name: "document-open"
+                                        enabled: !!entry.modelData.location
+                                        onTriggered: results.resultActivated(Object.assign({}, entry.modelData, {kind: "file"}))
+                                    }
+                                    ThemedControls.MenuItem {
                                         text: i18n("Show in folder")
                                         icon.name: "document-open-folder"
-                                        enabled: entry.modelData.kind !== "link"
+                                        enabled: entry.modelData.kind !== "link" && !!entry.modelData.location
                                         onTriggered: results.fileActionRequested(entry.modelData, "reveal")
                                     }
-                                    QQC2.MenuItem {
+                                    ThemedControls.MenuItem {
                                         text: entry.modelData.kind === "link" ? i18n("Copy link") : i18n("Copy path")
                                         icon.name: "edit-copy"
+                                        enabled: !entry.isPhoto || !!entry.modelData.location
                                         onTriggered: results.fileActionRequested(entry.modelData, "copy")
                                     }
-                                    QQC2.MenuItem {
+                                    ThemedControls.MenuItem {
                                         text: i18n("Send to phone")
                                         icon.name: "kdeconnect"
                                         enabled: entry.modelData.kind === "file" || entry.modelData.kind === "link"
                                         onTriggered: results.fileActionRequested(entry.modelData, "phone")
                                     }
-                                    QQC2.MenuItem {
+                                    ThemedControls.MenuItem {
                                         text: i18n("Ask about this")
                                         icon.name: results.useRobotMascot ? "" : results.assistantIcon
                                         icon.source: results.useRobotMascot ? results.assistantIcon : ""
                                         icon.color: "transparent"
+                                        enabled: !entry.isPhoto || !!entry.modelData.location
                                         onTriggered: results.fileActionRequested(entry.modelData, "ask")
                                     }
                                 }
@@ -352,8 +372,22 @@ Item {
                                 contentItem: RowLayout {
                                     spacing: Kirigami.Units.largeSpacing
 
+                                    // A photo shows its thumbnail: fetched by the daemon from Immich, or for Happy
+                                    // Bot's own photo search the cached thumbnail or the photo itself, scaled down.
+                                    Image {
+                                        id: photoThumbnail
+                                        objectName: "photoThumbnail"
+                                        visible: entry.isPhoto && status === Image.Ready
+                                        source: entry.isPhoto ? entry.modelData.thumbnail || "" : ""
+                                        sourceSize.width: Kirigami.Units.iconSizes.large * 2
+                                        sourceSize.height: Kirigami.Units.iconSizes.large * 2
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        Layout.preferredWidth: Kirigami.Units.iconSizes.large
+                                        Layout.preferredHeight: Kirigami.Units.iconSizes.large
+                                    }
                                     Kirigami.Icon {
-                                        visible: !entry.modelData.glyph
+                                        visible: !entry.modelData.glyph && !photoThumbnail.visible
                                         source: Look.hitIcon(entry.modelData)
                                         Layout.preferredWidth: Kirigami.Units.iconSizes.medium
                                         Layout.preferredHeight: Kirigami.Units.iconSizes.medium
@@ -386,14 +420,15 @@ Item {
                                         PlasmaComponents3.Label {
                                             Layout.fillWidth: true
                                             text: entry.siteHost || Look.hitWhere(entry.modelData)
-                                            elide: entry.group === "web" || entry.group === "wikipedia" ? Text.ElideRight : Text.ElideMiddle
+                                            elide: entry.group === "web" || entry.group === "library" ? Text.ElideRight : Text.ElideMiddle
                                             textFormat: Text.PlainText
                                             font: Kirigami.Theme.smallFont
                                             opacity: 0.65
                                         }
                                         PlasmaComponents3.Label {
                                             Layout.fillWidth: true
-                                            visible: entry.siteHost !== "" && text !== ""
+                                            // A web page's summary, or the passage a document matched by its contents.
+                                            visible: (entry.siteHost !== "" || entry.modelData.source === "semantic") && text !== ""
                                             text: entry.modelData.snippet || ""
                                             textFormat: Text.PlainText
                                             wrapMode: Text.Wrap

@@ -1,7 +1,7 @@
 """The assistant's self-check: is everything it depends on working, and what to do if not.
 
 ``run_checks(server)`` returns a list of ``{"name", "ok", "detail", "fix"}``
-for ``GET /check`` (the Search & Tools page's "Check everything" button and
+for ``GET /check`` (Settings → Setup's "Check everything" button and
 ``happy-bot doctor``). Each check is quick and read-only:
 
 - the active model answers its model list (or is reachable at all);
@@ -12,8 +12,8 @@ for ``GET /check`` (the Search & Tools page's "Check everything" button and
 - the installed panel applet's version matches the daemon's;
 - routines' systemd units match the settings, and the daemon has no
   recorded error;
-- offline Wikipedia, when it is set up, still has its archive, and its last
-  background download did not fail (``_wikipedia``);
+- the offline library, when it is set up, still has its archives, and its last
+  background download did not fail (``_library``);
 - the helper programs the most-used tools rely on are installed.
 
 ``fix`` is a plain sentence the user can act on, never a log path. A check
@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import __version__, input_portal, settings as settings_store, user_timers
+from .network import is_private_model
 from .mcp_client import McpError
 from .providers import ProviderError
 from .providers.openai_compatible import list_models
@@ -53,12 +54,14 @@ def _check(name: str, ok: bool, detail: str, fix: str = "") -> dict[str, Any]:
 def _model(settings: dict[str, Any]) -> dict[str, Any]:
     model = settings_store.active_model(settings)
     if model is None:
-        return _check("AI model", False, "No model is chosen.", "Choose or add one on the AI Model page.")
+        return _check("AI model", False, "No model is chosen.", "Add one in the setup wizard's Chat step.")
+    if settings.get("agent", {}).get("local_only") and not is_private_model(model):
+        return _check("AI model", False, "Local only blocks this service.", "Choose a local model.")
     try:
         offered = list_models(model["base_url"], model.get("api_key", ""), headers=model.get("headers"))
     except ProviderError as error:
         return _check("AI model", False, f"{model['model']} at {model['base_url']} did not answer: {error}",
-                      "Start the model service, or check its address and key on the AI Model page.")
+                      "Start the model service, or check its address and key in the setup wizard's Chat step.")
     listed = any(item["id"] == model["model"] for item in offered)
     return _check("AI model", True, f"{model['model']} answers" + ("" if listed or not offered else
                   " (the service does not list it, which some services do not)"))
@@ -74,26 +77,26 @@ def _tool_servers(server: "AssistantServer") -> list[dict[str, Any]]:
             results.append(_check(f"Tool server {name}", True, f"{count} tools"))
         except McpError as error:
             results.append(_check(f"Tool server {name}", False, str(error),
-                                  "Check its start command and environment under Search & Tools, or switch it off."))
+                                  "Check its start command and environment under Settings → Advanced, or switch it off."))
     return results
 
 
 def _roles(server: "AssistantServer") -> list[dict[str, Any]]:
     results = []
-    for role, label, row in (("file_search", "File search", "Files"), ("web_search", "Web search", "Web")):
+    for role, label in (("file_search", "File search"), ("web_search", "Web search")):
         config = server.settings["roles"].get(role)
         if not config:
             results.append(_check(label, False, "Not set up.",
-                                  f"On the Search & Tools page, press Set up next to {row}."))
+                                  f"Set it up in the setup wizard's {label} step."))
             continue
         try:
             names = [tool["name"] for tool in server.mcp.list_tools(config["server"])]
         except McpError as error:
-            results.append(_check(label, False, str(error), "Fix its tool server under Search & Tools."))
+            results.append(_check(label, False, str(error), f"Open the setup wizard's {label} step to test or replace this search source."))
             continue
         ok = config["tool"] in names
         results.append(_check(label, ok, f"{config['tool']} from {config['server']}" if ok else
-                              f"{config['server']} no longer offers {config['tool']}", "Choose its tool again."))
+                              f"{config['server']} no longer offers {config['tool']}", f"In the setup wizard's {label} step, pick a working search source."))
     return results
 
 
@@ -114,21 +117,23 @@ def _routines(server: "AssistantServer") -> dict[str, Any]:
                   "Open the Routines page and save any routine again, or restart the assistant.")
 
 
-def _wikipedia(server: "AssistantServer") -> list[dict[str, Any]]:
-    from . import wikipedia_library
+def _library(server: "AssistantServer") -> list[dict[str, Any]]:
+    from . import offline_library
 
-    wikipedia = server.settings.get("wikipedia") or {}
-    download = server.wikipedia_download.progress.snapshot()
+    library = server.settings.get("library") or {}
+    download = server.library_download.progress.snapshot()
     results = []
-    if wikipedia.get("server"):
-        found = wikipedia_library.archives(wikipedia.get("folder") or "")
-        results.append(_check("Offline Wikipedia", bool(found),
-                              f"{Path(found[0].path).name} in {wikipedia['folder']}" if found
-                              else f"no archive in {wikipedia.get('folder')}",
-                              "On the Search & Tools page, press Set up… next to Wikipedia and choose it again."))
+    if library.get("server"):
+        found = offline_library.in_use(library)
+        missing = [book for book in library.get("books") or [] if book not in {archive.book for archive in found}]
+        where = ", ".join(library.get("folders") or [])
+        results.append(_check("Offline library", bool(found) and not missing,
+                              f"{len(found)} archive(s) in {where}" if not missing
+                              else f"{', '.join(missing)} not found in {where}",
+                              "Choose the archives again in the setup wizard's Offline library step."))
     if download["state"] == "failed":
-        results.append(_check("Offline Wikipedia download", False, download["message"],
-                              "On the Search & Tools page, press Set up… next to Wikipedia to try again; "
+        results.append(_check("Offline library download", False, download["message"],
+                              "Try again in the setup wizard's Offline library step; "
                               "it carries on from where it stopped."))
     return results
 
@@ -146,7 +151,7 @@ def run_checks(server: "AssistantServer") -> list[dict[str, Any]]:
                           f"applet {applet or 'not installed'}, assistant {__version__}",
                           "Run the installer again, then restart the panel (log out and in)."))
     results.append(_routines(server))
-    results.extend(_wikipedia(server))
+    results.extend(_library(server))
     missing = [f"{program} ({purpose})" for program, purpose in HELPERS.items() if not shutil.which(program)]
     results.append(_check("Helper programs", not missing, "all installed" if not missing else "missing: " + ", ".join(missing),
                           "Install the missing programs with the system's package manager."))

@@ -18,7 +18,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .mcp_client import McpManager, ToolResult
+from .network import server_permitted
+from .mcp_client import McpError, McpManager, ToolResult
 
 QUERY_ARGUMENT_NAMES = ("query", "q", "search", "text", "keywords", "term", "prompt")
 LIMIT_ARGUMENT_NAMES = ("limit", "max_results", "top_k", "k", "count", "num_results", "n")
@@ -114,5 +115,12 @@ def call_role(
     config = settings.get("roles", {}).get(role)
     if not config:
         raise RoleNotConfigured(role)
+    if (settings.get("agent", {}).get("local_only") and role == "web_search"
+            or not server_permitted(settings, config["server"])):
+        raise McpError("Local only blocks this search service.")
+    entry = settings.get("tool_servers", {}).get(config["server"], {})
+    allowed = entry.get("tools")
+    if not entry.get("read_only") or (allowed is not None and config["tool"] not in allowed):
+        raise McpError("Instant search needs a read-only search tool. Choose another source in the setup wizard's search steps.")
     arguments = {**config.get("arguments", {}), config["query_argument"]: query}
     return manager.call_tool(config["server"], config["tool"], arguments, timeout)

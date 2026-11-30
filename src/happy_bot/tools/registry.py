@@ -46,6 +46,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .. import tool_storage
 from ..conversation import ToolSpec
 
 RISK_READ = "read"
@@ -67,12 +68,19 @@ call_context: ContextVar[CallContext | None] = ContextVar("call_context", defaul
 def report_progress(text: str) -> None:
     context = call_context.get()
     if context is not None:
-        context.progress(text)
+        context.progress(tool_storage.hide_values(text, tool_storage.secret_values.get()))
 
 
 def cancel_requested() -> bool:
     context = call_context.get()
     return context is not None and context.cancel.is_set()
+
+
+class AssessedArguments(dict):
+    """Call-local state captured by the classifier, separate from model-supplied JSON."""
+
+    destination_stamp = None
+    destination_checked = False
 
 
 class ToolFailure(RuntimeError):
@@ -198,8 +206,11 @@ class ToolRegistry:
         if tool is None:
             return False, f"There is no tool named '{name}'. Available: {', '.join(self._tools) or 'none'}."
         try:
-            return True, shorten(tool.handler(arguments)) or "(no output)"
-        except ToolFailure as failure:
-            return False, shorten(str(failure))
+            tool_storage.check_tool_paths(arguments)
+            text = tool.handler(arguments)
+            return True, shorten(tool_storage.hide_values(text, tool_storage.secret_values.get())) or "(no output)"
+        except (ToolFailure, tool_storage.PrivateStorageError) as failure:
+            return False, shorten(tool_storage.hide_values(str(failure), tool_storage.secret_values.get()))
         except Exception as error:  # noqa: BLE001 - a tool bug must not end the turn
-            return False, f"The tool failed unexpectedly: {type(error).__name__}: {error}"
+            return False, shorten(tool_storage.hide_values(f"The tool failed unexpectedly: {type(error).__name__}: {error}",
+                                                         tool_storage.secret_values.get()))

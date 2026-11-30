@@ -88,7 +88,7 @@ class AskEndpointTests(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
 
     def test_turn_with_a_role_tool_streams_every_stage(self) -> None:
-        self.configure()
+        self.configure(read_only=True)
         self.model.replies.append(chunks_for("Looking. ", [("c1", "fake__find_files", '{"query": "tax"}')]))
         self.model.replies.append(chunks_for("Found /tmp/fake/tax-0.txt"))
         events = self.ask("find my tax file")
@@ -151,8 +151,8 @@ class AskEndpointTests(unittest.TestCase):
 
         from happy_bot.tools.catalog import build_registry
         registry, _ = build_registry(self.server.mcp, self.server.settings)
-        self.assertEqual(registry.assess("fake__find_files", {})[0], "read")     # role-assigned
-        self.assertEqual(registry.assess("fake__crash", {})[0], "change")        # unvouched server tool
+        self.assertEqual(registry.assess("fake__find_files", {})[0], "danger")   # role alone does not establish safety
+        self.assertEqual(registry.assess("fake__crash", {})[0], "danger")        # unvouched server tool
         self.configure(read_only=True)
         registry, _ = build_registry(self.server.mcp, self.server.settings)
         self.assertEqual(registry.assess("fake__crash", {})[0], "read")
@@ -259,6 +259,39 @@ class AskEndpointTests(unittest.TestCase):
         self.assertNotIn("Revised content", json.dumps(chat))
         self.assertNotIn("report.txt", json.dumps(chat))
 
+    def test_automatic_routes_image_to_vision_model_and_honors_chat_pin(self):
+        self.configure()
+        settings = self.call("GET", "/settings")["settings"]
+        settings["models"]["vision"] = {**settings["models"]["m"], "model": "sees-images", "vision": True}
+        self.assertTrue(self.call("PUT", "/settings", {"settings": settings})["ok"])
+        picture = Path(self._tmp.name) / "picture.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+        preview, = self.call("POST", "/attachments/preview", {"paths": [str(picture)]})["items"]
+        body = {"message": "Describe the image", "attachments": [str(picture)], "attachment_digests": [preview["digest"]]}
+        self.model.replies.append(chunks_for("A picture."))
+        self.assertIn('"model": "vision"', self.request("POST", "/ask", body).read().decode())
+        self.assertEqual(self.model.requests[-1]["model"], "sees-images")
+        count = len(self.model.requests)
+        self.assertIn("Choose a model with vision", self.request("POST", "/ask", {**body, "model": "m"}).read().decode())
+        self.assertEqual(len(self.model.requests), count)
+
+    def test_compatibility_check_updates_settings_and_next_automatic_turn(self):
+        self.configure()
+        cfg = self.call("GET", "/settings")["settings"]
+        cfg["models"]["tested"] = {**cfg["models"]["m"], "model": "tested"}
+        self.call("PUT", "/settings", {"settings": cfg})
+        checks = [{"check": key, "status": "pass", "detail": "passed"} for key in ("answers", "tool_call", "tool_result")]
+        checks[0]["reply_ms"] = 250
+        with mock.patch("happy_bot.model_check.run", return_value=checks):
+            self.assertTrue(self.call("POST", "/models/check", {"name": "tested"})["passed"])
+        saved = self.call("GET", "/settings")
+        self.assertEqual(saved["ranked_models"], ["tested", "m"])
+        self.assertEqual(saved["settings"]["models"]["tested"]["routing_profile"]["reply_ms"], 250)
+        self.assertEqual(self.call("GET", "/health")["models"][0]["name"], "tested")
+        self.model.replies.append(chunks_for("Done"))
+        self.assertEqual(self.ask("hello")[0]["model"], "tested")
+        self.assertEqual(self.model.requests[-1]["model"], "tested")
+
     def test_help_attaches_the_preview_chosen_by_this_client(self) -> None:
         self.configure()
         folder = self.server.runtime_dir / "screenshots"
@@ -271,6 +304,7 @@ class AskEndpointTests(unittest.TestCase):
                              for _ in pictures]
         self.assertEqual(capture.call_args_list, [mock.call("{w}", folder)] * 2)
         self.assertEqual(first["models"], [])  # a text-only AI still gets a local preview
+        self.assertEqual(first["vision_models"], [])  # the Help screen warns that no AI sees pictures
         self.assertEqual(first["url"], pictures[0].as_uri())
         self.assertNotEqual(first["id"], second["id"])
         self.assertFalse(self.model.requests)
@@ -310,7 +344,7 @@ class AskEndpointTests(unittest.TestCase):
         def edit(ident, action, coords):
             return self.call("POST", "/context/screenshot/edit", {"id": ident, "action": action, "coordinates": coords})
 
-        self.assertFalse(edit("../x", "read", [])["ok"])
+        self.assertFalse(edit("../x", "point", [0.5, 0.5])["ok"])
         self.assertFalse(edit(original.stem, "crop", [0, 0, 3, 1])["ok"])
         marked = edit(original.stem, "point", [0.5, 0.5])["id"]
         crop = edit(marked, "crop", [0.25, 0, 0.75, 1])["id"]
@@ -319,9 +353,10 @@ class AskEndpointTests(unittest.TestCase):
             self.assertEqual(image.size, (100, 100))
             self.assertIn((209, 44, 66), [color for _, color in image.getcolors()])
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        with mock.patch("happy_bot.help_screenshot.text_from_image", return_value="File menu\n\nError 42\nAccess denied") as read:
-            self.assertEqual(edit(crop, "read", [])["text"], "Error 42\nAccess denied")
-            read.assert_called_once_with({"path": str(path)})
+        self.assertFalse(edit(crop, "read", [])["ok"])  # reading text out of a screenshot is gone
+        alias = folder / ("a" * 32 + ".png")
+        alias.symlink_to(path)
+        self.assertFalse(edit(alias.stem, "point", [0.5, 0.5])["ok"])
 
         def turn(conversation_id="", **options):
             self.model.replies.append(chunks_for("ok"))
@@ -335,15 +370,14 @@ class AskEndpointTests(unittest.TestCase):
         self.assertIn("one action", sent[0]["content"])
         self.assertIsInstance(sent[1]["content"], str)
         self.assertEqual(sent[-1]["content"][1]["image_url"]["url"], image_data_url(str(path)))
-        _, sent = turn(cid, screenshot_id=crop, include_screenshot=False, help_error_text="Error 42")
+        _, sent = turn(cid, screenshot_id=crop, include_screenshot=False)
         self.assertTrue(all(isinstance(msg["content"], str) for msg in sent))
-        self.assertIn("Error 42", sent[-1]["content"])
-        self.assertNotIn("user chose a walkthrough", sent[0]["content"])
+        self.assertNotIn("walk the user through", sent[0]["content"])
 
         settings["agent"]["app_context"] = "off"
         self.call("PUT", "/settings", {"settings": settings})
-        self.assertFalse(edit(crop, "read", [])["ok"])
-        _, sent = turn(cid, screenshot_id=crop, include_screenshot=True, help_error_text="Secret from app")
+        self.assertFalse(edit(crop, "point", [0.5, 0.5])["ok"])
+        _, sent = turn(cid, screenshot_id=crop, include_screenshot=True)
         self.assertEqual(sent[-1]["content"], "help")
 
     def test_errors_are_events_not_broken_streams(self) -> None:
@@ -424,7 +458,7 @@ class AskEndpointTests(unittest.TestCase):
         self.assertIsNone(view["settings"]["models"]["m"]["api_key"])
         health = self.call("GET", "/health")
         self.assertTrue(health["setup"]["model"])
-        self.assertEqual(health["models"], [{"name": "m", "online": False, "vision": False, "context_window": 0}])  # for the popup's picker; no secrets
+        self.assertEqual(health["models"], [{"name": "m", "online": False, "own_server": False, "vision": False, "context_window": 0}])  # for the popup's picker; no secrets
         self.call("PUT", "/settings", {"settings": view["settings"]})
         self.assertEqual(self.server.settings["models"]["m"]["api_key"], "sk-secret")
 

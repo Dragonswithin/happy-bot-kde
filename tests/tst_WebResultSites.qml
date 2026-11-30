@@ -32,7 +32,8 @@ Item {
                  site_host: "kde.org", action: {type: "visited", target: "https://www.kde.org/plasma-desktop/"}},
                 {kind: "link", title: "Plasma news", location: "https://www.kde.org/news/", source: "web", site_host: "kde.org",
                  snippet: "News about the Plasma desktop. ".repeat(12)},
-                {kind: "article", source: "wikipedia", title: "Plasma", location: "Plasma", snippet: "An article in Wikipedia."}
+                {kind: "article", source: "library", archive: "wikipedia_en_all_nopic", shelf: "Wikipedia", title: "Plasma",
+                 location: "Plasma", snippet: "An article in Wikipedia."}
             ]
             property var lastChange: null
             property var removed: null
@@ -123,13 +124,13 @@ Item {
             compare(links.signalArguments[0][1], "copy");
         }
 
-        function test_webSnippetWrapsAndWikiRetainsItsOwnDetail() {
+        function test_webSnippetWrapsAndAnOfflinePageNamesItsArchive() {
             verify(!!childWithText(row(2), "kde.org"));
             const snippet = childWithText(row(2), view.session.hits[2].snippet);
             verify(!!snippet);
             compare(snippet.maximumLineCount, 2);
             compare(snippet.lineCount, 2);
-            verify(!!childWithText(row(3), "An article in Wikipedia."));
+            verify(!!childWithText(row(3), "Wikipedia · An article in Wikipedia."));
             mouseClick(row(3));
             compare(opens.signalArguments[0][0].kind, "article");
         }

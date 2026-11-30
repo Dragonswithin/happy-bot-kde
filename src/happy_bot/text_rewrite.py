@@ -7,7 +7,8 @@ one AI once, with no tools, and returns its text: the rewritten text, which the 
 back in place of the selection (``selection_fix``) or copy, or for ``explain`` an
 explanation, which only makes sense to read.
 
-Which AI: the first model in the user's ``model_order`` that may see it. What is selected was
+The first eligible model in automatic or manual order handles the rewrite. Automatic ordering
+uses the selection size, measured reply time and token prices. What is selected was
 read from the user's application, so the user's ``agent.app_context`` privacy setting applies
 exactly as to tools that read inside applications (``app_context.shows_private_results``): with
 the default ("local"), only AIs on this computer are asked, which is what the feature promises.
@@ -24,7 +25,8 @@ local model called Spanish English, while naming the language it gets right; tex
 the user's language is then refused with a hint to type the language wanted. "explain" has its
 own system prompt, since under the rewriting one the model rewrote the text instead.
 The reply is cleaned of what models add around an answer: hidden-reasoning blocks
-(``<think>…</think>``), a code fence around the whole reply, and matching quotes. ``rewrite``
+(``<think>…</think>``), a code fence around the whole reply, and matching quotes; a rewrite that
+replaces the selection gets back the whitespace the selection began and ended with. ``rewrite``
 blocks until the model answers (a local model may take some seconds) and raises
 ``RewriteError`` with a message for the user when no AI may see the text or none answered.
 """
@@ -37,9 +39,11 @@ import threading
 from typing import Any
 
 from . import app_context, spend
+from .model_routing import ranked_names
+from .context_meter import estimate
 from .conversation import Message, TextDelta, TurnEnd
 from .providers import ProviderError, create_provider
-from .redaction import is_local_address
+from .network import is_private_model
 
 MAX_TEXT_CHARS = 8000
 MAX_INSTRUCTION_CHARS = 300
@@ -87,16 +91,16 @@ def task(style: str, instruction: str = "") -> tuple[str, bool]:
     return wording.format(language=user_language()), replaces
 
 
-def allowed_models(settings: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+def allowed_models(settings: dict[str, Any], input_tokens: int = 0) -> list[tuple[str, dict[str, Any]]]:
     """The models that may see text read from the user's applications, in the user's order."""
     agent = settings.get("agent") or {}
     policy = agent.get("app_context", app_context.DEFAULT_POLICY)
     found = []
-    for name in settings.get("model_order") or []:
+    for name in ranked_names(settings, tools=False, input_tokens=input_tokens):
         model = (settings.get("models") or {}).get(name)
         if not model:
             continue
-        local = is_local_address(str(model.get("base_url") or ""))
+        local = is_private_model(model)
         if (agent.get("local_only") and not local) or not app_context.shows_private_results(policy, local):
             continue
         if spend.over_cap(name, model):
@@ -127,19 +131,24 @@ def _translation(reply: str) -> str:
 
 
 def rewrite(settings: dict[str, Any], text: str, style: str, instruction: str = "") -> dict[str, Any]:
-    """``{"text", "model", "replaces"}`` for the selected ``text``; raises ``RewriteError``."""
+    """``{"text", "model", "replaces"}`` for the selected ``text``; raises ``RewriteError``.
+
+    A rewrite that replaces the selection keeps the whitespace around it (a selected line's newline,
+    an indent), so putting it back does not join two lines; the AI sees the text without it."""
+    before = text[:len(text) - len(text.lstrip())]
+    after = text[len(text.rstrip()):]
     text = text.strip()
     if not text:
         raise RewriteError("Nothing is selected. Select some text first, then try again.")
     if len(text) > MAX_TEXT_CHARS:
         raise RewriteError(f"That is too much text at once (at most {MAX_TEXT_CHARS} characters).")
     wording, replaces = task(style, instruction)
-    models = allowed_models(settings)
+    system = REWRITE_SYSTEM if replaces else EXPLAIN_SYSTEM
+    messages = [Message("system", system), Message("user", f"Task: {wording}\n\nText:\n{text}")]
+    models = allowed_models(settings, estimate(messages, [], 0)["used"])
     if not models:
         raise RewriteError("No AI may see text from your applications. Add an AI on this computer, or allow "
                            "online AIs to see what Happy Bot reads in your apps (Behaviour page).")
-    system = REWRITE_SYSTEM if replaces else EXPLAIN_SYSTEM
-    messages = [Message("system", system), Message("user", f"Task: {wording}\n\nText:\n{text}")]
     problems = []
     for name, model in models:
         try:
@@ -158,6 +167,6 @@ def rewrite(settings: dict[str, Any], text: str, style: str, instruction: str = 
         if style == "translate" and not instruction:
             result = _translation(result)
         if result:
-            return {"text": result, "model": name, "replaces": replaces}
+            return {"text": before + result + after if replaces else result, "model": name, "replaces": replaces}
         problems.append(f"{name}: the answer was empty")
     raise RewriteError("No AI could do it (" + "; ".join(problems) + ").")

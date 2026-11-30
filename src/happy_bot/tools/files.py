@@ -25,15 +25,18 @@ copied aside by ``undo_journal.back_up``.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
+import stat
 from pathlib import Path
 from typing import Any
 
-from .. import undo_journal
+from .. import file_replace, file_transfer, undo_journal
 from ..desktop_context import run_command
 from ..shell_risk import SYSTEM_PATHS
-from .registry import RISK_CHANGE, RISK_DANGER, Tool, ToolFailure, object_schema
+from .. import tool_storage
+from .registry import AssessedArguments, RISK_CHANGE, RISK_DANGER, Tool, ToolFailure, object_schema
 
 MAX_WRITE_CHARS = 2_000_000
 
@@ -42,11 +45,11 @@ def _path(arguments: dict[str, Any], name: str) -> Path:
     value = arguments.get(name)
     if not isinstance(value, str) or not value.strip():
         raise ToolFailure(f"'{name}' is required and must be a path")
-    return Path(os.path.abspath(os.path.expanduser(value.strip())))
+    return tool_storage.checked_path(Path(os.path.abspath(os.path.expanduser(value.strip()))))
 
 
 def _system_reason(path: Path) -> str:
-    text = str(path)
+    text = str(path.resolve())
     for root in SYSTEM_PATHS:
         if text == root or text.startswith(root + "/"):
             return f"{path} is a system location"
@@ -58,12 +61,23 @@ def _landing_path(source: Path, destination: Path) -> Path:
     return destination / source.name if destination.is_dir() else destination
 
 
+def _destination_stamp(path):
+    try:
+        return file_replace.stamp(path.lstat())
+    except FileNotFoundError:
+        return None
+
+
 def classify_write(arguments: dict[str, Any]) -> tuple[str, str]:
     path = _path(arguments, "path")
+    stamp = _destination_stamp(path)
+    if isinstance(arguments, AssessedArguments):
+        arguments.destination_stamp = stamp
+        arguments.destination_checked = True
     reason = _system_reason(path)
     if reason:
         return RISK_DANGER, reason
-    if arguments.get("overwrite") and not arguments.get("append") and path.is_file():
+    if arguments.get("overwrite") and not arguments.get("append") and stamp is not None:
         return RISK_DANGER, f"replaces the contents of the existing file {path}"
     return RISK_CHANGE, ""
 
@@ -78,15 +92,44 @@ def write_text_file(arguments: dict[str, Any]) -> str:
     if path.is_dir():
         raise ToolFailure(f"{path} is a folder")
     append = bool(arguments.get("append"))
-    existed = path.exists()
+    if isinstance(arguments, AssessedArguments):
+        if not arguments.destination_checked:
+            raise ToolFailure("The file could not be assessed. Try the request again.")
+        expected = arguments.destination_stamp
+    else:
+        expected = _destination_stamp(path)
+    existed = expected is not None
     if existed and not append and not arguments.get("overwrite"):
         raise ToolFailure(f"{path} already exists. Pass overwrite=true to replace it, or append=true to add to it.")
-    previous_size = path.stat().st_size if existed else 0
-    backup = undo_journal.back_up(path) if existed and not append else ""
+    if existed and not stat.S_ISREG(expected[2]):
+        raise ToolFailure("Choose a regular file to write.")
+    backup = ""
+    previous_size = 0
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a" if append else "w", encoding="utf-8") as handle:
-            handle.write(content)
+        flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        if not existed:
+            flags |= os.O_CREAT | os.O_EXCL
+        if append:
+            flags |= os.O_APPEND
+        with os.fdopen(os.open(path, flags, 0o666), "w", encoding="utf-8") as handle:
+            fd = handle.fileno()
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            current = os.fstat(fd)
+            if existed:
+                if file_replace.stamp(current) != expected:
+                    raise ToolFailure("The file changed after it was checked. Nothing was written.")
+                previous_size = current.st_size
+                if not append:
+                    backup = undo_journal.back_up(path)
+                    with file_replace.exclusive_access(fd):
+                        if _destination_stamp(path) != expected or file_replace.stamp(os.fstat(fd)) != expected:
+                            raise ToolFailure("The file changed after it was checked. Nothing was written.")
+                        os.ftruncate(fd, 0)
+                        handle.write(content)
+                        handle.flush()
+            if not existed or append:
+                handle.write(content)
     except OSError as error:
         raise ToolFailure(f"could not write {path}: {error.strerror or error}") from error
     action = "Appended to" if append and existed else "Replaced" if existed else "Created"
@@ -119,14 +162,18 @@ def make_directory(arguments: dict[str, Any]) -> str:
     return f"Created folder {path}."
 
 
-def classify_transfer(arguments: dict[str, Any]) -> tuple[str, str]:
+def classify_transfer(arguments: dict[str, Any], *, move: bool = False) -> tuple[str, str]:
     source = _path(arguments, "source")
     landing = _landing_path(source, _path(arguments, "destination"))
-    for candidate in (landing, source) if arguments.get("_move") else (landing,):
+    stamp = file_transfer.identity(landing)
+    if isinstance(arguments, AssessedArguments):
+        arguments.destination_checked = True
+        arguments.destination_stamp = (landing, stamp)
+    for candidate in (landing, source) if move or arguments.get("_move") else (landing,):
         reason = _system_reason(candidate)
         if reason:
             return RISK_DANGER, reason
-    if arguments.get("overwrite") and landing.exists() and landing != source:
+    if arguments.get("overwrite") and stamp is not None and landing != source:
         return RISK_DANGER, f"replaces the existing {'folder' if landing.is_dir() else 'file'} {landing}"
     return RISK_CHANGE, ""
 
@@ -134,27 +181,25 @@ def classify_transfer(arguments: dict[str, Any]) -> tuple[str, str]:
 def _transfer(arguments: dict[str, Any], move: bool) -> str:
     source = _path(arguments, "source")
     landing = _landing_path(source, _path(arguments, "destination"))
+    tool_storage.checked_path(source, tree=source.is_dir())
+    tool_storage.checked_path(landing, tree=landing.is_dir())
     if not source.exists() and not source.is_symlink():
         raise ToolFailure(f"{source} does not exist")
     if landing == source:
         raise ToolFailure("the source and destination are the same")
-    if (landing.exists() or landing.is_symlink()) and not arguments.get("overwrite"):
+    if isinstance(arguments, AssessedArguments):
+        if not arguments.destination_checked or arguments.destination_stamp[0] != landing:
+            raise ToolFailure("The destination changed after it was checked.")
+        expected = arguments.destination_stamp[1]
+    else:
+        expected = file_transfer.identity(landing)
+    replaced = expected is not None
+    if replaced and not arguments.get("overwrite"):
         raise ToolFailure(f"{landing} already exists. Pass overwrite=true to replace it.")
-    replaced = landing.exists() or landing.is_symlink()
+    if source.is_dir() and landing.resolve().is_relative_to(source.resolve()):
+        raise ToolFailure("Choose a destination outside the source folder.")
     try:
-        if landing.is_dir() and not landing.is_symlink():
-            if any(landing.iterdir()):
-                raise ToolFailure(f"{landing} is a folder that is not empty; it will not be replaced")
-            landing.rmdir()
-        elif landing.exists():
-            landing.unlink()
-        landing.parent.mkdir(parents=True, exist_ok=True)
-        if move:
-            shutil.move(str(source), str(landing))
-        elif source.is_dir():
-            shutil.copytree(source, landing, symlinks=True)
-        else:
-            shutil.copy2(source, landing)
+        file_transfer.transfer(source, landing, expected, move)
     except OSError as error:
         raise ToolFailure(f"could not {'move' if move else 'copy'} {source}: {error.strerror or error}") from error
     if move:
@@ -175,6 +220,7 @@ def copy_path(arguments: dict[str, Any]) -> str:
 
 def trash_path(arguments: dict[str, Any]) -> str:
     path = _path(arguments, "path")
+    tool_storage.checked_path(path, tree=path.is_dir())
     if not path.exists() and not path.is_symlink():
         raise ToolFailure(f"{path} does not exist")
     if not shutil.which("gio"):
@@ -213,7 +259,7 @@ def file_tools() -> list[Tool]:
              object_schema({"path": path}, ["path"]), RISK_CHANGE, make_directory, classify=classify_make_directory,
              summarize=lambda a: f"Create folder {a.get('path', '')}"),
         Tool("move_path", "Move or rename a file or folder.", transfer, RISK_CHANGE, move_path,
-             classify=lambda a: classify_transfer({**a, "_move": True}), precheck=_require_exists("source"),
+             classify=lambda a: classify_transfer(a, move=True), precheck=_require_exists("source"),
              summarize=lambda a: f"Move {a.get('source', '')} to {a.get('destination', '')}"),
         Tool("copy_path", "Copy a file or folder.", transfer, RISK_CHANGE, copy_path, classify=classify_transfer,
              precheck=_require_exists("source"),

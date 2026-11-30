@@ -20,8 +20,15 @@ Schema (version 1)::
           "env": {"NAME": "value"},           # default {}, added to the daemon's environment
           "enabled": true,                    # default true; false keeps the entry but never starts it
           "read_only": false,                 # default false; true = the user vouches no tool changes anything
-          "tools": null                       # default null = every tool; or a list of tool names to allow
-        }
+          "tools": null,                      # default null = every tool; or a list of tool names to allow
+          "on_demand": false,                 # default false; true = its tools are not sent with every request:
+                                              #   the model lists and calls them through list_app_tools and
+                                              #   use_app_tool (tools/mcp_bridge.py), keeping requests short
+          "approve_each_call": true,          # default true = each call waits for approval (unless read_only);
+                                              #   false = calls run at once, but saving or exporting over an
+                                              #   existing file still waits (tools/mcp_bridge.py)
+          "description": ""                   # default ""; what the server is for, at most 200 characters,
+        }                                     #   named to the model for an on-demand server
       },
       "models": {
         "<name>": {
@@ -37,14 +44,23 @@ Schema (version 1)::
           "output_price": 0,                  #   currency, for spending totals and the limit (spend.py)
           "monthly_cap": 0,                   # default 0 = no limit; once this model has cost this much this
                                               #   month, requests skip it and go to the next model in the order
-          "hand_over_long": false             # default false; true: when a request needs more than
+          "hand_over_long": false,            # default false; true: when a request needs more than
                                               #   ask_stream.HAND_OVER_STEPS steps, the next model in the order
                                               #   finishes it (a quick model first, a strong one after it)
+          "thinking": "",                     # default "" = the model's own default; "off", or a level the
+                                              #   model offers ("low", "medium", "high", "xhigh"...): how
+                                              #   much a reasoning model thinks before answering. Sent as
+                                              #   reasoning_effort ("none" for off); see providers/
+          "max_reply_tokens": 0,              # default 0 = no limit; the longest reply, in tokens (max_tokens)
+          "own_server": false                 # default false; true: the user added it as their own server
+                                              #   (setup's "Use my own server"); it counts as private like
+                                              #   this computer wherever it is: not labelled online, allowed
+                                              #   by Local only, and shown app details (network.py)
         }
       },
-      "model_order": ["<name>", ...],         # default: every model; the order they are asked in. The first
-                                              #   answers; when it fails (or hands a long request over) the next
-                                              #   one does. Models left out are added at the end.
+      "auto_rank_models": true,               # rank by capabilities, measured reply time and token prices
+      "model_order": ["<name>", ...],         # saved manual order; also breaks ties in automatic ranking.
+                                              #   Models left out are added at the end.
       "active_model": "<name>",               # always the first of model_order (kept for the CLI and older
                                               #   clients); setting it moves that model to the front
       "folders": {"Documents": "/path"},      # default {}; overrides for the user's standard folders.
@@ -89,7 +105,8 @@ Schema (version 1)::
                                               #   the user to agree.
         "disabled_tool_groups": []            # default []; built-in action groups never offered to the
                                               #   model: "windows", "apps", "gui", "system", "files",
-                                              #   "shell", "phone", "schedule" (see tools/catalog.py).
+                                              #   "shell", "phone", "schedule", "notifications",
+                                              #   "browser", "home" (see tools/catalog.py).
                                               #   Reading the desktop
                                               #   and the user's tool servers are not affected.
       },
@@ -97,8 +114,53 @@ Schema (version 1)::
                                               #   for both; keys, defaults and ranges: ui_settings.py
       "voice": {...},                         # talking to Happy Bot: the microphone button and the speech-
                                               #   to-text service; keys and defaults: voice.py
-      "wikipedia": {...},                     # offline Wikipedia: its reader tool server, the archives'
-                                              #   folder and monthly updating; keys: wikipedia_library.py
+      "photos": {                             # photo search (photo_library.py)
+        "enabled": false,                     #   default false
+        "source": "immich",                   #   "immich": ask the user's Immich (the keys below);
+                                              #   "folders": Happy Bot's own index of the folders below,
+                                              #   by date, place, camera and folder (photo_index.py)
+        "folders": [],                        #   for "folders": absolute folders of photos, at most 20
+        "url": "",                            #   Immich's address, such as http://127.0.0.1:2283
+        "api_key": "",                        #   an Immich API key (asset.read, asset.view, person.read);
+                                              #   a secret: never sent back to clients
+        "library_folder": ""                  #   where Immich's /data is on this computer, to open files;
+      },                                      #   "" for an Immich elsewhere
+      "pictures": {                           # making pictures (pictures.py, picture_services.py)
+        "enabled": false,                     #   default false
+        "service": "local",                   #   "local" (Happy Bot's own generator), "openai" (the
+                                              #   OpenAI images API: OpenAI or the user's own server),
+                                              #   "google", "openrouter", "comfyui", "automatic1111"
+        "url": "",                            #   the service's address
+        "api_key": "",                        #   a secret: never sent back to clients
+        "model": "",                          #   the service's model id ("" = its default)
+        "own_server": true,                   #   the user's own generator (allowed under Local only)
+        "price": 0.0,                         #   cost per picture when the service does not say
+        "monthly_cap": 0.0,                   #   most this service may cost a month; 0 = no limit
+        "family_safe": true,                  #   refuse sexual or graphic requests
+        "quality": "standard",                #   "standard" (recommended) or "higher": more detail
+                                              #   where the service offers it (slower, or dearer online)
+        "avoid_text": true,                   #   keep made-up lettering and signatures out unless
+                                              #   the description asks for words (recommended)
+        "detailed_prompts": true              #   the chat AI writes a full description (recommended)
+      },
+      "pim": {...},                           # calendar, contacts and mail accounts (self-hosted: CalDAV,
+                                              #   CardDAV, IMAP/SMTP); keys, defaults: pim_accounts.py
+      "home": {"url": "", "token": ""},       # the user's Home Assistant: its address and a long-lived
+                                              #   access token (a secret); home_assistant.py
+      "office": {                             # the office suite (office_apps.py): makes and opens
+        "suite": ""                           #   documents, spreadsheets, presentations; "" = none chosen,
+      },                                      #   or craft, libreoffice, collabora, onlyoffice, nextcloud,
+                                              #   calligra, wps (office_apps.py SUITES)
+      "storage": {                            # where the large downloads go (download_storage.py)
+        "large_downloads": ""                 #   default "" = Happy Bot's data folder; else an absolute
+      },                                      #   folder holding library/ and local-chat/ (offline
+                                              #   archives, the local chat engine and its models).
+                                              #   Changed through the settings page, which moves what
+                                              #   is already there; editing it here moves nothing.
+      "library": {...},                       # the offline library: its reader tool server, the archives'
+                                              #   folders, the books in use and monthly updating; keys:
+                                              #   offline_library.py. An older "wikipedia" group is read
+                                              #   and turned into this one.
       "personal": {                           # where the assistant keeps the user's notes and to-dos
         "notes_file": "",                     #   default "" = Notes.md in the Documents folder
         "todo_file": ""                       #   default "" = To-do.md in the Documents folder
@@ -121,7 +183,7 @@ Schema (version 1)::
       }
     }
 
-The settings page (the applet's "Configure…" dialog) has a control for every
+The app's settings dialog and setup wizard have a control for every
 key above, so a user never edits this file; the ``happy-bot`` CLI
 covers the main ones (models, tool servers, roles, policy, folders) for
 scripts.
@@ -155,8 +217,11 @@ from .agent_loop import MAX_STEPS
 from . import remembered_facts
 from .ui_settings import UiSettingsError, validate_ui
 from .voice import VoiceSettingsError, validate_voice
-from .wikipedia_library import WikipediaError, validate_wikipedia
+from .offline_library import LibraryError, from_wikipedia, validate_library
+from . import download_storage, home_assistant, office_apps, photo_library, pictures, pim_accounts
 from .mcp_client import McpServerSpec
+from .model_routing import ranked_names
+from .network import same_origin, server_permitted
 from .routines import RoutineError, validate_routines
 from .tools.workspace import LayoutError, validate_layouts
 from .runtime_paths import APP_DIR_NAME, write_private_file
@@ -171,7 +236,8 @@ DEFAULT_HISTORY_DAYS = 30
 ROLE_NAMES = ("file_search", "web_search")
 # Built-in action groups the user can switch off; tools/catalog.py builds one
 # list of tools per name (a test keeps the two in step).
-TOOL_GROUPS = ("windows", "apps", "gui", "system", "files", "shell", "phone", "schedule")
+TOOL_GROUPS = ("windows", "apps", "gui", "system", "files", "shell", "phone", "schedule", "notifications", "browser",
+               "home")
 MAX_INSTRUCTIONS_CHARS = 4000
 DEFAULT_NOTIFY_AFTER_SECONDS = 60
 # The starting text of the user's instructions: preferences, not rules the
@@ -217,10 +283,18 @@ def default_agent() -> dict[str, Any]:
 
 def default_settings() -> dict[str, Any]:
     return {
-        "version": SETTINGS_VERSION, "tool_servers": {}, "roles": {}, "models": {}, "active_model": "",
+        "version": SETTINGS_VERSION, "tool_servers": {}, "roles": {}, "models": {}, "active_model": "", "auto_rank_models": True,
         "approval_policy": "danger", "folders": {}, "history_days": DEFAULT_HISTORY_DAYS, "agent": default_agent(),
         "routines": {}, "layouts": {}, "personal": {"notes_file": "", "todo_file": ""},
-        "ui": validate_ui({}), "voice": validate_voice({}), "wikipedia": validate_wikipedia({}),
+        "ui": validate_ui({}), "voice": validate_voice({}), "library": validate_library({}),
+        "storage": dict(download_storage.DEFAULTS),
+        "photos": dict(photo_library.DEFAULTS),
+        "pictures": dict(pictures.DEFAULTS),
+        "office": dict(office_apps.DEFAULTS),
+        "pim": pim_accounts.defaults(),
+        "home": dict(home_assistant.DEFAULTS),
+        # ocr, max_file_mb, max_chars: how documents are read; see semantic_search.DEFAULTS.
+        "semantic_search": {"folders": [], "model": "", "ocr": True, "max_file_mb": 0, "max_chars": 5_000_000},
     }
 
 
@@ -293,7 +367,8 @@ def _validate_server(name: str, raw: Any) -> dict[str, Any]:
     where = f"tool server '{name}'"
     _require(bool(_NAME_PATTERN.match(name)), f"{where}: names use letters, digits, '_', '.' or '-' (max 64)")
     _require(isinstance(raw, dict), f"{where} must be an object")
-    unknown = set(raw) - {"command", "args", "env", "enabled", "read_only", "tools", "url", "headers"}
+    unknown = set(raw) - {"command", "args", "env", "enabled", "read_only", "tools", "url", "headers", "on_demand",
+                          "approve_each_call", "description"}
     _reject_unknown(unknown, f"{where}: ")
     command = raw.get("command", "")
     url = raw.get("url", "")
@@ -310,8 +385,11 @@ def _validate_server(name: str, raw: Any) -> dict[str, Any]:
         f"{where}: 'env' must map names to text values",
     )
     tools = raw.get("tools")
-    for flag in ("enabled", "read_only"):
+    for flag in ("enabled", "read_only", "on_demand", "approve_each_call"):
         _require(isinstance(raw.get(flag, False), bool), f"{where}: '{flag}' must be true or false")
+    description = raw.get("description", "")
+    _require(isinstance(description, str) and len(description) <= 200 and "\n" not in description,
+             f"{where}: 'description' must be one line of at most 200 characters")
     return {
         "command": command.strip(),
         "url": url.strip(),
@@ -321,6 +399,9 @@ def _validate_server(name: str, raw: Any) -> dict[str, Any]:
         "enabled": raw.get("enabled", True),
         "read_only": raw.get("read_only", False),
         "tools": None if tools is None else _string_list(tools, f"{where}: 'tools'"),
+        "on_demand": raw.get("on_demand", False),
+        "approve_each_call": raw.get("approve_each_call", True),
+        "description": description.strip(),
     }
 
 
@@ -350,7 +431,8 @@ def _validate_model(name: str, raw: Any) -> dict[str, Any]:
     _require(bool(_NAME_PATTERN.match(name)), f"{where}: names use letters, digits, '_', '.' or '-' (max 64)")
     _require(isinstance(raw, dict), f"{where} must be an object")
     _reject_unknown(set(raw) - {"provider", "base_url", "model", "api_key", "headers", "context_window", "vision",
-                                "input_price", "output_price", "monthly_cap", "hand_over_long"}, f"{where}: ")
+                                "input_price", "output_price", "monthly_cap", "hand_over_long", "routing_profile", "free_to_use",
+                                "own_server", "thinking", "max_reply_tokens"}, f"{where}: ")
     for price in ("input_price", "output_price"):
         value = raw.get(price, 0)
         _require(isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 10000,
@@ -380,6 +462,29 @@ def _validate_model(name: str, raw: Any) -> dict[str, Any]:
     cap = raw.get("monthly_cap", 0)
     _require(isinstance(cap, (int, float)) and not isinstance(cap, bool) and 0 <= cap <= 1_000_000,
              f"{where}: 'monthly_cap' must be a number, 0 for no limit")
+    _require(isinstance(raw.get("free_to_use", False), bool), f"{where}: free_to_use must be true or false")
+    _require(isinstance(raw.get("own_server", False), bool), f"{where}: own_server must be true or false")
+    thinking = raw.get("thinking", "")
+    _require(isinstance(thinking, str) and re.fullmatch(r"(?:|off|[a-z]{1,16})", thinking) is not None,
+             f"{where}: thinking must be empty, \"off\" or a level name")
+    reply = raw.get("max_reply_tokens", 0)
+    _require(isinstance(reply, int) and not isinstance(reply, bool) and 0 <= reply <= 1_000_000,
+             f"{where}: max_reply_tokens must be a whole number from 0 to 1,000,000")
+    profile = raw.get("routing_profile", {})
+    _require(isinstance(profile, dict), f"{where}: routing_profile must be an object")
+    # Editing the endpoint, protocol or model ID invalidates its benchmark.
+    current = [raw["provider"], base_url.rstrip("/"), raw["model"].strip()]
+    if profile.get("identity") != current:
+        profile = {}
+    if profile:
+        elapsed = _whole_number(profile.get("reply_ms", 0), 0, 86_400_000, f"{where}: invalid reply time")
+        tools = profile.get("tools", "unknown")
+        _require(tools in ("verified", "unknown", "limited"), f"{where}: invalid tool capability")
+        picture = profile.get("picture", "skip")
+        failed = profile.get("answer_failed", False)
+        _require(picture in ("pass", "skip", "warn", "fail") and isinstance(failed, bool),
+                 f"{where}: invalid compatibility result")
+        profile = {"identity": current, "reply_ms": elapsed, "tools": tools, "picture": picture, "answer_failed": failed}
     return {
         "provider": raw["provider"],
         "base_url": base_url.rstrip("/"),
@@ -391,6 +496,11 @@ def _validate_model(name: str, raw: Any) -> dict[str, Any]:
         "input_price": raw.get("input_price", 0),
         "output_price": raw.get("output_price", 0),
         "monthly_cap": cap,
+        "routing_profile": profile,
+        "free_to_use": raw.get("free_to_use", False),
+        "own_server": raw.get("own_server", False),
+        "thinking": thinking,
+        "max_reply_tokens": reply,
         "hand_over_long": raw.get("hand_over_long", False),
     }
 
@@ -423,10 +533,11 @@ def _model_order(raw_order: Any, active: str, models: dict[str, dict[str, Any]],
 def validate_settings(raw: Any) -> dict[str, Any]:
     """Return a normalised copy of ``raw`` with defaults filled in, or raise ``SettingsError``."""
     _require(isinstance(raw, dict), "settings must be an object")
-    _reject_unknown(set(raw) - {"version", "tool_servers", "roles", "models", "model_order", "active_model",
+    _reject_unknown(set(raw) - {"version", "tool_servers", "roles", "models", "model_order", "active_model", "auto_rank_models",
                                 "approval_policy", "folders",
                                 "history_days", "agent", "routines", "layouts", "personal", "ui", "voice",
-                                "wikipedia"}, "")
+                                "wikipedia", "library", "semantic_search", "storage", "photos",
+                                "pictures", "office", "pim", "home"}, "")
     _require(raw.get("version", SETTINGS_VERSION) == SETTINGS_VERSION, "unsupported settings version")
     raw_servers = raw.get("tool_servers", {})
     raw_roles = raw.get("roles", {})
@@ -443,6 +554,7 @@ def validate_settings(raw: Any) -> dict[str, Any]:
     models = {name: _validate_model(name, value) for name, value in raw_models.items()}
     _require(isinstance(active_model, str), "'active_model' must be a model name")
     _require(not active_model or active_model in models, f"'active_model': model '{active_model}' is not set up")
+    _require(isinstance(raw.get("auto_rank_models", True), bool), "auto_rank_models must be true or false")
     order = _model_order(raw.get("model_order"), active_model, models, legacy)
     folders = raw.get("folders", {})
     _require(isinstance(folders, dict), "'folders' must be an object")
@@ -462,6 +574,7 @@ def validate_settings(raw: Any) -> dict[str, Any]:
         "roles": roles,
         "models": models,
         "model_order": order,
+        "auto_rank_models": raw.get("auto_rank_models", True),
         "active_model": order[0] if order else "",
         "approval_policy": policy,
         "folders": {name: os.path.expanduser(path) for name, path in folders.items()},
@@ -472,18 +585,79 @@ def validate_settings(raw: Any) -> dict[str, Any]:
         "personal": _validate_personal(raw.get("personal", {})),
         "ui": _validate_ui_group(raw.get("ui", {})),
         "voice": _validate_voice_group(raw.get("voice", {})),
-        "wikipedia": _validate_wikipedia_group(raw.get("wikipedia", {}), servers),
+        "library": _validate_library_group(raw, servers),
+        "semantic_search": _validate_semantic_group(raw.get("semantic_search", {})),
+        "storage": _validate_storage_group(raw.get("storage", {})),
+        "photos": _validate_photos_group(raw.get("photos", {})),
+        "pictures": _validate_pictures_group(raw.get("pictures", {})),
+        "office": _validate_office_group(raw.get("office", {})),
+        "pim": _validate_pim_group(raw.get("pim", {})),
+        "home": _validate_home_group(raw.get("home", {})),
     }
 
 
-def _validate_wikipedia_group(raw: Any, servers: dict[str, Any]) -> dict[str, Any]:
+def _validate_home_group(raw: Any) -> dict[str, str]:
     try:
-        wikipedia = validate_wikipedia(raw)
-    except WikipediaError as error:
+        return home_assistant.validate_home(raw)
+    except home_assistant.HomeError as error:
         raise SettingsError(str(error)) from error
-    if wikipedia["server"] not in servers:  # its reader was removed on the Tools page: no longer set up
-        wikipedia = {**wikipedia, "server": "", "auto_update": False}
-    return wikipedia
+
+
+def _validate_pim_group(raw: Any) -> dict[str, Any]:
+    try:
+        return pim_accounts.validate_pim(raw)
+    except pim_accounts.PimError as error:
+        raise SettingsError(str(error)) from error
+
+
+def _validate_office_group(raw: Any) -> dict[str, Any]:
+    try:
+        return office_apps.validate_office(raw)
+    except office_apps.OfficeError as error:
+        raise SettingsError(str(error)) from error
+
+
+def _validate_pictures_group(raw: Any) -> dict[str, Any]:
+    try:
+        return pictures.validate_pictures(raw)
+    except pictures.PictureError as error:
+        raise SettingsError(str(error)) from error
+
+
+def _validate_photos_group(raw: Any) -> dict[str, Any]:
+    try:
+        return photo_library.validate_photos(raw)
+    except photo_library.PhotoError as error:
+        raise SettingsError(str(error)) from error
+
+
+def _validate_storage_group(raw: Any) -> dict[str, Any]:
+    try:
+        return download_storage.validate_storage(raw)
+    except download_storage.StorageError as error:
+        raise SettingsError(str(error)) from error
+
+
+def _validate_semantic_group(raw):
+    from .semantic_search import validated
+    try:
+        return validated(raw)
+    except ValueError as error:
+        raise SettingsError(str(error)) from error
+
+
+def _validate_library_group(raw: dict[str, Any], servers: dict[str, Any]) -> dict[str, Any]:
+    """The ``library`` group. Settings saved by the Wikipedia-only version carry a ``wikipedia`` group
+    instead, which is converted; once both exist, ``library`` is the one used."""
+    try:
+        library = validate_library(raw["library"] if "library" in raw else from_wikipedia(raw.get("wikipedia", {})))
+    except LibraryError as error:
+        raise SettingsError(str(error)) from error
+    if library["server"] not in servers:
+        library["server"] = ""
+    if not library["folders"] or not library["books"]:
+        library["auto_update"] = False
+    return library
 
 
 def _validate_ui_group(raw: Any) -> dict[str, Any]:
@@ -538,9 +712,15 @@ def load_settings(path: Path | None = None) -> dict[str, Any]:
     return validate_settings(raw)
 
 
-def save_settings(settings: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+def save_settings(settings: dict[str, Any], path: Path | None = None, *, previous_routines=None) -> dict[str, Any]:
     """Validate, then atomically write the file 0600. Returns what was stored."""
+    from .routines import RoutineError, verify_watch_changes
+
     normalised = validate_settings(settings)
+    try:
+        verify_watch_changes(normalised["routines"], previous_routines or {})
+    except RoutineError as error:
+        raise SettingsError(str(error)) from error
     target = path or config_path()
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_private_file(target, json.dumps(normalised, indent=2, ensure_ascii=False) + "\n")
@@ -552,6 +732,15 @@ def redacted(settings: dict[str, Any]) -> dict[str, Any]:
     view = copy.deepcopy(settings)
     if view.get("voice", {}).get("api_key"):
         view["voice"]["api_key"] = None
+    if view.get("photos", {}).get("api_key"):
+        view["photos"]["api_key"] = None
+    if view.get("pictures", {}).get("api_key"):
+        view["pictures"]["api_key"] = None
+    for account in (view.get("pim") or {}).values():
+        if isinstance(account, dict) and account.get("password"):
+            account["password"] = None
+    if (view.get("home") or {}).get("token"):
+        view["home"]["token"] = None
     for server in view.get("tool_servers", {}).values():
         server["env"] = {name: None for name in server.get("env", {})}
         server["headers"] = {name: None for name in server.get("headers", {})}
@@ -571,14 +760,44 @@ def merge_redacted(incoming: Any, stored: dict[str, Any]) -> Any:
     if isinstance(voice, dict) and "api_key" in voice and voice["api_key"] is None:
         previous = stored.get("voice", {})
         voice["api_key"] = previous.get("api_key", "") if voice.get("base_url") == previous.get("base_url") else ""
+    photos = merged.get("photos")
+    if isinstance(photos, dict) and "api_key" in photos and photos["api_key"] is None:
+        previous = stored.get("photos", {})
+        photos["api_key"] = previous.get("api_key", "") if same_origin(photos.get("url"), previous.get("url")) else ""
+    drawing = merged.get("pictures")
+    if isinstance(drawing, dict) and "api_key" in drawing and drawing["api_key"] is None:
+        previous = stored.get("pictures", {})
+        drawing["api_key"] = previous.get("api_key", "") if same_origin(drawing.get("url"), previous.get("url")) else ""
+    pim = merged.get("pim")
+    for name, server_key in (("dav", "url"), ("mail", "imap_host")):
+        account = pim.get(name) if isinstance(pim, dict) else None
+        if isinstance(account, dict) and "password" in account and account["password"] is None:
+            previous = (stored.get("pim") or {}).get(name) or {}
+            same = account.get(server_key) == previous.get(server_key) and account.get("user") == previous.get("user")
+            account["password"] = previous.get("password", "") if same else ""
+    home = merged.get("home")
+    if isinstance(home, dict) and "token" in home and home["token"] is None:
+        previous = stored.get("home") or {}
+        home["token"] = previous.get("token", "") if same_origin(home.get("url"), previous.get("url")) else ""
     servers = merged.get("tool_servers")
     for name, server in (servers.items() if isinstance(servers, dict) else ()):
         if not isinstance(server, dict):
             continue
+        stored_server = stored.get("tool_servers", {}).get(name, {})
+        if server.get("url") or stored_server.get("url"):
+            matches = same_origin(server.get("url"), stored_server.get("url"))
+        else:
+            matches = (bool(server.get("command")) and server.get("command") == stored_server.get("command")
+                       and server.get("args", []) == stored_server.get("args", []))
+            # Environment can redirect a program, its interpreter or its requests.
+            old_env = stored_server.get("env", {})
+            new_env = server.get("env", {})
+            matches = (matches and isinstance(new_env, dict) and new_env.keys() == old_env.keys()
+                       and all(value is None or value == old_env[key] for key, value in new_env.items()))
         for field in ("env", "headers"):
             if not isinstance(server.get(field), dict):
                 continue
-            previous = stored.get("tool_servers", {}).get(name, {}).get(field, {})
+            previous = stored_server.get(field, {}) if matches else {}
             server[field] = {key: (previous[key] if value is None else value)
                              for key, value in server[field].items() if value is not None or key in previous}
     models = merged.get("models")
@@ -586,6 +805,8 @@ def merge_redacted(incoming: Any, stored: dict[str, Any]) -> Any:
         if not isinstance(model, dict):
             continue
         previous_model = stored.get("models", {}).get(name, {})
+        if not same_origin(model.get("base_url"), previous_model.get("base_url")):
+            previous_model = {}
         if "api_key" in model and model["api_key"] is None:
             model["api_key"] = previous_model.get("api_key", "")
         if isinstance(model.get("headers"), dict):
@@ -600,7 +821,8 @@ def merge_redacted(incoming: Any, stored: dict[str, Any]) -> Any:
 
 def active_model(settings: dict[str, Any]) -> dict[str, Any] | None:
     """The configured model that answers requests, or None if none is chosen."""
-    return settings.get("models", {}).get(settings.get("active_model") or "")
+    first = next(iter(ranked_names(settings)), settings.get("active_model", ""))
+    return settings.get("models", {}).get(first)
 
 
 def server_specs(settings: dict[str, Any]) -> list[McpServerSpec]:
@@ -612,9 +834,10 @@ def server_specs(settings: dict[str, Any]) -> list[McpServerSpec]:
             args=tuple(server["args"]),
             env=tuple(sorted(server["env"].items())),
             read_only=server["read_only"],
+            offline=settings.get("agent", {}).get("local_only", False),
             url=server.get("url", ""),
             headers=tuple(sorted(server.get("headers", {}).items())),
         )
         for name, server in sorted(settings["tool_servers"].items())
-        if server["enabled"]
+        if server["enabled"] and server_permitted(settings, name)
     ]

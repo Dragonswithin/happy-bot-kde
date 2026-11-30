@@ -77,7 +77,7 @@ Item {
         objectName: "webSiteMenu"
         onSiteActionRequested: (site, action) => page.siteActionRequested(site, action)
         QQC2.MenuSeparator {}
-        QQC2.MenuItem {
+        ThemedControls.MenuItem {
             text: i18n("Search this site")
             icon.name: "edit-find"
             onTriggered: page.siteSearchRequested(siteMenu.site.host)
@@ -274,7 +274,7 @@ Item {
                                 : page.historyEnabled ? i18n("Sites you visit often will appear here.")
                                 : i18n("Turn on recently visited websites to see your frequent sites.")
                         }
-                        PlasmaComponents3.Button {
+                        ThemedControls.Button {
                             Layout.alignment: Qt.AlignHCenter
                             visible: !page.historyEnabled && !page.loading
                             text: i18n("Open settings")

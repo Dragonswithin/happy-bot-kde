@@ -42,6 +42,25 @@ class RouteTests(unittest.TestCase):
         self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self._thread.start()
 
+    def test_voice_discovery_without_services_points_to_setup(self):
+        with mock.patch("happy_bot.voice.find_service", return_value=""), mock.patch(
+                "happy_bot.model_discovery.discover_local", return_value=[]):
+            status, error = self.call("POST", "/voice/find", {})
+        self.assertEqual(status, 404)
+        self.assertIn("local Whisper model", error["error"])
+        status, options = self.call("GET", "/setup/options")
+        self.assertEqual(status, 200)
+        self.assertIn(options["speech_model"], {"tiny", "base"})
+        self.assertIn("available_gib", options)
+        self.assertEqual(self.server.settings["models"], {})
+
+    def test_local_only_disables_online_model_recommendation_updates(self):
+        self.server.mutate_settings(lambda settings: settings["agent"].update(local_only=True))
+        with mock.patch("happy_bot.starter_catalog._fetch") as fetch:
+            self.assertEqual(self.call("POST", "/setup/options/refresh", {"force": True})[0], 403)
+            self.assertEqual(self.call("GET", "/setup/options")[0], 200)
+            fetch.assert_not_called()
+
     def tearDown(self) -> None:
         self.server.shutdown()
         self.server.server_close()
@@ -64,7 +83,7 @@ class RouteTests(unittest.TestCase):
                 return exc.code, json.loads(exc.read())
 
     def configure(self, with_role: bool = True, mode: str = "structured") -> None:
-        settings = {"tool_servers": {"fake": dict(FAKE_ENTRY)}, "roles": {}}
+        settings = {"tool_servers": {"fake": dict(FAKE_ENTRY, read_only=True)}, "roles": {}}
         if with_role:
             settings["roles"]["file_search"] = {
                 "server": "fake", "tool": "find_files", "arguments": {"limit": 3, "mode": mode}}
@@ -317,10 +336,10 @@ class RouteTests(unittest.TestCase):
         checks = {item["name"]: item for item in reply["checks"]}
         self.assertFalse(reply["healthy"])
         self.assertEqual((checks["AI model"]["ok"], checks["AI model"]["fix"]),
-                         (False, "Choose or add one on the AI Model page."))
+                         (False, "Add one in the setup wizard's Chat step."))
         self.assertTrue(checks["Tool server fake"]["ok"])
         self.assertTrue(checks["File search"]["ok"])
-        self.assertIn("press Set up next to Web", checks["Web search"]["fix"])
+        self.assertIn("setup wizard's Web search step", checks["Web search"]["fix"])
         self.assertTrue(all(item["ok"] or item["fix"] for item in reply["checks"]))
 
     def test_settings_read_offers_choices_and_agent_settings_round_trip(self) -> None:

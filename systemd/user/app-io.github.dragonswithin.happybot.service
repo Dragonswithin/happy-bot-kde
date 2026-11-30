@@ -1,0 +1,24 @@
+# Happy Bot's per-user daemon (launchers/happy-bot-daemon), installed by scripts/install.sh into
+# ~/.config/systemd/user/ and started with the Plasma session.
+#
+# The name follows systemd's desktop convention, app-<application ID>.service, with the ID of
+# desktop/io.github.dragonswithin.happybot.desktop. The desktop portals read a caller's application
+# from its unit name, so the "allow remote control" dialog and the "Remote Control Started" notice
+# name Happy Bot rather than "an unidentifiable application". Until 2026-11-30 the unit was
+# happy-bot-daemon.service; install.sh stops and removes that old unit.
+[Unit]
+Description=Happy Bot desktop daemon
+PartOf=plasma-workspace.target
+After=plasma-workspace.target
+ConditionEnvironment=KDE_FULL_SESSION=true
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.local/bin/happy-bot-daemon --foreground
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=plasma-workspace.target

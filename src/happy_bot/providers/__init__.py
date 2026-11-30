@@ -21,17 +21,24 @@ __all__ = ["ModelProvider", "ProviderError", "PROVIDER_KINDS", "create_provider"
 
 
 def create_provider(model: dict[str, Any], no_thinking: bool = False) -> ModelProvider:
-    """Build the provider for one entry of the ``models`` settings.
+    """Build the provider for one entry of the ``models`` settings, with the user's choices for it
+    (``thinking``, ``max_reply_tokens``).
 
-    ``no_thinking`` asks a reasoning model on this computer to answer without hidden thinking, for
-    short tasks (``OpenAICompatibleProvider``); the Responses provider ignores it.
+    ``no_thinking`` asks a reasoning model on this computer or the user's own server to answer without
+    hidden thinking, for short tasks (``OpenAICompatibleProvider``); the Responses provider ignores it.
     """
+    from ..network import is_private_model
+
     kind = model.get("provider")
+    thinking = str(model.get("thinking") or "")
+    reply = int(model.get("max_reply_tokens") or 0)
     if kind == "openai_compatible":
         return OpenAICompatibleProvider(base_url=model["base_url"], model=model["model"],
                                         api_key=model.get("api_key", ""), headers=model.get("headers") or {},
-                                        no_thinking=no_thinking)
+                                        thinking=thinking, max_reply_tokens=reply, private=is_private_model(model),
+                                        thinking_off=no_thinking)
     if kind in PROVIDER_KINDS:
         return OpenAIResponsesProvider(base_url=model["base_url"], model=model["model"],
-                                       api_key=model.get("api_key", ""), headers=model.get("headers") or {})
+                                       api_key=model.get("api_key", ""), headers=model.get("headers") or {},
+                                       thinking=thinking, max_reply_tokens=reply)
     raise ProviderError(f"unknown model provider '{kind}'")

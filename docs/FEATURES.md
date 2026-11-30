@@ -52,10 +52,10 @@ read with OCR (``text_from_image``) for text-only models.
   System Settings). PipeWire records until the user pauses (or clicks
   again); only audio with speech in it is sent, loudness-normalized 16 kHz
   mono with the language set (as Whisper needs), to the speech-to-text service
-  set on the AI Model page (Voice), and the text goes to the AI at once, as
+  set in the setup wizard's Voice typing step, and the text goes to the AI at once, as
   the maintainer chose. The recording is deleted as soon as it is sent.
   (tested with a fake microphone and service; not yet tried by voice)
-- ● Read aloud and Stop on assistant replies. The user chooses Speech Dispatcher or Piper and previews voices in AI Model settings.
+- ● Read aloud and Stop on assistant replies. The user chooses Speech Dispatcher or Piper and previews voices in the setup wizard's Read aloud step.
 
 ## Ideas Chosen 2026-11-25
 
@@ -68,58 +68,87 @@ call.
 
 Search speed-ups (the panel bar finds and launches; no AI involved):
 
-- ◐ Zero-typing start: focusing the empty bar shows recent applications,
+- ✓ Zero-typing start: focusing the empty bar shows recent applications,
   files, chats and websites as chips. (Built from KDE's own record of what
-  was used; websites only with recent websites switched on. Not yet seen in
-  the real panel.)
-- ◐ Instant commands from the results: "volume 30", "dark mode", "timer 10m",
+  was used; websites only with recent websites switched on. Checked in the
+  real panel on 2026-11-30, in the popup's "Find a file"; two items with the
+  same name show the folder they are in, "ken (home)" and "ken (data)".)
+- ✓ Instant commands from the results: "volume 30", "dark mode", "timer 10m",
   "lock" run at once through the existing tools, without asking the AI.
   (Also mute, brightness, night light, Wi-Fi, Bluetooth, Do Not Disturb.
-  Checked live through the tool; not yet from the real panel.)
-- ◐ Actions on a result: an application's Update, Uninstall (through the
+  "volume 40" checked from the real panel on 2026-11-30.)
+- ✓ Actions on a result: an application's Update, Uninstall (through the
   user's package manager) and Autostart on or off; a file's Send to phone
   and Ask about this. (An application's Send to phone was dropped by the
-  maintainer, as it has no clear meaning. Not yet used from the real panel.)
-- ◐ Emoji and special characters: "emoji heart", "euro sign" put the character
-  on the clipboard. (Emoji from Plasma's own emoji dictionaries; not yet
-  seen in the real panel.)
+  maintainer, as it has no clear meaning. Checked in the real panel on
+  2026-11-30: Start at login on and off, and Ask about this, which now leaves
+  "Find a file" for the chat field. Update and Uninstall open the package
+  manager in a terminal and were not run.)
+- ✓ Emoji and special characters: "emoji heart", "euro sign" put the character
+  on the clipboard. (Emoji from Plasma's own emoji dictionaries; both
+  examples checked in the real panel on 2026-11-30.)
 
 Fix the selected text:
 
-- ◐ Select text in any application, press a key, and choose "Fix grammar",
+- ✓ Select text in any application, press a key, and choose "Fix grammar",
   "Shorter", "Translate" or "Explain" as answer buttons; a local AI rewrites
   it and "Replace" types the result back through the typing permission.
   (Phase 9: the "Fix selected text" shortcut; the AI follows the privacy
   setting for text read from applications; Replace pastes over the
-  selection and restores the clipboard. Rewrites checked live on the local
-  model; Replace not yet tried in a real application.)
+  selection and restores the clipboard. Fix grammar and Replace checked in
+  KWrite on 2026-11-30; a replacement keeps the newline and indent around
+  the selection.)
 
-Offline Wikipedia (requested 2026-11-25, Phase 10):
+Offline library (requested 2026-11-25 as offline Wikipedia, Phase 10; widened on
+2026-11-29 to any archive Kiwix publishes):
 
-- ◐ "Search the web" also searches it, listing its articles under their own
-  heading before the web's pages; articles show inside Happy Bot as
-  Wikipedia does (pictures, infobox, links); the AI able to look things up offline, setup
-  that finds archives already on the computer or downloads one of Kiwix's
-  three sizes, and an optional monthly update. (Checked live on the
-  maintainer's archive through a throwaway daemon; a real download and the
-  settings page by a person not yet.)
+- ✓ The setup wizard's Offline library step lists about seventy archives in groups
+  (encyclopedias and dictionaries, Linux, programming, science, university textbooks,
+  how-to and repair, health and emergencies, books, video lessons and scanned books),
+  each with what it is and its
+  size; any number can be ticked and are downloaded one after another. The ones that
+  suit this computer are marked with the reason, and "Select recommended" ticks them
+  (nothing starts ticked): Wikipedia and a dictionary, a Linux
+  question-and-answer site, the distribution's own wiki (the ArchWiki on Arch and
+  CachyOS, Ask Ubuntu on Ubuntu and Debian), and documentation for the programming
+  tools installed, as far as they fit in the free space. "Search the web" searches
+  every archive in use, listing their pages under "Offline library" before the web's
+  pages, each with the archive it is from; pages show inside Happy Bot as their site
+  does (pictures, tables, links), videos play in place and scanned books open in the
+  view's PDF reader, whatever their size; typing an archive's name offers its front
+  page, for collections that are browsed rather than searched; the AI is told which
+  archives there are and looks
+  things up in them offline; setup also finds archives already on the computer and
+  opens any ZIM file; one optional monthly check covers them all. (Checked live on
+  the maintainer's Wikipedia archive and a small second archive, and a TED talk and
+  a PDF book in the real page view. On 2026-11-30 four small recommended
+  archives, 35 MB, were picked and downloaded through the wizard in the real
+  panel and found by "Search the web"; the download's progress now shows beside
+  its button and the sizes of small archives in MB. The full recommended set,
+  about 64 GB here, and the large video collections themselves, not yet.)
 
 Start screen and System info (requested 2026-11-25, Phase 11):
 
-- ◐ The start screen's buttons are chosen and ordered on the Appearance
+- ✓ The start screen's buttons are chosen and ordered on the Appearance
   page; an optional System info button shows live processor, memory,
   graphics, network, disk and battery readings with graphs of the last
-  minutes, and the busiest programs with Stop. (Rendered with real
-  readings; not yet used by a person.)
+  minutes, and the busiest programs with Stop. (Checked in the real panel
+  on 2026-11-30; long card names and values now fit their cards.)
 
 Mascot nudges and the floating shortcut (Phase 12):
 
-- ◐ A small gold note on the mascot signals low battery, low disk space,
+- ✓ A small gold note on the mascot signals low battery, low disk space,
   waiting updates or a pending restart. Open Happy Bot to see the issue and
   its suggested action. Dismiss a nudge to hide it until the condition clears
-  and returns. The pose has been rendered and checked at panel and floating sizes.
-- ◐ Set the size of the floating shortcut under Appearance. The popup has
-  its own size controls.
+  and returns. The pose has been rendered and checked at panel and floating sizes,
+  and seen on 2026-11-30 for waiting updates on the tray icon, the docked
+  shortcut and the popup. The tray icon's tooltip names the nudge too
+  ("Happy Bot: Software updates are available"): plasmawindowed passes only
+  the widget's title to the tray, so the app puts the nudge in its title, and
+  keeps it plain while Plasma names the Settings window.
+- ✓ Set the size of the floating shortcut under Appearance. The popup has
+  its own size controls. (150% checked on the docked shortcut on 2026-11-30;
+  it resizes at once.)
 
 Other mascot ideas:
 
@@ -131,9 +160,12 @@ Automation and help:
 
 - "Save this as a routine" offered as a button after a multi-step request
   succeeds.
-- Routines started by events: a monitor or dock connected, headphones or a
-  Bluetooth device connected, switching to battery (beside the existing
-  network and battery conditions).
+- ● Routines started by events: a monitor or dock connected, headphones or a
+  Bluetooth device connected, switching to battery, logging in (beside the
+  existing network and battery conditions), and a ready-made morning
+  briefing. (Phase 21; the briefing's request ran live with weather, calendar,
+  reminders, updates and notifications; the system bus and display listeners
+  checked live; connecting real headphones or a monitor not yet tried)
 - Focus mode: one request sets Do Not Disturb, closes chat applications,
   starts a timer and gives the mascot a focused pose.
 - "What's this?" for a screen region: drag a box (Spectacle) and a model
@@ -204,9 +236,20 @@ Automation and help:
   button opens into Happy Bot itself, right where it is, so the panel is not
   needed. (the button and its open view were seen in place; clicking,
   dragging and the hotkey are not yet tried by a person)
-- ✓ A choice of panel form: the icon with the popup (default), or a search
-  bar typed into in the panel itself (the `inputInPanel` setting), which
-  accepts Plasma's blue panel focus indicator while it has focus.
+- ● The local engine reads Happy Bot's instructions and tools ahead of the first chat (2026-11-29, the
+  maintainer found chat slower): the first chat after the engine starts waited about 55 s to read
+  18,000 tokens; measured afterwards, the first answer came in 10.9 s. Measured the same day: the memory
+  saver does not slow reading (301 vs 286–293 tokens a second; it reads slightly faster), and thinking off
+  saved only 1–6 s on simple requests. (engine_warmup.py)
+- ● Move and change the desktop's panels (2026-11-29, after a local model hand-edited Plasma's config file
+  with a value Plasma does not have and claimed the panel had moved): `list_panels` and `change_panel`
+  through Plasma's scripting interface (edge, alignment, thickness, floating, hiding, length), applied
+  at once and read back, so a change that did not take is reported as a failure; the model is told to
+  check results and never hand-edit a running program's configuration. (tools/panels.py)
+- ✓ A choice of panel form: a search bar typed into in the panel itself
+  (the `inputInPanel` setting; the default for a newly added widget since
+  2026-11-29), which accepts Plasma's blue panel focus indicator while it has
+  focus, or the icon with the popup.
 - ✓ Streamed answers, tool activity lines, approval cards, Stop.
 - ✓ Saved conversations sidebar with `history_days` expiry.
 - ● An AI picker for each chat, beside the typing field, shown only when two
@@ -218,14 +261,14 @@ Automation and help:
   results, in the panel bar's list, under headings; open windows were
   dropped as odd among search results)
 - ● Browser bookmarks and recently visited websites in those results, each
-  switched on under Search & Tools → Browser results (off by default): Firefox-family and
+  switched on under Browser results in the setup wizard's Web search step (off by default): Firefox-family and
   Chromium-family browsers, native or Flatpak, read from private copies of
   their databases into memory (``browsers``), refreshed every minute; a
   click opens the page in the default browser. (asked for by the maintainer
   2026-11-25)
 - ● Inline calculator, unit, currency, time-zone and date arithmetic ("3 weeks
-  from friday") with no model. (currency is not done: qalc's rates need a
-  network fetch)
+  from friday") with no model. (currency shows two decimals and the rates'
+  date; the bar never fetches rates, the AI's calculate tool refreshes them)
 - ● Optional prefix shortcuts for power users (`?` web, `>` shell); never
   required. (`/` files and `=` calc went with searching while typing)
 - ● Up arrow recalls earlier requests; Tab completes app and file names. (Tab
@@ -270,6 +313,38 @@ Automation and help:
 - ✓ File search through the user's index (lexical in the file finder,
   hybrid when the model asks).
 - ✓ Open a result with its default app.
+- ● Photo search through the user's Immich (2026-11-29, the maintainer: Happy Bot could not find
+  the photos of his dog): Immich's Smart Search and people's names, in Find a file's Photos group
+  and a chat tool for private AIs only, with thumbnails; connect an existing Immich or let Happy
+  Bot install one (official compose file, read-in-place external library, weekly updates with a
+  database backup). (photo_library.py, immich_setup.py, PhotoSetup.qml; tested against a fake
+  Immich, not yet against a real one)
+- ● Making pictures (2026-11-29, the maintainer: "Happy Bot needs a way to generate images. This would
+  be an optional thing users can setup in the wizard"): the wizard's Image generation step sets up Happy
+  Bot's own generator (pinned stable-diffusion.cpp, Vulkan, FLUX.2 [klein] 4B or Z-Image-Turbo), connects
+  the user's own (OpenAI images API, ComfyUI, AUTOMATIC1111/Forge) or an online service (OpenAI, Google,
+  OpenRouter); pictures in chat (made or changed), from a start-screen "Make a picture", saved, copied
+  or set as wallpaper; online costs counted exactly where the service reports them and capped monthly;
+  family-safe on by default. (pictures.py, picture_services.py, picture_setup.py, picture_routes.py,
+  tools/picture_tools.py, PictureSetup.qml, PicturesCard.qml, MakePicture.qml)
+- ● Picture models sized to the computer (2026-11-29, the maintainer asked whether two models were the
+  best, and about smaller and larger computers and updates): a reviewed list published from the project
+  (picture_models.json, picture_catalog.py, checked weekly by scripts/check_picture_catalog.py) with
+  sizes for no graphics card, small, mid-sized and large cards, free and personal-use licences
+  labelled, and the generator kept at the list's build weekly with a test and rollback
+  (picture_updates.py)
+- ● Happy Bot's own photo search, for users without Immich (2026-11-29, the maintainer: "build our
+  own simple version in case someone doesn't want immich"; photo details only, no picture model):
+  the folders the user chooses, by date, place (nearest town from GPS, GeoNames' list downloaded
+  once), camera, folder and file name, from each file's own details (EXIF in JPEG, HEIC, PNG, WebP
+  and raw files; MP4/MOV creation time and position). (photo_details.py, photo_query.py,
+  place_names.py, photo_index.py; run on the maintainer's 17,383 photos in 12 seconds with the
+  real GeoNames list)
+- ● Answer from the user's own documents (RAG): a local meaning index of
+  passages from folders they choose (text, Markdown, PDF, Word, OpenDocument),
+  searched by the model through `search_documents`. (semantic_search.py,
+  tools/document_search.py; run with the real indexer and the smaller model
+  on Markdown, Word and PDF test documents, not yet through a chat model)
 - ⏸ Meaning-based matching in the instant path when the index can answer fast
   enough. (the user's index answers lexically in the file finder; the hybrid search
   stays a model tool)
@@ -304,6 +379,17 @@ Automation and help:
 - ✓ Cite sources for every claim taken from the web. (required by the system
   prompt)
 - ● A "local only" switch: answer without anything leaving the machine.
+- ● Exact maths, units and currency for the AI: the bar's calculator and qalc
+  as the `calculate` tool; currency rates refreshed when a question finds
+  them over a day old, never under Local only. (Phase 18)
+- ● Places, directions and travel times from OpenStreetMap, as a card that
+  opens the route on openstreetmap.org. (Phase 24; Seattle to Portland
+  checked live against the services)
+- ● Hands-free: "Hey Happy Bot", then a back-and-forth spoken conversation
+  (voice typing to hear, read aloud to answer, a follow-up without the wake
+  word), recognised on this computer; say "stop" or press the microphone to
+  end. (Phase 25; the wake word checked on spoken audio, the conversation
+  with the microphone and speech faked; across-the-room use not yet tried)
 
 ## 4. Windows And Workspace
 
@@ -324,7 +410,9 @@ Automation and help:
 
 - ✓ Volume, dark mode and colour schemes, reading KDE settings, display list,
   Wi-Fi list, system information.
-- ◐ Wi-Fi connect and display switching (built and tested; not verified on
+- ◐ Wi-Fi connect and display switching (built and tested; turning Wi-Fi on
+  and off with "wifi on" and "wifi off" checked from the real panel on
+  2026-11-30; joining a network and switching displays not yet verified on
   real hardware).
 - ● Brightness, night light, power profile, sleep, lock, log out; reboot and
   shut down ask first. (lock, sleep, log out, reboot and shut down were
@@ -333,7 +421,15 @@ Automation and help:
 - ● Audio: choose output and input devices, per-app volume, microphone mute.
 - ● Do Not Disturb with an end time ("quiet until 3pm").
 - ● Wallpaper (one picture, or a slideshow of a folder), accent colour,
-  fonts, cursor and icon theme. (fonts are deferred)
+  global theme, fonts, cursor and icon theme. (fonts through System
+  Settings, which Happy Bot opens at the Fonts page)
+- ● Desktop widgets: list, add (to the desktop or a panel), set up and
+  remove KDE's own widgets; the weather widget's town is found through
+  KDE's weather providers. (Phase 16)
+- ● Any KDE setting by words ("make animations faster", "wobbly windows",
+  "lock after 10 minutes"): found in KDE's own setting descriptions, the
+  value checked, applied at once and read back; otherwise the right System
+  Settings page opens. Display scale, resolution and rotation. (Phase 16)
 - ● Keyboard layout, input methods, key repeat, touchpad settings. (layouts,
   key repeat, mouse and touchpad speed, natural scrolling, tap to click)
 - ● Printers: list, set default, show the queue, cancel a job.
@@ -364,9 +460,11 @@ Automation and help:
 - ● Find and remove duplicates (removal is `danger`).
 - ● Change permissions and ownership of the user's own files. (ownership
   changes need root and are not offered)
-- ◐ Share a file: to the phone through KDE Connect, as an email attachment, or
-  as a link through a configured tool. (to the phone; email attachments need a
-  mail tool server)
+- ● Share a file: to the phone through KDE Connect, as an email attachment, or
+  as a link through a configured tool. (Email attachments through the user's
+  own mail server since Phase 26: the approval lists each file with its path
+  and size, and a draft with files asks first too; tested against fake mail
+  servers.)
 - ● Restore from Trash.
 - ● Compare two files or folders.
 
@@ -381,14 +479,33 @@ Automation and help:
 - ● KDE apps through their DBus interfaces: Dolphin tabs, Kate at a line,
   Okular at a page, Konsole tab with a command. (Kate at a line, Okular at a
   page, folders in Dolphin, a terminal in a folder)
-- ⏸ Browser control: open and list tabs, read the current page, through an
-  extension or MCP. (needs a browser extension or an MCP server)
-- ◐ Fill a web or desktop form from saved personal details, with a preview.
-  (ui_set_text with details the user asked the assistant to remember)
+- ● Browser control: list, switch and close tabs, read the page you are on
+  ("summarise this page"), and fill a form after you approve the exact text
+  (never a password, never sent), through the browser's accessibility
+  interface, with no extension. (Phase 22; tabs, reading, switching, closing
+  and finding fields checked live in Firefox and Chromium; typing into a form
+  waits for your one-time "allow typing")
+- ● Fill a web or desktop form from saved personal details, with a preview.
+  (Web forms through fill_form, whose approval is the preview, with details
+  the user asked the assistant to remember; desktop forms through
+  ui_set_text. The request "fill in the form with my name and email" was
+  checked with the local model.)
 - ⏸ Record a GUI task and replay it as a macro through the accessibility tree.
   (needs a recorder for accessibility events)
 - ✓ Say plainly in the UI when an app publishes no accessibility tree.
   (ui_snapshot reports it)
+
+## 7b. Office Documents
+
+- ● Office apps step in the setup wizard: choose the office suite (Craft
+  suite, LibreOffice, Collabora, ONLYOFFICE, Nextcloud Office Desktop,
+  Calligra, WPS), or install the recommended Craft suite for the user only.
+  (Phase 17)
+- ● Make a spreadsheet with a chart, a document or a presentation (with
+  pictures or photos from photo search) from a request; with the Craft suite
+  everything its apps can do (editing, formulas, formatting, charts,
+  transitions) through their own tools, loaded on demand, and open it in the chosen suite; Happy Bot works inside the Craft
+  apps and writes standard files for the others. (Phase 17)
 
 ## 8. Software Management
 
@@ -433,14 +550,32 @@ Automation and help:
 
 ## 10. Personal Information And Communication
 
-- ⏸ Calendar: today's agenda and new events ("lunch with Sam Thursday at
-  noon") through Akonadi, CalDAV or MCP. (through a calendar tool server the
-  user connects; no built-in)
+- ● Calendar: the agenda and new, changed or deleted events ("lunch with Sam
+  Thursday at noon") on the user's own CalDAV server (Nextcloud, Radicale,
+  Baïkal, SOGo). (Phase 19; checked live on Nextcloud)
 - ● Reminders and timers ("remind me at 4 to call the vet") as notifications
   that survive a restart. (a real reminder fired on time)
-- ⏸ Contacts lookup. (through a tool server)
-- ⏸ Email: read, summarise and draft replies through MCP or the mail client;
-  sending asks first. (through a tool server)
+- ● Contacts lookup on the user's own CardDAV server. (Phase 19; checked live)
+- ● Email on the user's own mail server (IMAP/SMTP): read, search,
+  summarise, draft replies; sending shows the exact message and asks first.
+  (Phase 19; tested against fake servers, no live mail server yet)
+- ● A calendar and contacts server Happy Bot sets up for users with none
+  (Radicale, on this computer only), which they can share with their phone
+  over HTTPS with a password they choose. (Phase 19; set up, an event added
+  and read, and HTTPS checked live on 127.0.0.1)
+- ● Desktop notifications: "what did I miss?" lists what arrived while the
+  screen was locked (or in the last hours), grouped by app, and opens one or
+  presses its button. Happy Bot keeps its own record until logout, since
+  Plasma shares notifications only as they arrive; apps hidden from Plasma's
+  history are left out. (Phase 20; watcher and button press checked live)
+- ● Replying to a phone's chat notification through KDE Connect; the reply
+  always asks first. (Phase 20; tested against a fake KDE Connect)
+- ● Home Assistant: lights, switches, climate, covers, scenes and sensors
+  from the bar, found by room and name; locks, alarms and garage doors always
+  ask first, and Home Assistant's own tools can be added (each asks first).
+  Users with none can have Happy Bot set up Home Assistant on this computer.
+  (Phase 23; a real setup checked live, then removed; controlling devices
+  tested against a fake Home Assistant)
 - ● KDE Connect: ring the phone, send it a file or text, read its
   notifications and battery level. (listing checked live; ringing not tried;
   SMS always asks first)
@@ -511,7 +646,7 @@ Automation and help:
 - ● Online services by name: Claude, OpenAI, Google Gemini, Grok, Qwen,
   Muse, Mistral, DeepSeek, Kimi, Groq and OpenRouter, each with its key page,
   short directions and suggested models; every model added is tested and
-  removed again if it does not answer. The AI Model page lists the models
+  removed again if it does not answer. The setup wizard's Chat step lists the models
   in the order they are asked, each with its own settings under it. (checked against each
   service's documentation 2026-11-24; no online service tried with a real
   key yet)
@@ -536,9 +671,14 @@ Automation and help:
 
 - ✓ Stdio MCP client, import from other agents' configs, roles, read-only
   marking per server.
+- ● Tool servers on demand: a server's tools are looked up and called through
+  two fixed tools instead of being sent with every request, with nothing
+  lost; and a server can run calls without asking, except saving over an
+  existing file. (Settings → Advanced, each server's switches)
 - ● One-press setup of file search and web search: choices found on this
   computer (other AI programs' tools that pass a test search, KDE's file
-  index, the file-name database) and checked web-search suggestions, the
+  index, the file-name database, a direct look through the home folder that
+  needs no index) and checked web-search suggestions, the
   best one marked, each tested before it is kept. (search_setup.py; the
   KDE-index switch-on and the page driven by hand are not yet verified)
 - ● HTTP and SSE MCP transports. (streamable HTTP, both reply forms)

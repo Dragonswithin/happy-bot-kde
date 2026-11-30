@@ -75,9 +75,10 @@ class SettingsTests(unittest.TestCase):
         view = settings_store.redacted(stored)
         self.assertEqual(view["tool_servers"]["fake"]["env"], {"TOKEN": None})
         self.assertNotIn("abc", json.dumps(view))
+        self.assertEqual(settings_store.merge_redacted(view, stored)["tool_servers"]["fake"]["env"], {"TOKEN": "abc"})
         view["tool_servers"]["fake"]["env"]["NEW"] = "fresh"
         merged = settings_store.merge_redacted(view, stored)
-        self.assertEqual(merged["tool_servers"]["fake"]["env"], {"TOKEN": "abc", "NEW": "fresh"})
+        self.assertEqual(merged["tool_servers"]["fake"]["env"], {"NEW": "fresh"})
         del view["tool_servers"]["fake"]["env"]["TOKEN"]
         self.assertEqual(settings_store.merge_redacted(view, stored)["tool_servers"]["fake"]["env"], {"NEW": "fresh"})
 
@@ -156,6 +157,7 @@ class FileSearchTests(unittest.TestCase):
 
     def search(self, mode: str) -> list[dict]:
         settings = fake_settings(mode)
+        settings["tool_servers"]["fake"]["read_only"] = True
         self.manager.configure(settings_store.server_specs(settings))
         return search_files(self.manager, settings, "tax return")
 
@@ -214,7 +216,7 @@ if __name__ == "__main__":
 
 class ModelDiscoveryTests(unittest.TestCase):
     def test_listening_ports_are_read_from_proc_and_filtered(self) -> None:
-        from happy_bot.model_discovery import listening_ports
+        from happy_bot.model_discovery import _listening_targets, listening_ports
 
         header = "  sl  local_address rem_address   st tx_queue rx_queue\n"
         tcp = header + "\n".join([
@@ -231,6 +233,15 @@ class ModelDiscoveryTests(unittest.TestCase):
             Path(tmp, "tcp6").write_text(tcp6, encoding="ascii")
             self.assertEqual(listening_ports(Path(tmp)), [8080, 11111, 52625])
             self.assertEqual(listening_ports(Path(tmp, "missing")), [])
+            self.assertEqual(_listening_targets(Path(tmp)), [
+                (8080, ("127.0.0.1",)), (11111, ("[::1]",)), (52625, ("127.0.0.1",)),
+            ])
+            with Path(tmp, "tcp6").open("a") as listeners:
+                listeners.write("   1: " + "0" * 32 + ":1F90 " + "0" * 32 + ":0000 0A 0 0\n")
+                listeners.write("   2: " + "0" * 32 + ":1F91 " + "0" * 32 + ":0000 0A 0 0\n")
+            self.assertEqual(_listening_targets(Path(tmp))[:3], [
+                (8080, ("127.0.0.1",)), (8080, ("[::1]",)), (8081, ("127.0.0.1", "[::1]")),
+            ])
 
     def test_discovery_finds_only_real_model_services(self) -> None:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -247,6 +258,68 @@ class ModelDiscoveryTests(unittest.TestCase):
             self.assertEqual(discover_local(ports=[]), [])
         finally:
             service.close()
+
+    def test_alternate_paths_and_ipv6(self) -> None:
+        import errno
+        import socket
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from happy_bot.model_discovery import discover_local
+        from happy_bot.providers.openai_compatible import list_models
+
+        class IPv6Server(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        for address, server_type, path, needs_key in [
+            ("127.0.0.1", ThreadingHTTPServer, "/engines/v1", False),
+            ("127.0.0.1", ThreadingHTTPServer, "/api", False),
+            ("127.0.0.1", ThreadingHTTPServer, "/api", True),
+            ("::1", IPv6Server, "/v1", False),
+        ]:
+            with self.subTest(address=address, path=path, needs_key=needs_key):
+                requests = []
+
+                class Handler(BaseHTTPRequestHandler):
+                    def log_message(self, *args):
+                        pass
+
+                    def do_GET(self):
+                        key = self.headers.get("Authorization")
+                        requests.append((self.path, key))
+                        if self.path != path + "/models":
+                            self.send_error(404)
+                        elif needs_key and key != "Bearer test-key":
+                            self.send_error(401)
+                        else:
+                            self.send_response(200)
+                            self.end_headers()
+                            self.wfile.write(b'{"data":[{"id":"local-chat"}]}')
+
+                try:
+                    server = server_type((address, 0), Handler)
+                except OSError as error:
+                    if address == "::1" and error.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                        self.skipTest("IPv6 loopback is unavailable")
+                    raise
+                with server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    try:
+                        port = server.server_port
+                        host = "[::1]" if address == "::1" else address
+                        base = f"http://{host}:{port}{path}"
+                        found = discover_local(ports=[port])
+                        self.assertTrue(all(key is None for _, key in requests))
+                        if needs_key:
+                            self.assertEqual(found, [])
+                            self.assertEqual(list_models(base, "test-key")[0]["id"], "local-chat")
+                        else:
+                            self.assertEqual([s["base_url"] for s in found], [base])
+                            self.assertEqual(found[0]["models"][0]["id"], "local-chat")
+                    finally:
+                        server.shutdown()
+                        thread.join()
 
     def test_loaded_models_come_first_when_the_service_says_which_are_running(self) -> None:
         import json as json_module

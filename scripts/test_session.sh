@@ -2,7 +2,22 @@
 # Run a headless desktop test with its own session bus and service sockets.
 set -eu
 test_runtime=$(mktemp -d)
+stop_leftovers() {
+    # Services the private bus activated (the desktop portal, ksecretd) are
+    # reparented when dbus-run-session ends and keep running, holding the
+    # caller's output pipe open. They are found by the private runtime
+    # directory in their environment, which no other process has.
+    local proc pid
+    for proc in /proc/[0-9]*; do
+        pid=${proc#/proc/}
+        [ "$pid" = "$$" ] && continue
+        if { tr '\0' '\n' < "$proc/environ"; } 2>/dev/null | grep -qxF "XDG_RUNTIME_DIR=$test_runtime"; then
+            kill "$pid" 2>/dev/null || true
+        fi
+    done
+}
 cleanup() {
+    stop_leftovers
     # Activated services can briefly outlive dbus-run-session while the
     # documents portal releases its FUSE mount.
     for _ in {1..50}; do

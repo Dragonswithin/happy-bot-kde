@@ -1,14 +1,17 @@
-"""Decides whether a shell command is a ``danger`` action before it runs.
+"""Decides how risky a shell command is before it runs: ``danger``, ``change`` or ``read``.
 
 The assistant may run arbitrary shell commands, and the user's rule
-(docs/ROADMAP.md, Permission Gate) is that a command needs approval only when
-it deletes something or makes an OS-level change that could crash the system
-or stop it booting. This module is the single place that rule is turned into
-patterns, so it can be tested and tightened in one spot.
+(docs/ROADMAP.md, Permission Gate; the maintainer confirmed it on 2026-11-29)
+is that a command needs approval only when it deletes something or makes an
+OS-level change that could crash the system or stop it booting. This module is
+the single place that rule is turned into patterns, so it can be tested and
+tightened in one spot.
 
-``classify_command`` returns ``(risk, reason)`` where risk is ``"danger"`` or
-``"change"``; ``reason`` names what was found and is shown to the user on the
-approval card.
+``classify_command`` returns ``(risk, reason)``: ``danger`` with the reason
+found (shown on the approval card); ``read`` for a command recognised as only
+reading (``_reads``), so a user who chose to approve every change
+(``approval_policy`` "changes") is still not asked about reads; and
+``change`` for everything else.
 
 How it looks at a command:
 
@@ -425,7 +428,111 @@ def needs_password(command: str) -> str:
     return ""
 
 
+def raises_privileges(command: str) -> bool:
+    """True when the command becomes root (sudo, pkexec, ...) or asks for a password to install.
+
+    Such a command cannot run in tool_storage.py's sandbox (no capabilities, privilege raising blocked), so
+    tools/shell.py ``run_in_terminal`` runs it as typed, in the visible terminal, once the user approved it."""
+    if needs_password(command):
+        return True
+    for part in _split_commands(command):
+        try:
+            tokens = shlex.split(part.strip("(){} \t"), posix=True)
+        except ValueError:
+            continue
+        while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+            tokens = tokens[1:]
+        if tokens and os.path.basename(tokens[0]) == "pkexec":
+            return True
+    return False
+
+
+READ = "read"
+# Programs that only read, whatever their arguments (``_reads``). Anything else is a change unless a rule in
+# ``_READ_WHEN`` says these arguments only read.
+_READ_PROGRAMS = frozenset({
+    "cat", "tac", "nl", "ls", "dir", "tree", "grep", "egrep", "fgrep", "rg", "ag", "head", "tail", "wc", "cut", "tr",
+    "uniq", "column", "fold", "rev", "strings", "od", "xxd", "hexdump", "echo", "printf", "true", "false", "test", "[",
+    "pwd", "id", "whoami", "groups", "uname", "uptime", "hostname", "date", "cal", "df", "du", "free", "ps", "pgrep",
+    "pidof", "top", "seq", "sleep", "file", "stat", "which", "whereis", "type", "realpath", "readlink", "basename",
+    "dirname", "printenv", "locale", "getent", "lsblk", "lscpu", "lsusb", "lspci", "lsmod", "lsof", "findmnt", "blkid",
+    "diff", "cmp", "comm", "md5sum", "sha1sum", "sha256sum", "sha512sum", "b2sum", "cksum", "jq", "yq", "less",
+    "more", "journalctl", "dmesg", "xdg-user-dir", "kreadconfig5", "kreadconfig6", "kscreen-doctor", "lsattr",
+    "sensors", "nproc", "arch", "vulkaninfo", "glxinfo", "clinfo", "fc-list", "fc-match",
+})
+_FIND_WRITES = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
+_SYSTEMCTL_READS = {"status", "show", "cat", "is-active", "is-enabled", "is-failed", "is-system-running",
+                    "list-units", "list-unit-files", "list-timers", "list-sockets", "list-dependencies", "list-jobs",
+                    "get-default", "show-environment"}
+_GIT_READS = {"status", "log", "diff", "show", "blame", "ls-files", "ls-tree", "rev-parse", "describe", "shortlog",
+              "grep", "cat-file", "reflog"}
+_READ_WHEN = {
+    "find": lambda args: not _FIND_WRITES & set(args),
+    "sed": lambda args: not any(a.startswith(("-i", "--in-place")) for a in args)
+                        and not any(re.search(r"(^|[;}\s])[wWe]\s", a) for a in args if not a.startswith("-")),
+    "sort": lambda args: not any(a.startswith(("-o", "--output")) for a in args),
+    "awk": lambda args: not any(re.search(r">|\|\s*\"|system\s*\(", a) for a in args),
+    "systemctl": lambda args: bool(set(a for a in args if not a.startswith("-")) & _SYSTEMCTL_READS)
+                              and next((a for a in args if not a.startswith("-")), "") in _SYSTEMCTL_READS,
+    "git": lambda args: next((a for a in args if not a.startswith("-")), "") in _GIT_READS
+                        or args[:1] in (["branch"], ["remote"]) and len(args) <= 2 and all(a.startswith("-") for a in args[1:]),
+    # Listing the bus, a service's objects or an object's methods reads; calling a method may change anything.
+    "qdbus": lambda args: len([a for a in args if not a.startswith("-")]) <= 2,
+    "qdbus6": lambda args: len([a for a in args if not a.startswith("-")]) <= 2,
+    "busctl": lambda args: next((a for a in args if not a.startswith("-")), "") in ("list", "status", "tree", "introspect"),
+    "nmcli": lambda args: any(a in ("show", "list", "status") for a in args) or args[:1] in (["general"], ["-t"]),
+    "ip": lambda args: any(a in ("show", "list") for a in args) or len([a for a in args if not a.startswith("-")]) <= 1,
+    "pactl": lambda args: next((a for a in args if not a.startswith("-")), "").startswith(("list", "info", "get-", "stat")),
+    "wpctl": lambda args: next((a for a in args if not a.startswith("-")), "") in ("status", "get-volume", "inspect"),
+    "loginctl": lambda args: next((a for a in args if not a.startswith("-")), "").startswith(("show", "list", "session-status", "user-status")),
+    "hostnamectl": lambda args: next((a for a in args if not a.startswith("-")), "status") == "status",
+    "timedatectl": lambda args: next((a for a in args if not a.startswith("-")), "status") in ("status", "show", "list-timezones"),
+    "pacman": lambda args: bool(args) and all(re.match(r"^-[QF]|^-S[A-Za-z]*[sicpgl]", a) or not a.startswith("-") for a in args)
+                           and any(re.match(r"^-[QF]|^-S[A-Za-z]*[sicpgl]", a) for a in args),
+    "flatpak": lambda args: next((a for a in args if not a.startswith("-")), "") in ("list", "info", "search", "remotes"),
+}
+# Redirections that write nothing: discarding output, or joining stderr to stdout.
+_HARMLESS_REDIRECT = re.compile(r"(?:^|\s)(?:\d*|&)>>?\s*/dev/null\b|(?:^|\s)\d*>&\d\b")
+
+
+def _reads(command: str, depth: int = 0) -> bool:
+    """Whether every part of the command line only reads (redirections to /dev/null and ``2>&1`` allowed)."""
+    if depth > 3:
+        return False
+    for match in _SUBSTITUTION.finditer(command):
+        inner = match.group(1) or match.group(2) or ""
+        if inner.strip() and not _reads(inner, depth + 1):
+            return False
+    parts = [part.strip("(){} \t") for part in _split_commands(command)]
+    if not any(parts):
+        return False
+    for part in parts:
+        if not part:
+            continue
+        cleaned = _HARMLESS_REDIRECT.sub(" ", part)
+        if re.search(r"(?<![<>=!])>|<\(", cleaned):
+            return False  # writes a file, or runs a process substitution
+        try:
+            words = shlex.split(cleaned, posix=True)
+        except ValueError:
+            return False
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            return False  # setting a variable before a command: treat as running something unknown
+        words = [word for word in words if not re.match(r"^\d*<", word)]
+        if not words:
+            return False
+        program, args = os.path.basename(words[0]), words[1:]
+        if program in _READ_PROGRAMS:
+            continue
+        rule = _READ_WHEN.get(program)
+        if rule is None or not rule(args):
+            return False
+    return True
+
+
 def classify_command(command: str, cwd: str | None = None) -> tuple[str, str]:
-    """Classify a shell command line. Returns ``("danger", reason)`` or ``("change", "")``."""
+    """Classify a shell command line: ``("danger", reason)``, ``("read", "")`` or ``("change", "")``."""
     reason = _classify_line(command, cwd or os.path.expanduser("~"), 0)
-    return (DANGER, reason) if reason else (CHANGE, "")
+    if reason:
+        return DANGER, reason
+    return (READ, "") if _reads(command) else (CHANGE, "")

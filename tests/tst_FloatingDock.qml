@@ -57,6 +57,41 @@ Item {
             moves.clear();
         }
 
+        function findView(item) {
+            if (item.historyOpen !== undefined && item.sidebarVisible !== undefined) return item;
+            for (const child of item.children) {
+                const found = findView(child);
+                if (found) return found;
+            }
+            return null;
+        }
+
+        // The conversation list slides out to the left: the chat itself does not move when it opens or closes.
+        function test_conversationListOpensLeftWithoutMovingTheChat() {
+            const wide = shortcut.widthInGridUnits;
+            const placed = shortcut.posX;
+            shortcut.widthInGridUnits = 16;  // with the button on the right, room on the left for the list
+            shortcut.posX = shortcut.screenWidth - shortcut.size - 20;
+            shortcut.open();
+            tryCompare(shortcut, "reveal", 1);
+            const view = findView(shortcut.contentItem);
+            verify(!!view && !view.sidebarVisible);
+            const chatLeft = () => shortcut.screenPosition.x + shortcut.leftExtra;
+            const before = chatLeft();
+            const narrow = shortcut.width;
+            view.historyOpen = true;
+            tryVerify(() => view.sidebarVisible && shortcut.width > narrow);
+            compare(shortcut.leftExtra, view.sidebarShownWidth);
+            compare(chatLeft(), before);
+            view.historyOpen = false;
+            tryCompare(shortcut, "width", narrow);
+            compare(shortcut.leftExtra, 0);
+            compare(chatLeft(), before);
+            shortcut.close();
+            shortcut.widthInGridUnits = wide;
+            shortcut.posX = placed;
+        }
+
         function test_expandsFromOneEdge_data() {
             return [{tag: "room-above", top: 160, up: true},
                     {tag: "near-screen-top", top: 10, up: false}];

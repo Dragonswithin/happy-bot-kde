@@ -77,6 +77,13 @@ class WakerTests(unittest.TestCase):
         self.assertEqual(waker.wait(-1, timeout=0)["action"], "settings")
         self.assertEqual(app_control.Waker().wait(-1)["age"], -1)  # nothing asked yet
 
+    def test_setup_is_kept_and_unknown_actions_open(self) -> None:
+        waker = app_control.Waker()
+        waker.notify("setup")
+        self.assertEqual(waker.wait(-1)["action"], "setup")
+        waker.notify("format-disk")
+        self.assertEqual(waker.wait(-1)["action"], "open")
+
     def test_without_a_request_the_wait_ends_after_its_timeout(self) -> None:
         waker = app_control.Waker()
         started = time.monotonic()

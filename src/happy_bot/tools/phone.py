@@ -1,9 +1,10 @@
-"""Phone tools through KDE Connect: find, ring, battery, notifications, sending files, text and SMS.
+"""Phone tools through KDE Connect: find, ring, battery, notifications and replies, sending files, text and SMS.
 
 KDE Connect is the desktop's own link to the user's paired phones and other
 devices. Device state (type, battery) is read from its daemon over the
-session DBus (``session_dbus``, service ``org.kde.kdeconnect.daemon``);
-actions go through ``kdeconnect-cli``, which ships with it.
+session DBus (``session_dbus``, service ``org.kde.kdeconnect.daemon``), and
+so are the phone's notifications and replies to them; the other actions go
+through ``kdeconnect-cli``, which ships with it.
 
 A device is chosen by the ``device`` argument (part of its name). Without
 one, the only reachable paired device whose type is ``phone`` is used; when
@@ -11,8 +12,11 @@ there is none or more than one, the tool fails and lists them.
 
 Risk: reading (devices, battery, notifications) is ``read``; ringing,
 pinging and sending a file or text to the user's own device are ``change``.
-``send_sms`` is ``danger``: it sends a message to another person, which
-cannot be taken back, so the user always sees and approves it. This is a
+``send_sms`` and ``reply_to_phone_notification`` (answering a chat
+notification through KDE Connect's ``sendReply``, with the id that
+``phone_notifications`` lists) are ``danger``: they send a message to
+another person, which cannot be taken back, so the user always sees and
+approves it. This is a
 deliberate addition to the narrow ``danger`` definition in docs/ROADMAP.md,
 recorded there.
 """
@@ -30,6 +34,7 @@ from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ob
 
 SERVICE = "org.kde.kdeconnect.daemon"
 DEVICE_PATH = "/modules/kdeconnect/devices/{}"
+NOTIFICATIONS = "org.kde.kdeconnect.device.notifications"
 
 
 def _cli(arguments: list[str], timeout: float = 30.0) -> str:
@@ -126,10 +131,54 @@ def send_to_device(arguments: dict[str, Any]) -> str:
     return f"Sent the text to {device['name']}."
 
 
+def _phone_notifications(device_id: str) -> list[dict[str, Any]]:
+    """The phone's current notifications from KDE Connect, each with its ``id`` and ``reply_id`` ("" if none)."""
+    path = DEVICE_PATH.format(device_id) + "/notifications"
+    found = []
+    for public_id in session_dbus.call(SERVICE, path, NOTIFICATIONS, "activeNotifications")[0]:
+        try:
+            item = session_dbus.properties(SERVICE, f"{path}/{public_id}", NOTIFICATIONS + ".notification")
+        except session_dbus.DBusError:
+            continue  # dismissed on the phone meanwhile
+        found.append({"id": str(public_id), "app": str(item.get("appName") or ""), "title": str(item.get("title") or ""),
+                      "text": str(item.get("text") or item.get("ticker") or ""), "reply_id": str(item.get("replyId") or "")})
+    return found
+
+
 def phone_notifications(arguments: dict[str, Any]) -> str:
     device = choose_device(arguments)
-    output = _cli(["--device", device["id"], "--list-notifications"]).strip()
-    return output or f"{device['name']} shows no notifications."
+    try:
+        found = _phone_notifications(device["id"])
+    except (session_dbus.DBusUnavailable, session_dbus.DBusError):
+        output = _cli(["--device", device["id"], "--list-notifications"]).strip()
+        return output or f"{device['name']} shows no notifications."
+    if not found:
+        return f"{device['name']} shows no notifications."
+    return "\n".join(f"[{item['id']}] {item['app']}: {item['title']}" + (f": {item['text']}" if item["text"] else "")
+                     + (" (can reply)" if item["reply_id"] else "") for item in found)
+
+
+def reply_to_phone_notification(arguments: dict[str, Any]) -> str:
+    message = str(arguments.get("message") or "").strip()
+    if not message:
+        raise ToolFailure("'message' is required")
+    device = choose_device(arguments)
+    wanted = str(arguments.get("id") or "").strip()
+    try:
+        found = {item["id"]: item for item in _phone_notifications(device["id"])}
+    except (session_dbus.DBusUnavailable, session_dbus.DBusError) as error:
+        raise ToolFailure(f"could not read the phone's notifications: {error}") from error
+    item = found.get(wanted)
+    if item is None:
+        raise ToolFailure(f"{device['name']} has no notification '{wanted}' now; use phone_notifications for the ids")
+    if not item["reply_id"]:
+        raise ToolFailure(f"{item['app']}'s notification cannot be answered from the computer")
+    try:
+        session_dbus.call(SERVICE, DEVICE_PATH.format(device["id"]) + "/notifications", NOTIFICATIONS, "sendReply",
+                          "ss", (item["reply_id"], message))
+    except (session_dbus.DBusUnavailable, session_dbus.DBusError) as error:
+        raise ToolFailure(f"KDE Connect could not send the reply: {error}") from error
+    return f"Replied to {item['app']} ({item['title']}) through {device['name']}."
 
 
 def send_sms(arguments: dict[str, Any]) -> str:
@@ -158,9 +207,16 @@ def phone_tools() -> list[Tool]:
              object_schema({"device": device, "file_or_url": {"type": "string"}, "text": {"type": "string"}}),
              RISK_CHANGE, send_to_device,
              summarize=lambda a: f"Send {a.get('file_or_url') or 'text'} to the phone"),
-        Tool("phone_notifications", "The notifications currently shown on the phone.",
+        Tool("phone_notifications", "The notifications currently shown on the phone, each with its id and whether "
+             "it can be answered.",
              object_schema({"device": device}), RISK_READ, phone_notifications,
              summarize=lambda a: "Read the phone's notifications"),
+        Tool("reply_to_phone_notification", "Answer a phone notification that can be answered (a chat message), by its "
+             "id from phone_notifications. The user approves the exact reply before it is sent.",
+             object_schema({"id": {"type": "string"}, "message": {"type": "string"}, "device": device}, ["id", "message"]),
+             RISK_DANGER, reply_to_phone_notification,
+             classify=lambda a: (RISK_DANGER, f"sends this reply to another person: {str(a.get('message', ''))[:500]}"),
+             summarize=lambda a: f"Reply on the phone: {str(a.get('message', ''))[:200]}"),
         Tool("send_sms", "Send a text message (SMS) from the user's phone to a phone number. The user approves "
              "every message before it is sent.",
              object_schema({"phone_number": {"type": "string"}, "message": {"type": "string"}, "device": device},

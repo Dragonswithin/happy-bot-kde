@@ -1,4 +1,4 @@
-"""Online AI services the AI Model page offers by name, with directions for getting a key.
+"""Online AI services the setup wizard's Chat step offers by name, with directions for getting a key.
 
 Each preset is what a person needs to go from "I use Claude" to a working model without knowing an
 API address: the service's OpenAI-compatible address (``base_url``, used through

@@ -10,8 +10,8 @@ Endpoints:
 
 - ``GET /health``: daemon status, which parts of setup are complete, the
   user's AIs in order (name and whether online) for the popup's per-chat
-  picker, the shared look-and-feel settings (``ui``), and whether offline
-  Wikipedia is set up (``wikipedia``).
+  picker, the shared look-and-feel settings (``ui``), and whether the offline
+  library is set up (``library``).
 - ``POST /ui``: change some of those shared settings (``ui_settings``); the
   panel widget and the app both read them, so they stay the same.
 - ``GET /context``: desktop context capture (``desktop_context``).
@@ -19,8 +19,9 @@ Endpoints:
   Bot, run by ``happy-bot-app``) is running and starts at login; start it,
   or turn starting at login on or off (``app_control``).
 - ``POST /app/show``, ``GET /app/wait?seen=N``: a second launch asks the
-  running app to open (``happy-bot app show``), or to open and listen
-  (``happy-bot app talk``); the app waits on
+  running app to open (``happy-bot app show``), to open and listen
+  (``happy-bot app talk``) or to open the setup wizard
+  (``happy-bot app setup``); the app waits on
   ``/app/wait``, which answers when a request arrives or after 25 seconds.
 - ``GET /panel``, ``POST /panel``: the Happy Bot widgets on the user's panels,
   whether they show a search bar or the icon and the bar's width;
@@ -37,11 +38,15 @@ Endpoints:
   (``app_context.remember_screenshot``), when an AI that sees pictures may
   see it; ``taken`` says whether one was. With ``preview: true``, capture for
   local display even with a text-only AI. Return its file URL, attachment ID
-  and eligible model names. ``desktop: true`` requests the whole desktop.
-- ``POST /context/screenshot/edit``: mark a point, crop a rectangle or read text from a
+  and eligible model names (``models`` for the picture, ``text_models`` for
+  the window's details), plus ``vision_models``, every model that sees pictures.
+  ``desktop: true`` requests the whole desktop.
+- ``POST /context/screenshot/edit``: mark a point or crop a rectangle of a
   preview by ID. Edits return a new private preview; coordinates are fractions of its image.
 - ``GET /search?q=...``: instant file search through the ``file_search`` role;
-  ``GET /search/web?q=...`` the web finder's pages through ``web_search``.
+  ``GET /search/web?q=...`` the web finder's pages through ``web_search``;
+  ``GET /search/documents?q=...`` the documents whose contents match, for Find a
+  file beside its filename matches (the document index; never an error).
 - ``GET /settings`` / ``PUT /settings``: read (redacted) and replace settings.
   The read also carries what the settings page needs to offer choices:
   ``effective_folders`` (where each standard folder is now) and
@@ -83,7 +88,8 @@ Endpoints:
   it does not answer (``model_setup``).
 - ``POST /cancel``: stop a conversation's running turn.
 - ``GET /conversations``: saved conversations, newest first
-  (``{id, title, created, updated, requests}``).
+  (``{id, title, created, updated, requests}``), with the start screen's picture sessions among them
+  (``kind`` "pictures", picture_sessions.py), which delete, pin and clear below also cover.
 - ``GET /conversation?id=...``: one conversation's display events, for the
   popup to redraw it.
 - ``POST /conversations/delete``: ``{"id": ...}`` or ``{"all": true}``.
@@ -158,17 +164,18 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from concurrent.futures import ThreadPoolExecutor
 
 from .tools import project_search
 from . import attachments, read_aloud, conversation_export, remembered_facts, task_routes
+from . import dictation_setup, setup_options
+from .model_routing import identity, profile_from_checks, ranked_names
 from . import (app_actions, selection_fix, text_rewrite, app_context, app_control, voice, desktop_actions, desktop_context, input_portal, instant_search, mcp_discovery, model_discovery, personal_data,
                model_check, model_presets, model_setup, panel_widget, quick_results, search_choices, search_setup, self_check, spend)
 from . import help_screenshot, settings as settings_store, sounds, ui_settings, web_preferences
 from .agent_loop import user_folders
 from .mcp_client import McpError
 from .providers import ProviderError
-from .redaction import is_local_address
+from .network import is_local_address, same_origin, is_private_model
 from .runtime_paths import write_private_file
 from .providers.openai_compatible import list_models
 from .tool_roles import RoleNotConfigured, find_limit_argument, find_query_argument, propose_role, tool_arguments
@@ -195,25 +202,32 @@ def _first(query: dict[str, list[str]], name: str, default: str = "") -> str:
 
 def health(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     payload = server.state.as_dict()
-    roles = server.settings.get("roles", {})
+    settings = server.settings
+    roles = settings.get("roles", {})
     payload["setup"] = {
         "file_search": "file_search" in roles,
         "web_search": "web_search" in roles,
-        "model": settings_store.active_model(server.settings) is not None,
+        "model": bool(settings.get("models")),
     }
-    # The popup's per-chat picker: names and whether each is online, in the user's order. No secrets.
-    payload["models"] = [{"name": name, "online": not is_local_address(server.settings["models"][name]["base_url"]),
-                          "vision": bool(server.settings["models"][name].get("vision")),
-                          "context_window": server.settings["models"][name]["context_window"]}
-                         for name in server.settings.get("model_order", [])]
+    # Send picker metadata in the same default order shown in settings.
+    payload["models"] = []
+    for name in ranked_names(settings):
+        model = settings["models"][name]
+        online = not is_private_model(model)
+        item = {"name": name, "online": online, "own_server": model.get("own_server") is True, "vision": bool(model.get("vision")),
+                "context_window": model["context_window"]}
+        if (online and settings.get("agent", {}).get("local_only")) or spend.over_cap(name, model):
+            item["unavailable"] = True
+        payload["models"].append(item)
     payload["ui"] = server.settings.get("ui") or {}
     # The microphone button shows when the user switched it on and a speech service is set.
     voice_settings = server.settings.get("voice") or {}
     input_configured = voice_settings.get("input_engine", "service") != "service" or voice_settings.get("base_url")
     payload["voice"] = {"enabled": bool(voice_settings.get("enabled") and input_configured),
                         "listening": server.voice.active}
-    wikipedia = server.settings.get("wikipedia") or {}
-    payload["wikipedia"] = bool(wikipedia.get("server") and wikipedia.get("folder"))  # its finder can be offered
+    library = server.settings.get("library") or {}
+    payload["library"] = bool(library.get("books") and settings["tool_servers"].get(library.get("server"), {}).get("enabled"))
+    payload["photos"] = bool((server.settings.get("photos") or {}).get("enabled"))  # photo search is set up (Immich or the own index)
     payload["settings_error"] = server.settings_error
     return 200, payload
 
@@ -358,7 +372,7 @@ def piper_voices(server, query, body) -> Reply:
     try:
         if "voice" in body:
             return 200, {"path": read_aloud.download_voice(body["voice"])}
-        return 200, {"voices": sorted(read_aloud.piper_catalog())}
+        return 200, read_aloud.voice_choices(body.get("locale"))
     except (ValueError, OSError, KeyError) as error:
         return _error(400, str(error), "speech")
 
@@ -371,6 +385,26 @@ def read_reply(server, query, body) -> Reply:
     return 200, {"ok": True, "job": job}
 
 
+def speech_catalog(server, query, body) -> Reply:
+    """``GET /speech/catalog?locale=``: the Piper voices by language, for choosing another voice."""
+    if server.settings["agent"].get("local_only"):
+        return _error(403, "Local only is on, so the voice list cannot be downloaded. Use a voice file instead.", "local_only")
+    try:
+        return 200, {"ok": True, **read_aloud.voice_catalog(_first(query, "locale"))}
+    except (ValueError, OSError, KeyError) as error:
+        return _error(502, f"The voice list could not be loaded: {error}", "speech")
+
+
+def play_voice_sample(server, query, body) -> Reply:
+    """``POST /speech/sample`` ``{"voice"}``: play a catalog voice's official sample; a job like ``/speech/read``."""
+    if server.settings["agent"].get("local_only"):
+        return _error(403, "Local only is on, so voice samples cannot be played.", "local_only")
+    try:
+        return 200, {"ok": True, "job": server.reader.start_sample(body.get("voice"), body.get("speaker", 0))}
+    except (ValueError, OSError, KeyError) as error:
+        return _error(400, str(error), "speech")
+
+
 def read_status(server, query, body) -> Reply:
     return 200, server.reader.status(query.get("job", [""])[0])
 
@@ -381,16 +415,41 @@ def read_stop(server, query, body) -> Reply:
 
 
 def read_voices(server, query, body) -> Reply:
+    """Installed Piper voices, or the system voice's state (``ready``, ``voices``, ``problem``)."""
+    if _first(query, "engine") == "piper":
+        return 200, {"voices": read_aloud.installed_voices()}
+    return 200, read_aloud.dispatcher_status()
+
+
+def set_up_speech(server, query, body) -> Reply:
+    """``POST /speech/setup`` ``{"locale"}``: install Piper and a voice for the user's language, test it,
+    and switch Read aloud to it (``read_aloud.set_up_voice``); can take minutes the first time."""
+    if server.settings["agent"].get("local_only"):
+        return _error(403, "Local only is on, so no voice can be downloaded. Choose a voice file already on "
+                           "this computer.", "local_only")
     try:
-        if _first(query, "engine") == "piper":
-            return 200, {"voices": read_aloud.installed_voices()}
-        return 200, {"voices": read_aloud.voices()}
-    except Exception as error:
-        return _error(503, str(error), "speech")
+        done = read_aloud.set_up_voice(str(body.get("locale") or ""), server.runtime_dir)
+    except (RuntimeError, ValueError, OSError, KeyError) as error:
+        return _error(400, str(error), "speech")
+
+    def use(settings):
+        settings["voice"]["speech_engine"] = "piper"
+        settings["voice"]["piper_model"] = done["path"]
+        settings["voice"]["piper_speaker"] = 0
+    stored = server.mutate_settings(use)
+    return 200, {"ok": True, **done, "settings": settings_store.redacted(stored)}
 
 
 def voice_stop(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     return 200, {"ok": True, "was_listening": server.voice.stop(discard=body.get("discard") is True)}
+
+
+def prepare_dictation(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    try:
+        model = dictation_setup.prepare(str(body.get("size") or ""), server.settings["agent"]["local_only"])
+        return 200, {"path": str(model)}
+    except (OSError, ValueError) as error:
+        return _error(400, str(error), "speech_setup")
 
 
 def voice_check(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
@@ -412,7 +471,7 @@ def voice_find(server: "AssistantServer", query: dict[str, list[str]], body: dic
     found = voice.find_service(known) or voice.find_service([item["base_url"] for item in model_discovery.discover_local()])
     if not found:
         return 404, {"ok": False, "code": "not_found",
-                     "error": "No speech-to-text service answered on this computer."}
+                     "error": "No running speech service was found. In the setup wizard's Voice typing step, choose a local Whisper model or connect a transcription service."}
     return 200, {"ok": True, "base_url": found}
 
 
@@ -446,10 +505,15 @@ def capture_screenshot(server: "AssistantServer", query: dict[str, list[str]], b
     if body.get("preview") is True:
         path = app_context.preview_screenshot(window, body.get("desktop") is True, server.runtime_dir)
         if not path:
-            return 200, {"ok": True, "taken": False}
+            from shutil import which
+            return 200, {"ok": True, "taken": False, "reason": "capture_failed" if which("spectacle") else "missing_spectacle"}
         return 200, {"ok": True, "taken": True, "url": Path(path).as_uri(), "id": Path(path).stem,
                      "models": app_context.context_models(server.settings, vision=True),
-                     "text_models": app_context.context_models(server.settings)}
+                     "text_models": app_context.context_models(server.settings),
+                     # Every model that can see pictures, permitted or not: tells "no model sees pictures"
+                     # apart from "a setting keeps this screenshot back".
+                     "vision_models": [name for name, model in (server.settings.get("models") or {}).items()
+                                       if model.get("vision")]}
     taken = app_context.remember_screenshot(server.settings, window, server.runtime_dir)
     return 200, {"ok": True, "taken": taken}
 
@@ -461,8 +525,6 @@ def edit_help_screenshot(server: "AssistantServer", query: dict[str, list[str]],
     if not path:
         return _error(404, "This screenshot is no longer available. Take it again.", "not_found")
     try:
-        if body.get("action") == "read":
-            return 200, {"ok": True, "text": help_screenshot.read_text(Path(path))}
         with app_context.screenshot_lock:
             edited = help_screenshot.edit(Path(path), str(body.get("action")), body.get("coordinates"))
         return 200, {"ok": True, "id": edited.stem, "url": edited.as_uri()}
@@ -493,7 +555,30 @@ def search(server: "AssistantServer", query: dict[str, list[str]], body: dict[st
     return 200, {"ok": True, "query": text, "hits": hits}
 
 
+def search_documents(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    """Documents whose contents match ``q``, for Find a file beside its filename matches (semantic_search.py
+    ``matches``: the user's document index, or a connected LocalContext). Never an error: with no index,
+    or when the search fails, there are no hits and ``problem`` says why, so the filename matches stand."""
+    import subprocess
+    from . import semantic_search
+    text = _first(query, "q").strip()[:MAX_QUERY_CHARS]
+    try:
+        limit = max(1, min(instant_search.MAX_HITS, int(_first(query, "limit", "8"))))
+    except ValueError:
+        return _error(400, "limit must be a number", "invalid")
+    cfg = server.settings.get("semantic_search") or {}
+    if len(text) < 3 or not (cfg.get("folders") or semantic_search.local_context(server.settings)):
+        return 200, {"ok": True, "query": text, "hits": [], "available": False}
+    try:
+        hits, _ = semantic_search.matches(server, text, limit)
+    except (McpError, ValueError, OSError, subprocess.TimeoutExpired) as error:
+        return 200, {"ok": True, "query": text, "hits": [], "available": True, "problem": str(error)}
+    return 200, {"ok": True, "query": text, "hits": hits, "available": True}
+
+
 def search_web(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    if server.settings.get("agent", {}).get("local_only"):
+        return _error(403, "Web search is turned off by Local only.", "local_only")
     text = _first(query, "q").strip()[:MAX_QUERY_CHARS]
     if not text:
         return 200, {"ok": True, "query": "", "hits": []}
@@ -544,12 +629,95 @@ def remember_web_search(server: "AssistantServer", query: dict[str, list[str]], 
     return 200, {"ok": True}
 
 
+def local_chat_root(server):
+    from . import local_chat
+    return local_chat.root(server.settings)
+
+
+def starter_options(server, query, body) -> Reply:
+    return 200, {**setup_options.options(server.runtime_dir, chat_folder=local_chat_root(server)), "local_setup": server.local_chat_setup.status()}
+
+
+def local_starter(server, query, body) -> Reply:
+    from .feature_runtime import SetupError
+    try:
+        state = server.local_chat_setup.start(server, str(body.get("model") or ""))
+    except SetupError as error:
+        return _error(400, str(error), "setup_failed")
+    return 200, {"ok": True, **state}
+
+
+def starter_status(server, query, body) -> Reply:
+    return 200, {"ok": True, **server.local_chat_setup.status()}
+
+
+def meaning_status(server, query, body) -> Reply:
+    return 200, {"ok": True, **server.meaning_index.status(server)}
+
+
+def meaning_setup(server, query, body) -> Reply:
+    try:
+        action = body.get("action")
+        if action == "pause":
+            server.meaning_index.pause()
+        elif action == "clear":
+            server.meaning_index.clear(server)
+        elif action == "restart":  # start over: a fresh index of the same folders, with the same options
+            server.meaning_index.restart(server)
+        elif action == "index":
+            server.meaning_index.start(server, {key: body[key] for key in ("folders", "model", "ocr", "max_file_mb",
+                                                                       "max_chars") if key in body})
+        else:
+            return _error(400, "Choose an indexing action.", "invalid")
+    except (ValueError, OSError) as error:
+        # The journal keeps why a document index was refused (the form shows it too, but briefly).
+        print(f"Document index {action or 'request'} refused: {error}", flush=True)
+        return _error(400, str(error), "setup_failed")
+    return meaning_status(server, query, body)
+
+
+def meaning_search(server, query, body) -> Reply:
+    import subprocess
+    from . import semantic_search
+    text = str(body.get("query") or "").strip()[:MAX_QUERY_CHARS]
+    if not text:
+        return _error(400, "Enter words describing the document you want.", "invalid")
+    try:
+        hits, used = semantic_search.matches(server, text, 8)
+        if hits:
+            return 200, {"ok":True, "hits":hits, "semantic_used":used, "message":
+                         "Matches from document embeddings." if used else "LocalContext returned keyword matches."}
+        reason = "No matching indexed document was found."
+    except (McpError, ValueError, OSError, subprocess.TimeoutExpired) as error:
+        reason = str(error)
+    try:
+        hits = instant_search.search_files(server.mcp, server.settings, text, 8)
+    except (RoleNotConfigured, McpError):
+        hits = []
+    return 200, {"ok":True, "hits":hits, "semantic_used":False,
+                 "message":reason + (" Showing keyword matches." if hits else " Try other words or review the selected folders.")}
+
+
+def stop_starter(server, query, body) -> Reply:
+    server.local_chat_setup.stop.set()
+    return starter_status(server, query, body)
+
+
+def refresh_starter_options(server, query, body) -> Reply:
+    if server.settings.get("agent", {}).get("local_only"):
+        return _error(403, "Online recommendation updates are disabled by Local only.", "local_only")
+    return 200, {**setup_options.options(server.runtime_dir, refresh=True, force=body.get("force") is True,
+                                       chat_folder=local_chat_root(server)),
+                 "local_setup": server.local_chat_setup.status()}
+
+
 def get_settings(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     # ``effective_folders`` is read-only information for the settings UI: where
     # each standard folder currently resolves to, overrides included.
     return 200, {
         "ok": True,
         "settings": settings_store.redacted(server.settings),
+        "ranked_models": ranked_names(server.settings),
         "effective_folders": user_folders(server.settings.get("folders")),
         "terminals": installed_terminals(),
         "suggested_instructions": settings_store.SUGGESTED_INSTRUCTIONS,
@@ -621,9 +789,12 @@ def import_tool_server(server: "AssistantServer", query: dict[str, list[str]], b
     ]
     if not matches:
         return _error(404, f"no tool server named '{name}' was found to import", "invalid")
+    selected = next((candidate for candidate in matches if candidate.launch_id() == body.get("launch_id")), None)
+    if selected is None:
+        return _error(409, "Review the current launch command in tool discovery before importing it.", "changed")
     target = str(body.get("as") or name)
     updated = {**server.settings, "tool_servers": dict(server.settings["tool_servers"])}
-    updated["tool_servers"][target] = matches[0].as_settings_entry(read_only=bool(body.get("read_only", False)))
+    updated["tool_servers"][target] = selected.as_settings_entry(read_only=bool(body.get("read_only", False)))
     try:
         stored = server.replace_settings(updated)
     except settings_store.SettingsError as exc:
@@ -697,17 +868,14 @@ def discover_models(server: "AssistantServer", query: dict[str, list[str]], body
 def scan_tool_servers(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     configured = {(entry["command"], tuple(entry["args"])) for entry in server.settings["tool_servers"].values()}
     candidates = [c for c in mcp_discovery.discover_servers() if (c.command, c.args) not in configured]
-    if not candidates:
-        return 200, {"ok": True, "servers": []}
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        return 200, {"ok": True, "servers": list(pool.map(search_choices.scan_discovered, candidates))}
+    return 200, {"ok": True, "servers": [candidate.describe() for candidate in candidates]}
 
 
 def search_choices_route(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     role = str(body.get("role") or "")
     if role not in settings_store.ROLE_NAMES:
         return _error(400, f"unknown job '{role}'", "invalid")
-    return 200, {"ok": True, "choices": search_choices.choices(role, server.settings, skip_ports=(server.state.port,))}
+    return 200, {"ok": True, "choices": search_choices.choices(role, server.settings)}
 
 
 def search_use(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
@@ -732,14 +900,57 @@ def allow_typing(server: "AssistantServer", query: dict[str, list[str]], body: d
     return 200, {"ok": True, "allowed": input_portal.consent_saved()}
 
 
+def local_engine_plan(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    """The settings of Happy Bot's own engine for one of its models: context sizes with the memory each
+    needs here and the one suggested, how long models stay loaded and the memory saver (local_engine.py)."""
+    from . import local_engine
+    try:
+        return 200, {"ok": True, **local_engine.for_model(server, (query.get("name") or [""])[0])}
+    except local_engine.EngineError as error:
+        return _error(400, str(error), "invalid")
+
+
+def set_local_engine(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    """Change any of ``{"context", "keep_alive", "memory_saver"}`` for the engine (local_engine.py ``apply``)."""
+    from . import local_chat, local_engine
+    from .settings import SettingsError
+    try:
+        return 200, local_engine.apply(server, body.get("context"), body.get("keep_alive"), body.get("memory_saver"))
+    except (local_engine.EngineError, local_chat.SetupError, SettingsError) as error:
+        return _error(400, str(error), "invalid")
+
+
+def model_thinking(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    """The thinking levels a model offers, for its "Thinking" setting (local_engine.py ``thinking_levels``)."""
+    from . import local_engine
+    model = server.settings.get("models", {}).get((query.get("name") or [""])[0])
+    if not model:
+        return _error(404, "There is no such model.", "not_found")
+    return 200, {"ok": True, **local_engine.thinking_levels(model)}
+
+
+def find_own_server(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    """``{"base_url", "models", "unencrypted"}`` for the model server at the address the user typed
+    (own_server.py), for "Use my own server"."""
+    from . import own_server
+    try:
+        return 200, {"ok": True, **own_server.probe(str(body.get("address") or ""), str(body.get("api_key") or ""))}
+    except own_server.ServerError as error:
+        return _error(400, str(error), "invalid")
+
+
 def probe_models(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     """List models at ``base_url``, also trying ``<base_url>/v1`` so a bare address works."""
     base_url = str(body.get("base_url") or "").strip().rstrip("/")
     if not base_url.startswith(("http://", "https://")):
         return _error(400, "The address must start with http:// or https://", "invalid")
+    if server.settings.get("agent", {}).get("local_only") and not is_local_address(base_url):
+        return _error(403, "Hosted models are turned off by Local only.", "local_only")
     api_key = body.get("api_key")
     if api_key is None and body.get("name"):
-        api_key = server.settings.get("models", {}).get(str(body["name"]), {}).get("api_key", "")
+        saved = server.settings.get("models", {}).get(str(body["name"]), {})
+        if same_origin(base_url, saved.get("base_url")):
+            api_key = saved.get("api_key", "")
     headers = body.get("headers") if isinstance(body.get("headers"), dict) else {}
     headers = {str(key): str(value) for key, value in headers.items()}
     candidates = [base_url] if base_url.endswith("/v1") else [base_url, f"{base_url}/v1"]
@@ -756,10 +967,12 @@ def probe_models(server: "AssistantServer", query: dict[str, list[str]], body: d
 
 def test_model(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     """Ask the named (or active) model to call a trivial tool; report whether it did (``model_setup.check_model``)."""
-    name = str(body.get("name") or server.settings.get("active_model") or "")
+    name = str(body.get("name") or next(iter(ranked_names(server.settings)), ""))
     model = server.settings.get("models", {}).get(name)
     if model is None:
         return _error(404, f"no model named '{name}' is set up", "invalid")
+    if server.settings.get("agent", {}).get("local_only") and not is_private_model(model):
+        return _error(403, "Hosted models are turned off by Local only.", "local_only")
     try:
         result = model_setup.check_model(model)
     except ProviderError as exc:
@@ -769,11 +982,19 @@ def test_model(server: "AssistantServer", query: dict[str, list[str]], body: dic
 
 def check_model_route(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     """The named (or first) model's compatibility check (``model_check.run``); blocks while it runs."""
-    name = str(body.get("name") or next(iter(server.settings.get("model_order") or []), ""))
+    name = str(body.get("name") or next(iter(ranked_names(server.settings)), ""))
     model = server.settings.get("models", {}).get(name)
     if model is None:
         return _error(404, f"no model named '{name}' is set up", "invalid")
+    if server.settings.get("agent", {}).get("local_only") and not is_private_model(model):
+        return _error(403, "Hosted models are turned off by Local only.", "local_only")
     results = model_check.run(model)
+    profile = profile_from_checks(model, results)
+    def remember_check(settings):
+        current = settings["models"].get(name)
+        if current and identity(current) == identity(model):
+            current["routing_profile"] = profile
+    server.mutate_settings(remember_check)
     passed, message = model_check.summary(name, results)
     return 200, {"ok": True, "name": name, "results": results, "passed": passed, "message": message}
 
@@ -794,7 +1015,10 @@ def cancel(server: "AssistantServer", query: dict[str, list[str]], body: dict[st
 
 
 def list_conversations(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
-    return 200, {"ok": True, "conversations": server.conversations.list()}
+    from . import picture_sessions
+    found = server.conversations.list() + picture_sessions.summaries()
+    found.sort(key=lambda item: item.get("updated", 0), reverse=True)
+    return 200, {"ok": True, "conversations": found}
 
 
 def get_context_usage(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
@@ -830,7 +1054,9 @@ def export_conversations(server: "AssistantServer", query: dict[str, list[str]],
 def delete_conversations(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     if body.get("all") is True:
         return clear_history(server, query, {"kind": "conversations"})
-    if not server.conversations.delete(str(body.get("id") or "")):
+    from . import picture_sessions
+    chosen = str(body.get("id") or "")
+    if not (server.conversations.delete(chosen) or picture_sessions.delete(chosen)):
         return _error(404, "That conversation is no longer saved.", "invalid")
     return 200, {"ok": True, "deleted": 1}
 
@@ -844,7 +1070,8 @@ def clear_history(server: "AssistantServer", query: dict[str, list[str]], body: 
     try:
         if kind == "conversations":
             with server.history_clear_lock:
-                deleted = server.conversations.delete_all()
+                from . import picture_sessions
+                deleted = server.conversations.delete_all() + picture_sessions.delete_all()
                 when = server.conversations.cleared_at
                 server.activity.history_cleared("conversation", when)
                 write_private_file(server.conversation_clear_marker, str(when))
@@ -870,7 +1097,9 @@ def clear_history(server: "AssistantServer", query: dict[str, list[str]], body: 
 
 
 def pin_conversation(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
-    if not server.conversations.set_pinned(str(body.get("id") or ""), body.get("pinned") is True):
+    from . import picture_sessions
+    chosen, pinned = str(body.get("id") or ""), body.get("pinned") is True
+    if not (server.conversations.set_pinned(chosen, pinned) or picture_sessions.set_pinned(chosen, pinned)):
         return _error(404, "That conversation is no longer saved.", "invalid")
     return 200, {"ok": True}
 
@@ -910,6 +1139,7 @@ def tool_catalog(server: "AssistantServer", query: dict[str, list[str]], body: d
 
 
 def run_tool(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    from .tools.registry import AssessedArguments
     from .permissions import append_audit, needs_approval
 
     if not server.settings["agent"].get("serve_tools"):
@@ -920,6 +1150,7 @@ def run_tool(server: "AssistantServer", query: dict[str, list[str]], body: dict[
     registry = _lent_tools(server)
     if registry.get(name) is None:
         return _error(404, f"there is no tool named {name}", "invalid")
+    arguments = AssessedArguments(arguments)
     risk, summary, detail = registry.assess(name, arguments)
     outcome = "refused for another program"
     if needs_approval(server.settings.get("approval_policy", "danger"), risk):
@@ -1062,21 +1293,34 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/attachments/preview"): preview_attachments,
     ("POST", "/speech/piper-voices"): piper_voices,
     ("POST", "/speech/read"): read_reply,
+    ("POST", "/speech/setup"): set_up_speech,
+    ("POST", "/speech/sample"): play_voice_sample,
+    ("GET", "/speech/catalog"): speech_catalog,
     ("POST", "/speech/stop"): read_stop,
     ("GET", "/speech/status"): read_status,
     ("GET", "/speech/voices"): read_voices,
     ("POST", "/voice/listen"): voice_listen,
     ("POST", "/voice/stop"): voice_stop,
+    ("POST", "/voice/prepare"): prepare_dictation,
     ("POST", "/voice/check"): voice_check,
     ("POST", "/voice/find"): voice_find,
     ("GET", "/panel"): panel_status,
     ("POST", "/panel"): panel_change,
     ("GET", "/app/wait"): app_wait,
     ("GET", "/search"): search,
+    ("GET", "/search/documents"): search_documents,
     ("GET", "/search/web"): search_web,
     ("GET", "/web/start"): web_start,
     ("POST", "/web/site"): change_web_site,
     ("POST", "/web/search/remember"): remember_web_search,
+    ("GET", "/setup/options"): starter_options,
+    ("POST", "/models/starter"): local_starter,
+    ("GET", "/models/starter"): starter_status,
+    ("GET", "/search/meaning/setup"): meaning_status,
+    ("POST", "/search/meaning/setup"): meaning_setup,
+    ("POST", "/search/meaning"): meaning_search,
+    ("POST", "/models/starter/stop"): stop_starter,
+    ("POST", "/setup/options/refresh"): refresh_starter_options,
     ("GET", "/settings"): get_settings,
     ("PUT", "/settings"): put_settings,
     ("GET", "/tools/discover"): discover_tools,
@@ -1086,6 +1330,10 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/open/browser-focus"): focus_browser,
     ("POST", "/screenshot"): screenshot,
     ("POST", "/models/probe"): probe_models,
+    ("POST", "/models/own-server"): find_own_server,
+    ("GET", "/models/local-engine"): local_engine_plan,
+    ("POST", "/models/local-engine"): set_local_engine,
+    ("GET", "/models/thinking"): model_thinking,
     ("POST", "/models/discover"): discover_models,
     ("POST", "/tools/scan"): scan_tool_servers,
     ("POST", "/search/choices"): search_choices_route,

@@ -55,6 +55,11 @@ def _normalise_location(value: Any) -> tuple[str, str] | None:
         text = unquote(urlparse(text).path)
     if not text.startswith("/") or "\n" in text:
         return None
+    from .tool_storage import PrivateStorageError, checked_path
+    try:
+        checked_path(text)
+    except (PrivateStorageError, OSError, RuntimeError):
+        return None
     return text, "folder" if os.path.isdir(text) else "file"
 
 

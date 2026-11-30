@@ -46,17 +46,23 @@ PositionedWindow {
             toolOpened = true;
         else if (!toolOpened && (!session.hasTranscript || session.chatParked))
             anchorOnOpen();
-        if (resizeOriginHeight > 0)
-            placeResizedPopup(height);
+        if (resizeOriginHeight > 0) {
+            // The list's width and the final window width, from their sources (see PositionedWindow.qml).
+            const extra = resultsView.sidebarShownWidth;
+            placeResizedPopup(height, 0, extra, Math.min(resultsView.mainWidth + extra, screen?.width ?? Infinity));
+        }
     }
 
     function anchorOnOpen() {
         if (!screen || !anchorItem?.Window.window)
             return;
         if (popupPosition.x >= 0 && popupPosition.y >= 0) {
-            anchorPopup(popupPosition.x, popupPosition.y, height);
+            anchorPopup(popupPosition.x, popupPosition.y, height);  // saved where the content starts
             return;
         }
+        // Where the content (not the window) starts: the conversation list always extends to its left,
+        // so opening or closing the list never moves the chat, on the start screen or in a chat.
+        const contentWidth = Math.min(resultsView.mainWidth, screen.width);
         const topLeft = anchorItem.mapToGlobal(0, 0);
         let left = topLeft.x - resultsView.Screen.virtualX;
         let top = topLeft.y - resultsView.Screen.virtualY;
@@ -64,7 +70,7 @@ PositionedWindow {
         if (location === PlasmaCore.Types.LeftEdge)
             left = panel.width;
         else if (location === PlasmaCore.Types.RightEdge)
-            left = screen.width - panel.width - width;
+            left = screen.width - panel.width - contentWidth;
         else if (location === PlasmaCore.Types.TopEdge)
             top = panel.height;
         else if (location === PlasmaCore.Types.BottomEdge)
@@ -74,9 +80,14 @@ PositionedWindow {
         anchorPopup(left, top, height);
     }
 
+    // The conversation list grows the window on its left, so the chat itself stays put.
+    leftExtra: resultsView.sidebarShownWidth
+    onLeftExtraChanged: layoutPopup()
     onPopupMoved: (x, y) => session.saveUi({ panel_popup_x: x, panel_popup_y: y })
-    onWidthChanged: Qt.callLater(layoutPopup)
-    onHeightChanged: Qt.callLater(layoutPopup)
+    // Placed in the same step as the resize, so the new size and position reach the compositor together
+    // and the content never sits in the wrong place under the pointer for a frame.
+    onWidthChanged: layoutPopup()
+    onHeightChanged: layoutPopup()
     onScreenChanged: Qt.callLater(layoutPopup)
 
     signal queryEdited(string text)
@@ -98,8 +109,8 @@ PositionedWindow {
     LayerShell.Window.scope: "happy-bot-panel-popup"
     LayerShell.Window.keyboardInteractivity: LayerShell.Window.KeyboardInteractivityOnDemand
 
-    // Pinned windows and ongoing Help captures stay open when another app takes focus.
-    readonly property bool holdOpen: session.capturing || resultsView.windowPinned || resultsView.choosingFiles
+    // Pinned windows, ongoing Help captures and open file or folder choosers keep it open when focus moves.
+    readonly property bool holdOpen: session.capturing || resultsView.windowPinned || openChoosers > 0
     onActiveChanged: {
         if (!active && visible && !holdOpen)
             Qt.callLater(dismissIfInactive);
@@ -149,6 +160,10 @@ PositionedWindow {
 
     function clearInput() {
         resultsView.clearInput();
+    }
+
+    function openSetup(step = "") {
+        resultsView.openSetup(step);
     }
 
     function setInput(text) {

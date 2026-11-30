@@ -52,7 +52,7 @@ ColumnLayout {
                     font: Kirigami.Theme.smallFont
                 }
             }
-            QQC2.ToolButton {
+            ThemedControls.ToolButton {
                 objectName: "removeAttachment"
                 text: i18n("Remove %1", row.modelData.name)
                 display: QQC2.AbstractButton.IconOnly
@@ -65,16 +65,14 @@ ColumnLayout {
             }
         }
     }
-    Kirigami.InlineMessage {
+    // Only an attachment error can be closed; "Checking…" and the vision note go away by themselves.
+    ClosableMessage {
+        objectName: "attachmentMessage"
         Layout.fillWidth: true
-        visible: !!text
         type: tray.session.checkingFiles ? Kirigami.MessageType.Information : Kirigami.MessageType.Warning
-        text: tray.session.attachmentError || (tray.session.incompatibleImage ? i18n("Choose a model with vision or remove the image.")
+        message: tray.session.attachmentError || (tray.session.incompatibleImage ? i18n("Choose a model with vision or remove the image.")
             : tray.session.checkingFiles ? i18n("Checking attachments…") : "")
-        actions: Kirigami.Action {
-            visible: !!tray.session.attachmentError
-            text: i18n("Dismiss")
-            onTriggered: tray.session.attachmentError = ""
-        }
+        showCloseButton: !!tray.session.attachmentError
+        onDismissed: tray.session.attachmentError = ""
     }
 }

@@ -35,7 +35,8 @@ import QtQuick
  * mean; the welcome screen's help shortcut names it (AssistantWelcome.qml),
  * and it does not limit what they can ask about. `helpChat` is set when the
  * chat was started from that shortcut: its requests also carry
- * `full_context`, so the daemon adds the selected text, the window's controls
+ * `full_context` and `walkthrough` (the answer comes one step at a time,
+ * with Next step and I don’t see that under it, ResultsView.qml), so the daemon adds the selected text, the window's controls
  * and its open file (src/happy_bot/app_context.py, which also decides which
  * AI may see any of it). Choosing that shortcut also calls `captureForHelp`,
  * which asks for a screenshot of the application (`POST /context/screenshot`)
@@ -96,17 +97,25 @@ import QtQuick
  * (`Look.groupHits`). The popup has two finders, opened from its welcome
  * screen by `startFinding(kind)` until `stopFinding` (`finder` says which,
  * `finding` whether one is open): "Find a file" ("files") searches the
- * same way as the panel bar. "Search the web" ("web") opens with pinned and
+ * same way as the panel bar, and also asks for the documents whose contents
+ * match (`/search/documents`, from 3 characters, when a document index is
+ * set up): they join `fileHits` after the filename matches as they arrive,
+ * each file once, with the matching passage as its snippet. With photo search
+ * set up (`photosReady`) it also asks for photos (`/photos/search`): from the
+ * user's Immich, by what they show or who is in them, or from Happy Bot's own
+ * photo search, by date, place, camera and folder (`photoHits`), under their
+ * own heading with thumbnails. "Search the web" ("web") opens with pinned and
  * frequent sites and submitted searches from /web/start. As you type it shows matching
  * bookmarks and visited websites (`/quick`, only those kinds) and web pages
  * from the user's web search tool (`/search/web`, from `WEB_MIN_CHARS`
  * characters; hits marked `source: "web"`) instead of files. When the
- * user's offline Wikipedia is set up (`wikipediaReady`, from `/health`), the
- * web finder also searches it (`/wikipedia/search`, `wikiHits`; hits marked
- * `source: "wikipedia"`, their `location` the article's path), and its
- * articles are listed under their own heading before the web's pages.
- * `openArticle(path)` gets the address of its own page (`/wikipedia/page`)
- * into `article` (`{title, path, url}` with `loading` and `error`; `text`
+ * user's offline library is set up (`libraryReady`, from `/health`), the
+ * web finder also searches it (`/library/search`, `libraryHits`; hits marked
+ * `source: "library"`, their `location` the page's path in the archive
+ * `archive`, named for the user by `shelf`), and its pages are listed under
+ * their own heading before the web's pages.
+ * `openArticle(path, title, archive)` gets the address of its own page (`/library/page`)
+ * into `article` (`{title, path, archive, shelf, url}` with `loading` and `error`; `text`
  * and `cut` once `loadArticleText` fetched the text view, where web pages
  * cannot be shown; `articleShown` follows links taken in the page), which
  * the view shows instead of the matches until `closeArticle`; leaving the finder
@@ -183,8 +192,8 @@ Item {
     property string sentKey: ""
     property var sentFiles: []
     signal recoverDraft(string message)
-    readonly property var attachmentModel: models.find(item => item.name === chatModel) || models[0]
-    readonly property bool incompatibleImage: staged.some(item => item.kind === "image") && !attachmentModel?.vision
+    readonly property bool incompatibleImage: staged.some(item => item.kind === "image")
+        && !models.some(item => item.vision && !item.unavailable && (!chatModel || item.name === chatModel))
 
     function setStaged(key, files) {
         const next = Object.assign({}, stagedByChat)
@@ -249,10 +258,11 @@ Item {
     property var helpWindow: null  // the target chosen on the tile, retained for follow-up questions
     property var helpDraft: null  // the capture in progress or the preview awaiting a question
     property bool includeHelpScreenshot: true
-    property bool walkthrough: false
-    property string helpAction: ""  // point/crop selection, applying an edit, or reading text
-    property bool reviewingError: false
-    property string helpErrorText: ""
+    // Whether an AI that may see this Help screenshot will answer: the chat's chosen model, or any
+    // allowed one (`/context/screenshot`'s `models`). Otherwise the screenshot is never sent.
+    readonly property bool helpScreenshotShareable: chatModel ? (helpDraft?.models || []).includes(chatModel)
+                                                              : (helpDraft?.models || []).length > 0
+    property string helpAction: ""  // point/crop selection, or applying an edit
     property string helpEditProblem: ""
     readonly property bool capturing: helpDraft?.loading === true
     readonly property bool helpPending: capturing || helpAction !== ""
@@ -264,6 +274,8 @@ Item {
     })
     property var nudges: []  // Active conditions from the shared icon activity stream.
     property bool showingTasks: false
+    property bool showingPictures: false  // the start screen's "Make a picture" page (MakePicture.qml)
+    property string pictureSession: ""  // the picture session it shows ("" for a new one; picture_sessions.py)
     property bool showingSystem: false  // the start screen's System info view is shown (SystemInfoView.qml)
     property bool uiLoaded: false
     // Talking: the microphone button shows when the user switched voice on and set a speech service
@@ -302,13 +314,16 @@ Item {
 
     property int searchLimit: 20
     property string finder: ""  // the open finder: "files", "web", or "" for none
-    property bool wikipediaReady: false  // offline Wikipedia is set up (from /health)
-    property var article: null  // the Wikipedia article shown (see the header), or null
+    property var searchSetup: null  // file and web role availability from the last health check
+    property bool libraryReady: false  // the offline library is set up (from /health)
+    property bool photosReady: false  // photo search (Immich or Happy Bot's own) is set up (from /health)
+    property var photoHits: []  // Find a file's photos (`/photos/search`), their own group after the files
+    property var article: null  // the offline library page shown (see the header), or null
     readonly property bool finding: finder.length > 0
     readonly property int webMinChars: 3  // WEB_MIN_CHARS: shorter text is not sent to the web search
     property var quickHits: []
     property var fileHits: []
-    property var wikiHits: []  // the web finder's offline Wikipedia articles
+    property var libraryHits: []  // the web finder's pages from the offline library
     property var recentHits: []
     property bool showingRecent: false
     property var webStartData: ({})
@@ -321,7 +336,7 @@ Item {
         webStartData = {};
         if (finder === "web") loadWebStart();
     }
-    readonly property var hits: Look.groupHits(showingRecent ? recentHits : quickHits.concat(wikiHits, fileHits))
+    readonly property var hits: Look.groupHits(showingRecent ? recentHits : quickHits.concat(libraryHits, fileHits, photoHits))
     property bool searching: false
     property string searchedText: ""
     property string searchError: ""
@@ -408,6 +423,7 @@ Item {
             return;
         }
         request("GET", "/health", null, function(data) {
+            session.searchSetup = data.setup || null;
             session.needsSetup = !(data.setup && data.setup.model);
             session.models = data.models || [];
             if (data.ui && JSON.stringify(data.ui) !== JSON.stringify(session.ui)) {
@@ -415,7 +431,8 @@ Item {
             }
             session.uiLoaded = true;
             session.voiceEnabled = !!(data.voice && data.voice.enabled);
-            session.wikipediaReady = data.wikipedia === true;
+            session.libraryReady = data.library === true;
+            session.photosReady = data.photos === true;
             if (session.chatModel && !session.models.some(item => item.name === session.chatModel)) {
                 session.chatModel = "";
             }
@@ -429,11 +446,12 @@ Item {
     function clearSearch() {
         session.searchReset();
         session.searchSequence += 1;
-        session.wikiHits = [];
+        session.libraryHits = [];
         session.showingRecent = false;
         session.recentHits = [];
         session.quickHits = [];
         session.fileHits = [];
+        session.photoHits = [];
         session.searching = false;
         session.searchedText = "";
         session.searchError = "";
@@ -678,27 +696,40 @@ Item {
         session.showingTasks = true;
     }
 
+    // "Make a picture": a new session from the start screen, or a saved one from Conversations (`sessionId`).
+    function showPictures(sessionId) {
+        stopFinding();
+        session.pictureSession = sessionId || "";
+        session.showingPictures = true;
+    }
+
     function closeSystemInfo() {
         session.showingSystem = false;
     }
 
     function stopFinding() {
         session.showingTasks = false;
+        session.showingPictures = false;
         session.showingSystem = false;
         session.finder = "";
         session.article = null;
         clearSearch();
     }
 
-    /** Shows the offline Wikipedia article at `path` (a hit's location, or a link in another article): the
-     *  address of its own page (`/wikipedia/page`), which ArticleWebView.qml loads. */
-    function openArticle(path, title) {
+    /** Shows the offline library page at `path` in the archive `archive` (a hit's location and archive; a
+     *  link in another article gives no archive and stays in that article's): the address of its own page
+     *  (`/library/page`), which ArticleWebView.qml loads. */
+    function openArticle(path, title, archive) {
         const wanted = decodeURIComponent(String(path || "")).replace(/ /g, "_");
-        session.article = { loading: true, title: title || wanted.replace(/_/g, " "), path: wanted, url: "", text: "",
+        const from = session.article || ({});
+        const book = archive || from.archive || "";
+        session.article = { loading: true, title: title || wanted.replace(/_/g, " "), path: wanted, archive: book,
+                            shelf: from.archive === book ? (from.shelf || "") : "", url: "", text: "",
                             cut: false, error: "" };
-        request("GET", "/wikipedia/page?path=" + encodeURIComponent(wanted), null, function(data) {
+        request("GET", "/library/page?path=" + encodeURIComponent(wanted) + "&archive=" + encodeURIComponent(book), null, function(data) {
             if (session.article && session.article.path === wanted) {
-                session.article = Object.assign({}, session.article, { loading: false, url: data.url });
+                session.article = Object.assign({}, session.article, { loading: false, url: data.url,
+                                                 archive: data.archive, shelf: data.shelf });
             }
         }, function(data) {
             if (session.article && session.article.path === wanted) {
@@ -715,14 +746,15 @@ Item {
         }
     }
 
-    /** Where web pages cannot be shown: the article as light Markdown (`/wikipedia/article`). */
+    /** Where web pages cannot be shown: the article as light Markdown (`/library/article`). */
     function loadArticleText() {
         if (!session.article) {
             return;
         }
         const wanted = session.article.path;
         session.article = Object.assign({}, session.article, { loading: true });
-        request("GET", "/wikipedia/article?path=" + encodeURIComponent(wanted), null, function(data) {
+        request("GET", "/library/article?path=" + encodeURIComponent(wanted)
+                + "&archive=" + encodeURIComponent(session.article.archive || ""), null, function(data) {
             if (session.article && session.article.path === wanted) {
                 session.article = Object.assign({}, session.article, { loading: false, title: data.title,
                                                  text: data.text, cut: data.cut, error: "" });
@@ -744,8 +776,8 @@ Item {
         return hit.source === "web" || (hit.kind === "quick" && ["bookmark", "visited"].indexOf(hit.action.type) >= 0);
     }
 
-    /** Looks up `text`: quick results and files (the panel bar, "Find a file"), or in the web finder
-     *  bookmarks, visited websites and web pages. */
+    /** Looks up `text`: quick results and files (the panel bar, "Find a file"; there also documents
+     *  matching by content), or in the web finder bookmarks, visited websites and web pages. */
     function search(text) {
         const query = (text || "").trim();
         if (query.length === 0) {
@@ -757,12 +789,22 @@ Item {
         const sequence = session.searchSequence;
         const inFinder = session.finding;
         const web = session.finder === "web";
-        // The web finder also looks in the offline Wikipedia, whose articles are listed before the web's pages.
-        const wiki = web && session.wikipediaReady && query.length >= session.webMinChars;
-        let pending = wiki ? 3 : 2;
+        // The web finder also looks in the offline library, whose pages are listed before the web's pages.
+        const offline = web && session.libraryReady && query.length >= session.webMinChars;
+        // Find a file also looks for documents by what they say; the two lists are merged as each arrives.
+        const documents = inFinder && !web && query.length >= 3;
+        const photos = documents && session.photosReady;
+        let pending = (offline ? 3 : 2) + (documents ? 1 : 0) + (photos ? 1 : 0);
+        session.photoHits = [];
+        let byName = [];
+        let byContent = [];
+        function showFiles() {
+            const named = new Set(byName.map(hit => hit.location));
+            session.fileHits = byName.concat(byContent.filter(hit => !named.has(hit.location)));
+        }
         session.searchedText = query;
         session.searching = true;
-        session.wikiHits = [];
+        session.libraryHits = [];
         function finished() {
             pending -= 1;
             if (pending === 0 && sequence === session.searchSequence) {
@@ -780,11 +822,11 @@ Item {
             }
             finished();
         });
-        if (wiki) {
-            // A Wikipedia problem shows nothing here; the web's results (or problem) still show.
-            request("GET", "/wikipedia/search?q=" + encodeURIComponent(query), null, function(data) {
+        if (offline) {
+            // A problem with the offline library shows nothing here; the web's results (or problem) still show.
+            request("GET", "/library/search?q=" + encodeURIComponent(query), null, function(data) {
                 if (sequence === session.searchSequence) {
-                    session.wikiHits = data.hits || [];
+                    session.libraryHits = data.hits || [];
                 }
                 finished();
             }, function(data) {
@@ -801,17 +843,40 @@ Item {
             if (sequence === session.searchSequence) {
                 session.searchError = "";
                 session.searchErrorCode = "";
-                session.fileHits = data.hits || [];
+                byName = data.hits || [];
+                showFiles();
             }
             finished();
         }, function(data) {
             if (sequence === session.searchSequence) {
-                session.fileHits = [];
+                byName = [];
+                showFiles();
                 session.searchError = inFinder ? data.error || i18n("Search failed") : "";
                 session.searchErrorCode = inFinder ? data.code || "tool_failed" : "";
             }
             finished();
         });
+        if (documents) {
+            request("GET", "/search/documents?limit=" + session.searchLimit + "&q=" + encodeURIComponent(query), null,
+                    function(data) {
+                if (sequence === session.searchSequence) {
+                    byContent = data.hits || [];
+                    showFiles();
+                }
+                finished();
+            }, function(data) {
+                finished();  // the filename matches stand on their own
+            });
+        }
+        if (photos) {
+            request("GET", "/photos/search?limit=" + session.searchLimit + "&q=" + encodeURIComponent(query), null,
+                    function(data) {
+                if (sequence === session.searchSequence) session.photoHits = data.hits || [];
+                finished();
+            }, function(data) {
+                finished();
+            });
+        }
     }
 
     /** Listens until the user pauses (`POST /voice/listen`) and calls `onText` with what was said;
@@ -916,7 +981,6 @@ Item {
             session.conversationId = data.id;
             session.conversationCreatedAt = Number(data.created || 0);
             session.helpChat = false;
-            session.walkthrough = false;
             session.helpWindow = null;
             session.chatModel = session.models.some(item => item.name === data.model) ? data.model : "";
             ++session.contextRevision;
@@ -996,9 +1060,11 @@ Item {
             if (session.helpDraft !== draft) return;
             session.helpDraft = {
                 url: data.url || "", id: data.id || "", models: data.models || [], textModels: data.text_models || [],
+                visionModels: data.vision_models || [],
                 problem: data.url ? "" : data.reason === "disabled"
-                    ? i18n("Screenshots are turned off in Behaviour settings. You can still ask a question.")
-                    : i18n("Couldn’t capture the screenshot. You can still describe what you see.")
+                    ? i18n("Screenshot sharing is turned off. Open Behaviour settings and choose which models may receive app details.")
+                    : data.reason === "missing_spectacle" ? i18n("Install KDE Spectacle from your software manager, then choose Retake.")
+                    : data.error || i18n("Couldn’t capture the screenshot. Bring the target window back into view and choose Retake. Allow screen capture if KDE asks.")
             };
         }
         request("POST", "/context/screenshot", { window: target?.window || "", desktop: !target, preview: true },
@@ -1007,29 +1073,20 @@ Item {
 
     function resetHelpEditor() {
         session.helpAction = "";
-        session.reviewingError = false;
-        session.helpErrorText = "";
         session.helpEditProblem = "";
     }
 
     function editHelp(action, coordinates) {
         const draft = session.helpDraft;
-        if (!draft?.id || session.helpAction === "applying" || session.helpAction === "reading") return;
-        const reading = action === "read";
-        session.helpAction = reading ? "reading" : "applying";
+        if (!draft?.id || session.helpAction === "applying") return;
+        session.helpAction = "applying";
         session.helpEditProblem = "";
-        if (reading) session.reviewingError = true;
         request("POST", "/context/screenshot/edit", { id: draft.id, action, coordinates },
             function(data) {
                 if (session.helpDraft !== draft) return;
-                session.helpAction = "";
-                if (reading) {
-                    session.helpErrorText = data.text || "";
-                } else {
-                    session.resetHelpEditor();
-                    session.helpDraft = Object.assign({}, draft, { id: data.id, url: data.url, previous: draft,
-                        cropped: draft.cropped || action === "crop" });
-                }
+                session.resetHelpEditor();
+                session.helpDraft = Object.assign({}, draft, { id: data.id, url: data.url, previous: draft,
+                    cropped: draft.cropped || action === "crop" });
             }, function(data) {
                 if (session.helpDraft !== draft) return;
                 session.helpAction = "";
@@ -1044,7 +1101,6 @@ Item {
         if (!session.hasTranscript) {
             session.helpWindow = null;
             session.helpChat = false;
-            session.walkthrough = false;
         }
     }
 
@@ -1052,6 +1108,7 @@ Item {
         stopFixing();
         session.showingSystem = false;
         session.showingTasks = false;
+        session.showingPictures = false;
         if (session.busy) {
             cancel();
         }
@@ -1070,7 +1127,6 @@ Item {
         session.helpDraft = null;
         session.helpWindow = null;
         session.helpChat = false;
-        session.walkthrough = false;
         resetHelpEditor();
         session.entries.clear();
         session.refreshContextUsage();
@@ -1093,10 +1149,8 @@ Item {
         }
         session.saveChatDraft(session.conversationId, "");
         ++session.conversationLoad;
-        // With capture off, the user can still type an error message themselves.
-        if (session.reviewingError && !session.helpDraft?.id && session.helpErrorText.trim())
-            text += "\n\n" + session.helpErrorText.trim();
         session.showingTasks = false;
+        session.showingPictures = false;
         session.showingSystem = false;  // the answer must show, not System info
         ++session.contextRevision;
         session.busy = true;
@@ -1109,11 +1163,10 @@ Item {
                        buttons: true, about_window: session.helpChat ? session.helpWindow : session.helpWith };
         if (session.helpChat) {
             body.full_context = true;
-            body.include_screenshot = !!session.helpDraft?.id && session.includeHelpScreenshot;
+            body.include_screenshot = !!session.helpDraft?.id && session.helpScreenshotShareable && session.includeHelpScreenshot;
             body.screenshot_id = body.include_screenshot ? session.helpDraft.id : "";
             body.cropped_screenshot = session.helpDraft?.cropped === true;
-            body.walkthrough = session.walkthrough;
-            if (session.reviewingError && session.helpDraft?.id) body.help_error_text = session.helpErrorText.trim();
+            body.walkthrough = true;  // Help chats always answer one step at a time
         }
         session.helpDraft = null;
         resetHelpEditor();

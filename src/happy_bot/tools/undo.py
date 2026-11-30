@@ -12,10 +12,13 @@ entry has its own reversal in ``_REVERSALS``:
 - ``trashed``: restore it from the trash (``gio trash --restore``);
 - ``volume``, ``color_scheme``, ``kde_setting``, ``clipboard``,
   ``default_device`` (sound output or input), ``brightness``,
-  ``power_profile``, ``night_light``, ``wallpaper``, ``theme`` (cursor or
-  Plasma theme): set the previous value again (an unset KDE setting is
+  ``power_profile``, ``night_light``, ``wallpaper``, ``theme`` (global,
+  cursor or Plasma theme): set the previous value again (an unset KDE setting is
   deleted);
-- ``window``: put the window back where it was and as it was.
+- ``window``: put the window back where it was and as it was;
+- ``display_mode``: give the display its previous scale, mode and rotation;
+- ``widget_added``: remove the Plasma widget again (tools/widgets.py; ``danger``, since settings
+  the user gave it since go with it).
 
 Risk: undoing is ``danger`` when the reversal removes or replaces data (a
 created file goes to the trash, replaced or appended contents are put back),
@@ -41,8 +44,9 @@ from .. import undo_journal
 from ..desktop_context import run_command
 from ..runtime_paths import runtime_root
 from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
+from . import system, widgets
 
-DESTRUCTIVE_KINDS = ("copied", "file_created", "file_replaced", "file_appended")
+DESTRUCTIVE_KINDS = ("copied", "file_created", "file_replaced", "file_appended", "widget_added")
 MAX_ACTIVITY = 50
 
 
@@ -182,8 +186,9 @@ def _undo_wallpaper(data: dict[str, Any]) -> str:
 
 
 def _undo_theme(data: dict[str, Any]) -> str:
-    command = {"cursor": "plasma-apply-cursortheme", "plasma": "plasma-apply-desktoptheme"}[data["kind"]]
-    _run([command, data["name"]])
+    command = {"cursor": ["plasma-apply-cursortheme"], "plasma": ["plasma-apply-desktoptheme"],
+               "global": ["plasma-apply-lookandfeel", "--apply"]}[data["kind"]]
+    _run([*command, data["name"]])
     return f"The {data['kind']} theme is {data['name']} again."
 
 
@@ -217,6 +222,8 @@ _REVERSALS: dict[str, Callable[[dict[str, Any]], str]] = {
     "night_light": _undo_night_light,
     "wallpaper": _undo_wallpaper,
     "theme": _undo_theme,
+    "widget_added": lambda data: widgets.remove_added(data),
+    "display_mode": lambda data: system.restore_display_mode(data),
 }
 
 

@@ -139,6 +139,13 @@ panel button plus shortcut that opens a focused popup with the field inside.
   key), pick the file-search tool and the web-search tool (MCP servers found
   in the user's existing agent configs are offered for import), run a live
   test of each, done.
+- On a computer with no AI services, the AI Model page suggests a local chat model
+  sized for the CPU or GPU, available memory, and disk space, or a hosted service.
+  The wizard shows one recommendation, with an optional list of fitting models across families. Estimates account for compatible multi-GPU systems and shared-memory GPUs. The curated candidates
+  live in `src/happy_bot/starter_models.json` on main, allowing installed clients
+  to pick up reviewed changes without an app release. The wizard and settings check when the catalog is due. A weekly repository check flags new or updated tool-capable families and changed downloads for review. Publishing the reviewed catalog on main updates existing installs.
+  Local only uses offline recommendations. The optional voice setup reuses whisper-cli or installs a private CPU engine and multilingual
+  speech model, and opens those options when service discovery fails.
 - One installer command installs everything, enables the service, and adds
   nothing the user must finish by hand. One uninstall command reverses it.
 - Errors name the fix in the popup ("web search tool is not responding:
@@ -171,6 +178,17 @@ tool calls.
   clear message rather than silently degrading to chat.
 - Ship no vendor defaults in code. Offer discovered loopback endpoints as
   suggestions in settings; the user picks.
+
+Automatic model selection ranks configured AIs using the existing compatibility
+check. It measures the time for a short reply and checks tool calls and their
+results. Requests with images use vision models. A long input favors a known
+context window large enough for its estimated text and tool schemas. Assistant
+requests prefer verified tool support. Text rewrites rank without that preference.
+Within a capability group, reply time and configured token rates carry equal
+weight. The price comparison assumes four input tokens per output token. A local model defaults to zero token charges, while an unpriced hosted
+model has unknown cost unless the user marks it free. The saved manual order
+breaks ties and can be restored in AI Model settings. Privacy, spending limits
+and explicit per-chat choices still apply.
 
 ### Tools
 
@@ -218,7 +236,7 @@ Every tool call is classified before it runs:
 - `change`: everything else that is not `danger`. This includes shell
   commands, DBus calls, synthetic input, creating, writing and moving files,
   settings, windows, network and devices.
-- `danger` (the maintainer's definition, keep it this narrow):
+- `danger` requires one-time approval for these effects and for calls whose effects cannot be established:
   - **Deletion:** removing or trashing files or directories, overwriting an
     existing file with different content, dropping or wiping data, removing
     packages.
@@ -233,17 +251,36 @@ will run and the user allows once or denies; it is never offered "allow for
 session". A denial is returned to the model as the tool result. The gate
 lives in the daemon, never in the UI, so the CLI and applet share it.
 
-Classification is by the **effect of the specific call**, not by which tool
-it is. Dedicated tools declare their class. Free-form tools are inspected per
-call: a shell command or DBus call is `danger` only when it matches the
-definition above (for example `rm`, `shred`, `dd`, `mkfs`, `truncate`,
-redirection onto an existing file, `sudo`/`pkexec`, package removal, writes
-under `/boot` or `/etc`). Shell inspection is best-effort pattern matching
-and can miss an obfuscated command; keep the pattern list in one tested
-module so it can be tightened. The policy is user-configurable to stricter
-levels (ask for changes, ask for everything).
+The default policy runs shell commands directly unless they delete something
+or make an OS-level change; a shell command recognised as only reading (`grep`,
+`cat`, `find` without `-delete` or `-exec`, `sed` without `-i`, `systemctl
+status`, `kreadconfig6`, output sent to `/dev/null`) is `read`, so even the
+"changes" policy does not ask about it (2026-11-29, the maintainer, after a
+panel move asked about eleven reads; an uncommitted rule that sent every
+unrecognised shell command to `danger` was replaced). An uncertain D-Bus
+method needs one-time approval. Every model call to a writable MCP server needs the same approval.
+Instant search requires an explicitly read-only search tool. Background and
+external callers decline actions that need a decision they cannot collect.
+The user can also ask to approve every change or every action.
 
 ### Daemon API And Security
+
+Model, voice, and HTTP tool clients bind requests to the configured service
+origin. A local service must resolve to loopback on the connection that carries
+the data. Local only disables web search, hosted model connections, remote
+MCP discovery, and internet lookups in setup. Offline stdio tool servers run in
+an isolated network namespace. A public-page fetch checks every resolved
+address and connects directly, preserving the original TLS hostname on each hop.
+
+Changing a service origin or a local tool’s command, arguments, or environment
+clears inherited credentials. Discovery shows the source and launch command
+before the user chooses a program to start.
+The public reader bounds downloaded bytes and extracted PDF text. Both MCP transports cap responses.
+File tools protect Happy Bot's private storage. Shell commands and launched
+tool servers use Bubblewrap to hide that storage. A new text file is opened
+exclusively. An overwrite requires the same file assessed before approval and
+an exclusive Linux write lease. A busy or unsupported file is left alone.
+Routine watch folders are validated before settings are saved or units written.
 
 The daemon will execute actions, so the current open surface must close
 **before** the first tool lands:
@@ -421,12 +458,32 @@ help you set up and keep updated if users turn it on"). A Wikipedia finder
 in "Search the web" (its own heading, before the web's pages), articles
 shown inside Happy Bot, the AI able to
 look things up offline, setup that finds archives already on the computer
-or downloads one of Kiwix's sizes, and an optional monthly update.
+or downloads one of Kiwix’s sizes. A one-time check shows newer editions and their download sizes. Monthly checks notify by default when enabled. Automatically downloading new editions requires a separate opt-in.
 *Exit:* on the maintainer's account, Set up finds the existing archive and
 the finder opens articles and follows their links; on a fresh account
 with only a model chosen, Set up downloads the introductions-only archive,
-the finder works, and the monthly timer is on.
+the finder works, and the monthly timer can be enabled and disabled independently of a one-time update.
 Status: built, exit check not yet passed (see Phase 10 findings).
+
+**Phase 10, widened: the offline library** (the maintainer, 2026-11-29: replace
+the wizard's Offline Wikipedia step with "more of a general option that lists
+everything ... for the users to pick the ones they want", each with "a
+description of what it is", and "a recommended set based on the user's
+system"). The step is now Offline library. It lists about seventy of Kiwix's
+archives in groups, each with what it is and its size, and any number can be
+ticked and downloaded in turn. The ones that suit this computer are marked,
+with the reason, and one press ticks them: Wikipedia and a dictionary
+for everyone, a Linux question-and-answer site, the distribution's own wiki,
+and documentation for the programming tools installed, as far as they fit in
+the free space. The web finder searches every archive in use, the AI is told
+which there are, and one monthly check covers them all.
+*Exit:* on the maintainer's account the step recommends the ArchWiki and not
+Ask Ubuntu or the Gentoo Wiki; "Select recommended" then "Download selected"
+fetches the recommended set and
+each archive's pages appear in "Search the web" with its name; a page from a
+second archive opens and follows its links.
+Status: built, exit check not yet passed (see the Phase 10 findings for
+2026-11-29).
 
 **Phase 11: Start screen and System info** (requested by the maintainer on
 2026-11-25). The screen Happy Bot opens on is the "start screen"; its
@@ -473,10 +530,10 @@ search uses the same result list, surface and mascot palette as Find a file.
 Recent files and visited pages can be removed individually from search
 suggestions. A later open or visit can make the entry recent again.
 
-The next web finder work is a readable result preview that preserves the
+The next web finder work, a readable result preview that preserves the
 search position, questions answered from the selected page with links to
 the supporting passage, and a comparison of two selected pages with a
-source beside each difference.
+source beside each difference, is Phase 15.
 
 ### KDE Assistant feature parity
 
@@ -521,6 +578,424 @@ from the assistant. Keep all provider and search endpoints user-selected.
 transcribe and read a reply aloud, submit a text file, image, and PDF,
 search a local project, and get linked web results from configured providers.
 The documented compatibility list records the outcome for each provider.
+
+**Phase 15: Reading the web inside Happy Bot** (placed by the maintainer on
+2026-11-29, the web finder's named next work). From Search the web: a readable
+preview of a result that keeps the search's place, so going back returns to
+the same results and scroll position; questions answered from the page being
+read, each answer linking to the passage that supports it; and comparing two
+selected pages, with the source beside each difference.
+*Exit:* in the real popup, a person previews a result and returns to the same
+place in the results, asks a question about the page and follows the answer's
+link to its passage, and compares two pages with every difference showing its
+source. NPU support (planned the same day, see the findings) waits for a later
+phase.
+*Design* (the maintainer's choices, 2026-11-29):
+- Clicking or pressing Enter on a web result previews it in Happy Bot; the
+  preview's header and the result's menu offer "Open in browser". Back
+  returns to the same results at the same scroll position.
+- The preview is a reader view only: the daemon fetches the page (public
+  addresses only, as `read_web_page` does; under Local only there are no web
+  results to preview) and keeps its main text, headings, links and pictures,
+  drawn in the user's theme with no site scripts, ads or cookie banners. The
+  text is cut into numbered passages. Pages the reader cannot show (web apps,
+  logins, videos) say so and offer the browser.
+- "Ask about this page" and "Compare with…" (a result's menu, then a second
+  result) start a normal conversation with the model the user chats with,
+  like `read_web_page` today, saved in history. Answers cite passages as
+  [1], [2]; a citation reopens the preview scrolled to that passage,
+  highlighted. A comparison is a table whose rows cite each page's passage.
+- Work to do: better main-text extraction (the current extractor keeps menus
+  and footers) with the standard library, the reader route and passage
+  numbering, the preview view and its place-keeping Back, citation links in
+  answers, and the two entry points.
+
+**Phase 16: Knowing the desktop** (placed and built by the maintainer's
+choice on 2026-11-29, after Happy Bot asked for sudo to add a weather widget
+that KDE already ships, and then failed). Happy Bot uses what the desktop has
+before installing anything, can change the desktop's long tail of settings
+without guessing key names, and runs an approved administrator command where
+sudo works.
+- Widgets: `list_widgets`, `add_widget`, `configure_widget` and
+  `remove_widget` through Plasma's scripting (`tools/widgets.py`). The
+  weather widget's location is looked up through KDE's own weather providers
+  (`weather_stations.py`); with no clear match, or under Local only, its
+  settings open for the user to choose.
+- Settings: `find_desktop_setting` and `change_desktop_setting` read KDE's
+  own setting schemas (`kde_schemas.py`, `share/config.kcfg`) and KWin's
+  effects, check each value, write it so Plasma applies it at once and read
+  it back; `open_settings_page` opens the right System Settings page for the
+  rest. `set_display_mode` changes scale, resolution and rotation, and
+  `set_theme` the global theme.
+- Administrator commands: shell commands run in a sandbox that hides Happy
+  Bot's private files but keeps the desktop's buses, display and sound; an
+  approved sudo or pkexec command runs in the visible terminal outside it.
+  New instructions tell the model to check what the computer already has,
+  prefer per-user installs and commands that ask for permission
+  themselves, and never unpack a distribution's packages by hand.
+- `scripts/check_requests.py` sends everyday requests to a chosen model
+  with Happy Bot's real instructions and tools and checks its first choice.
+*Exit:* asked from the bar, "add a weather widget with local weather to my
+desktop" adds KDE's widget showing the user's town with no approval asked;
+an approved `sudo` command in the terminal asks for the password and runs;
+and `scripts/check_requests.py --run` passes with the user's default model.
+
+**Phase 17: Office apps** (placed and built by the maintainer's choice on
+2026-11-29, after asking whether Happy Bot could make a spreadsheet that
+charts a town's temperatures). A setup wizard step, Office apps, lists the
+office suites Happy Bot knows and which are installed: the Craft suite
+(WordCraft, GridCraft, DeckCraft), LibreOffice, Collabora Office,
+ONLYOFFICE, Nextcloud Office Desktop (Euro-Office, November 2026), Calligra
+and WPS Office. The user chooses one suite for everything. With none
+installed it recommends the Craft suite (the maintainer's choice) and
+installs a suite for the user only, in a terminal they watch: Craft from
+each app's own Flatpak bundle, the others from Flathub; Nextcloud Office
+Desktop, packaged only as DEB and RPM, links to its download page.
+- `create_spreadsheet` (with a chart), `create_document` (from Markdown),
+  `create_presentation` (slides may show a picture: a file, or a photo
+  `search_photos` found, by its id) and `open_office_file`. With the Craft suite Happy
+  Bot makes files with the apps' own command lines, headless
+  (`office_craft.py`); for every other suite it writes .xlsx, .docx and
+  .pptx itself with the standard library (`office_files.py`,
+  `office_slides.py`) and opens them in the chosen suite.
+- Nothing the Craft apps can do is lost behind the shortcuts (the
+  maintainer's choice, 2026-11-30): choosing the Craft suite also adds the
+  apps' own MCP servers (`<app>-cli mcp`, 65 tools reaching over 770 app
+  commands) as on-demand tool servers. Any tool server can be on demand
+  (`on_demand`): its tools are not sent with every request; two fixed tools,
+  `list_app_tools` and `use_app_tool`, list and call them by name, so the
+  start of every request stays the same and a local engine keeps reusing
+  it. A server can also run calls without asking (`approve_each_call`
+  false; the Craft servers): only saving or exporting over an existing file
+  then asks.
+- Past weather (for the temperature example) was declined for now.
+*Exit:* in the wizard a person chooses an installed suite, or installs the
+recommended one from an empty start; asked from the bar for "a spreadsheet
+with a chart of my spending", Happy Bot makes it and it opens in the chosen
+suite with the chart.
+
+**Phases 18–25: a fully fledged assistant** (placed by the maintainer on
+2026-11-30, after a capability review against what mainstream assistants
+do). Happy Bot was strong on the desktop, the system and trust, and thin on
+the user's day (calendar, contacts, email) and on hands-free use. All eight
+were chosen; the order below is a recommendation, each phase building on
+the ones before it. Each begins with its own plan and the maintainer's
+decisions, like Phases 16 and 17. All eight are built (2026-11-30); the
+maintainer's own exit checks for Phases 19 to 25 are pending, as his
+testing is deferred.
+
+**Phase 18: Exact maths, units and currency.** The bar already computes
+arithmetic, units (qalc), dates and time zones with no model
+(`quick_answers.py`), but the AI cannot use it and does sums in its head.
+Give the AI that engine as a tool, and add currency conversion from a
+public daily rates source (never under Local only).
+*Exit:* asked "what is 17.5% of 2,340, in euros", the answer comes from the
+tool, matches the bar, and names the rates' date.
+*Built 2026-11-30* (the maintainer's choices: qalc's own rate updater, a
+refresh only when a currency question finds the rates over a day old, and
+everything qalc does): `calculate` (`tools/calculate.py`) tries the bar's
+exact answers first, then qalc with fixed settings, reporting how qalc read
+the expression and failing on its errors; `exchange_rates.py` keeps the
+rates and their date; money shows two decimals in answers and in the bar,
+with the rates' date.
+
+**Phase 19: Calendar, contacts and email.** A setup wizard step like Office
+apps: find what the user already uses (KDE's own Akonadi apps, Thunderbird,
+Nextcloud, CalDAV, CardDAV and IMAP accounts) and connect it. Then today's
+agenda and new events, looking up a person, and reading, searching and
+summarising mail with drafted replies. Sending mail and inviting people
+always ask first.
+*Exit:* "what's on tomorrow", "lunch with Sam Thursday at noon" (it appears
+in the user's calendar), "Sam's phone number" and "summarise my unread mail"
+work from the bar on the maintainer's accounts.
+*Decisions* (the maintainer, 2026-11-30): self-hosted services and open
+standards only. Part of Happy Bot's point is getting away from hosted and
+subscription services, so no Google or Microsoft sign-in is built (Gmail and
+Outlook over OAuth would need Happy Bot registered with them; possible
+later, not planned). Happy Bot speaks CalDAV (calendar), CardDAV (contacts)
+and IMAP/SMTP (mail) itself with the standard library, for Nextcloud,
+Radicale, Baïkal, SOGo and the user's own mail server, with an app password;
+the standards are built first. Mail may be read, searched and summarised,
+replies drafted for the user to see, and a message is sent only after the
+user approves that exact message. Live checks run against the maintainer's
+Nextcloud (cloud.hardeggland.com); the maintainer does not use calendar,
+contacts or mail on the computer, so the design follows the best fit for
+Happy Bot's users rather than one person's setup.
+*Built 2026-11-30 (standards stage):* the setup wizard's Calendar & mail step
+(`PimSetup.qml`, `pim_routes.py`: the server's address, user name and an
+app password; calendars and address books found through `.well-known`;
+mail settings published by the domain, else the usual names);
+`dav_client.py` (CalDAV/CardDAV, recurring events expanded by the server,
+changes only when unchanged since read), `mail_client.py` (IMAP/SMTP over
+TLS, never marking mail read, drafts kept in their thread),
+`pim_formats.py` (iCalendar, vCard); tools `agenda`, `add_event`,
+`change_event`, `delete_event` (not repeating events), `find_contact`,
+`list_mail`, `read_mail`, `draft_mail` and `send_mail` (the approval shows
+the exact message). Every AI the user chooses may use them (the maintainer's
+choice). Calendar and contacts were checked live on the maintainer's
+Nextcloud; mail against fake servers only (no mail server to test with).
+*Decisions, second stage* (made under the maintainer's 2026-11-30 goal, in
+line with his earlier choices; open to change): Radicale is installed from
+PyPI with uv into Happy Bot's private feature environment (a reviewed,
+pinned package: Radicale publishes no official container), not as a
+container or a system package needing a password. It runs as a user service
+with the daemon, like Happy Bot's SearXNG. It listens on 127.0.0.1 only, with
+a random password, until the user shares it. Sharing uses HTTPS with a
+self-signed certificate made on this computer and a password the user types
+for their devices; Happy Bot itself trusts exactly that certificate.
+Firewall rules are never changed. Removing the server keeps the calendars
+and contacts, and setting it up again brings them back.
+*Built 2026-11-30 (second stage):* `radicale_setup.py` (install, config,
+the htpasswd file with a SHA-512 hash, the service, the first calendar and
+address book made by Radicale at the first login, sharing, removal), the
+`/pim/radicale/*` routes with a background job (`pim_routes.py`), the
+Calendar & mail step's panel (`RadicaleSetup.qml`), `DavClient`'s pinned
+certificate (`pim.dav.certificate`), `happy-bot radicale status|remove`
+(used by the uninstaller). Checked live: a real install and service on
+127.0.0.1, an event added and read, a wrong password refused, and the HTTPS
+mode with and without the pinned certificate (kept on 127.0.0.1 during the
+check), then removed.
+
+**Phase 20: Desktop notifications.** Read the desktop's notification
+history (Plasma keeps it), summarise "what did I miss?", and act on one
+(open it, reply where the app offers a reply). Phone notifications already
+come through KDE Connect.
+*Exit:* after an hour away, "what did I miss?" lists and groups that hour's
+notifications, and one can be opened from the answer.
+*Decisions* (the maintainer, 2026-11-30): built before Phase 19's Radicale
+stage. Plasma keeps its history only inside plasmashell and shares a
+notification with other programs only as it arrives (to a registered
+watcher, as KDE Connect uses), so Happy Bot keeps its own record, until
+logout, in the runtime directory (never on disk). Every AI the user chooses
+may read it; apps and services hidden from Plasma's history, transient and
+low-priority notifications are never kept. A desktop notification can be
+opened or its buttons pressed; Plasma lets no other program use a desktop
+app's inline reply, so replies are for phone notifications, through KDE
+Connect, and always ask first.
+*Built 2026-11-30:* `notification_watcher.py` (registers with Plasma's
+notification server again whenever plasmashell restarts, takes calls only
+from it, follows the screen locker), `notification_log.py` (the record:
+Plasma's history rules from `plasmanotifyrc`, replaced notifications
+updated in place, at most 400 entries over 48 hours, 0600), tools
+`recent_notifications` (default: since the screen last locked, if that
+ended within two hours; otherwise the last hour) and `open_notification`
+(the default action or a named button; a button labelled like Delete,
+Decline or Send is `danger`; a notification that has gone opens its app),
+in a new `notifications` tool group the user can switch off; and in
+`tools/phone.py`, phone notifications with their ids and
+`reply_to_phone_notification` (`danger`). The watcher, listing and a button
+press were checked live on Plasma 6.8.
+
+**Phase 21: More triggers and a daily briefing.** Routines already start on
+a schedule, a new file, a drive, joining a network and low battery. Add
+headphones or a Bluetooth device connecting, a monitor or dock, switching to
+battery power and logging in, and offer a ready-made morning briefing
+(weather, the day's calendar, reminders, waiting updates, missed
+notifications) as a routine the user can switch on and edit.
+*Exit:* connecting the maintainer's headphones runs a routine, and the
+morning briefing arrives at the chosen time with that day's calendar.
+*Decisions* (made under the maintainer's 2026-11-30 goal, in line with his
+earlier choices; open to change): the new triggers are heard by the daemon
+(BlueZ and UPower on the system bus, udev for monitors), not polled every two
+minutes like networks and a low battery, so a routine starts within seconds.
+A Bluetooth device is matched by part of its name; wired headphones are not
+detected. A dock counts through the monitors it connects. "At login" runs
+once per session (a runtime marker), never on a Happy Bot restart. A routine
+runs at most once a minute for the same event. Event routines run like
+timed ones (`happy-bot ask --background --notify`), so nothing needing
+approval is done. The briefing asks for the user's town, because the weather
+service needs a place and Happy Bot does not guess one from the network; it
+covers the last 12 hours of notifications, so an unlocked night still
+counts. It is added enabled at 07:30, and its time and wording are the
+user's to edit.
+*Built 2026-11-30:* `routine_events.py` (matching, the BlueZ, UPower and
+display listeners, the EDID monitor name, login once per session), the
+routine fields `on_device`, `on_battery_power`, `on_display` and `at_login`
+(`routines.py`, `tools/routine_tools.py`, the Routines page), the morning
+briefing (`routines.py` `MORNING_BRIEFING`, `GET /routines/briefing` in
+`routine_routes.py`, "Add the morning briefing"). Checked live: the
+listeners subscribe on this computer's system bus, the display monitor reads
+the connected monitor's name, and the briefing's request, sent through the
+daemon, used the weather, agenda, reminders, to-dos, updates and
+notifications tools. The maintainer's exit checks (his headphones, the
+briefing arriving at its time) are pending.
+
+**Phase 22: Browser control.** List, switch and close the browser's tabs,
+read the page the user is on (for "summarise this page"), and fill a form
+with a preview before anything is typed, through Plasma Browser
+Integration where it reaches, or a small browser extension.
+*Exit:* "summarise the page I'm on" and "close my YouTube tabs" work in the
+maintainer's browser; filling a form shows the preview and waits.
+*Decisions* (made under the maintainer's 2026-11-30 goal; open to change):
+the browser's own accessibility interface (AT-SPI, which Happy Bot already
+uses to operate applications) does all four jobs in Firefox and Chromium-based
+browsers, so no extension is built. A Happy Bot extension would need signing
+through Mozilla's or Google's store with the maintainer's developer account,
+and Plasma Browser Integration (installed in his Firefox and Chromium) can
+list and switch tabs but cannot close them, read a page or fill a form.
+Tabs are matched by title; closing more than one is asked for explicitly
+(`all_matching`); a closed tab comes back with the browser's
+reopen-closed-tab. The page is read as the user sees it (logged in), as
+private app content under the user's `app_context` setting. Firefox ignores
+text set through the accessibility interface in a page's fields, so filling
+focuses each field and types (the input portal, after the user's one-time
+consent). The approval card is the preview. Passwords are never filled and
+Send is never pressed.
+*Built 2026-11-30:* `tools/browser.py` (`browser_tabs`, `switch_tab`,
+`close_tabs`, `read_page`, `fill_form`, a new `browser` tool group) and
+`_atspi_web.py` (the showing page's text and address, its fields, focusing
+one). Checked live in throwaway Firefox and Chromium profiles: tabs listed,
+switched and closed, the page's text and address read, and fields found and
+focused. Typing into a field waits for the maintainer's typing consent, so
+it was tested with a fake portal. The maintainer's exit checks are pending.
+
+**Phase 23: Home Assistant.** A setup step that connects the user's Home
+Assistant (its address and a token, or its own MCP server). Lights,
+switches, climate, scenes and sensors from the bar; unlocking doors and
+anything security-related always asks first.
+*Exit:* "turn off the living room lights" and "what's the temperature
+upstairs" work on the maintainer's Home Assistant.
+*Decisions* (made under the maintainer's 2026-11-30 goal; open to change):
+Happy Bot's own tools over Home Assistant's REST API with a long-lived
+token, so every action's risk is known: locking or unlocking, alarm panels,
+garage doors, gates and doors, and more than ten devices at once ask first;
+everything else runs like any `change`. Home Assistant's own MCP server is an
+optional extra in the same step, added on demand with every call approved,
+since Happy Bot cannot judge its tools. Devices are found by area and name
+in the user's words. Its own server, so it stays reachable under Local only,
+and any AI the user chooses may use it, as for the calendar. Plain http is
+refused across the internet.
+*Built 2026-11-30:* `home_assistant.py` (settings, REST client, areas through
+the template API, finding devices, what counts as security), `tools/home.py`
+(`home_devices`, `home_state`, `home_control`, a `home` tool group),
+`home_routes.py` and the wizard step `HomeSetup.qml`. Tested against a fake
+Home Assistant (states, areas, services, a wrong token). The maintainer has
+no Home Assistant (confirmed 2026-11-30), so the exit check stays pending
+until he has one.
+*Added 2026-11-30 (the maintainer's choice): "Set up Home Assistant on this
+computer"* for users with none, in the same step (`homeassistant_setup.py`):
+the official container (the `stable` tag, digest recorded) as a user service
+on the host network, so it finds devices, with its web page on 127.0.0.1
+only. Happy Bot creates the owner with the user's login name and a password
+the user types (to sign in and add devices; not stored), finishes
+onboarding and gets a long-lived token over the websocket API. A home kept
+from an earlier setup is signed in to with that password instead. No
+automatic updates (`happy-bot homeassistant update`), since an update can
+change how a home behaves. Removing keeps the home unless the user ticks
+delete, which also removes the 2 GB image. Home Assistant 2026.11 takes
+`configuration.yaml`'s web settings only once, as a trial that reverts to
+every network address unless confirmed within five minutes. A live test
+found this: a kept home restarted later listened on the whole network until
+it was stopped. So setup confirms "this computer only" over the websocket
+API (`keep_local`, which also repairs a home that already reverted), refuses
+to finish and stops Home Assistant if it cannot, and then removes the
+now-ignored lines from the file. A home kept after removal comes back on its
+own port (Home Assistant stores it), and its earlier Happy Bot token is
+replaced, not duplicated. Checked live: setup (127.0.0.1 only, still so after
+a restart and past the five-minute window), removal keeping the home, a
+wrong password refused and Home Assistant stopped, the right one
+reconnecting with the old token revoked, and deletion of everything
+including the image.
+
+**Phase 24: Maps and directions.** Find places, directions and travel
+times from OpenStreetMap services (only the places asked about are sent;
+nothing under Local only), shown as a card that opens the route in the
+user's map app or site.
+*Exit:* "how long to drive to Portland" answers with a time and a card that
+opens the route.
+*Decisions* (made under the maintainer's 2026-11-30 goal; open to change):
+Nominatim finds places, and the FOSSGIS routing service that
+openstreetmap.org itself uses gives the route; neither needs an account or
+key. Requests name Happy Bot and are spaced a second apart, per Nominatim's
+usage policy. There is no "where am I" lookup: the start is a place the user
+names, or where they told Happy Bot they live (a remembered fact);
+otherwise the tool asks. The card opens the route on openstreetmap.org in
+the browser, which works on every desktop, rather than a map app that may
+not be installed. Times are without traffic, and the answer says so.
+*Built 2026-11-30:* `tools/maps.py` (`find_place`, `directions` with
+`route_card`) and `RouteCard.qml` in the chat. Checked live: Seattle to
+Portland, 279 km (173 mi), about 3 h 25 min, and Pike Place Market found.
+
+**Phase 25: Hands-free voice.** A wake word and a back-and-forth spoken
+conversation, built on the speech pieces already set up (voice typing and
+read aloud), with the microphone light and a clear way to stop listening.
+Local wake-word detection only; nothing is sent until the wake word is heard.
+*Exit:* across the room, the maintainer says the wake word, asks two
+questions in a row and hears both answers, with no key pressed.
+*Decisions* (the maintainer allowed small CPU or NPU models for this phase
+only, 2026-11-30; the rest made under his goal and open to change): the wake
+word is "Hey Happy Bot", heard by Vosk's small English model (41 MB, CPU,
+Apache 2.0) given only that phrase and "anything else", so nothing else said
+becomes text. openWakeWord was passed over because its ready-made models are
+fixed phrases such as "Hey Jarvis". Vosk and its model are downloaded only
+when the user switches hands-free on, and the listener runs only while it is
+on; the desktop's own microphone indicator is the light. The request is
+heard by the voice typing already set up and answered by the read aloud
+already set up (no new speech model; on the maintainer's computer, whisper.cpp
+with the base model, and Piper). After an answer it listens once more
+without the wake phrase, up to ten turns. "Stop", silence, the microphone
+button or switching it off ends it. Actions that need approval are declined,
+since nobody is at the screen, and the spoken answer says so. Vosk's Python
+package imports helpers whose `srt` dependency has no wheel, so only Vosk
+and `cffi` are installed and the worker stands in for the unused helpers.
+*Built 2026-11-30:* `wake_word.py` (install, model check, the listener),
+`wake_worker.py` (Vosk with the phrase grammar), `hands_free.py` (the
+conversation), `hands_free_routes.py` and the switch in the Voice typing
+step (`HandsFreeSetup.qml`). Checked live: the real install (into a
+temporary folder, so nothing was put on the maintainer's computer before he
+switches it on), and the installed listener woke on a spoken "Hey Happy Bot"
+and not on "Happy birthday, Bob" or "Hey, what is the weather?". The
+conversation loop was tested with the microphone, the assistant and the
+speech faked. The maintainer's exit check is pending.
+
+**Phase 26: Finish the half-done features** (placed by the maintainer on
+2026-11-30). The backlog's half-done items (`docs/FEATURES.md`, marked ◐).
+Reading them showed most were built and only waited for a person to use them
+in the real panel; two needed code. *Built 2026-11-30:* email attachments
+(`mail_client.compose`, `draft_mail`/`send_mail` `attachments`; the approval
+lists each file with its full path and size, a draft with files asks first
+since they leave the computer, at most 20 MB together), completing "share a
+file as an email attachment"; and "fill a form from saved details", which
+the browser tools and remembered facts already covered (checked with the
+local model). Still waiting for a person in the real panel: the
+zero-typing start, instant commands, result actions, emoji, Replace after a
+text fix, the start screen's System info, the mascot's nudge note, the
+floating shortcut's size, Wi-Fi and display switching on real hardware, a
+recommended offline library set downloaded through the wizard, the install
+from a fresh Plasma login, and a screen reader on Happy Bot's own UI.
+Publishing (AUR, KDE Store) and translations stay deferred.
+*Next:* the maintainer chose (2026-11-30) to have Happy Bot drive those
+checks itself in the real panel with screenshots. That needs the desktop's
+one-time "allow remote control" permission (`POST /typing/allow`), which he
+approves at the computer; the first request on 2026-11-30 went unanswered
+while he was away. *Checked 2026-11-30* (approved over a remote desktop
+stream; the popup driven by a virtual pointer and keyboard, with
+screenshots): the zero-typing start, instant commands, result actions,
+emoji, Fix grammar then Replace in KWrite, System info, the nudge note and
+the floating shortcut's size all work. Four fixes came of it: "Ask about
+this" from "Find a file" filled the finder's own search field instead of the
+chat field; two recent chips with the same name now show their folder;
+System info's long card names and values fit their cards; and a replacement
+keeps the newline and indent around the selection, which had joined a
+selected line to the next. Still waiting for the maintainer at the
+computer: joining a Wi-Fi network and display switching (the only display
+carries the remote stream; turning Wi-Fi on and off from the panel was
+checked, with the maintainer's go-ahead, while on ethernet), the install from a fresh login, and a screen
+reader (the popup's controls do carry names for one). The offline library
+was then checked with four small recommended archives (35 MB, the
+maintainer's choice over the 64 GB full set): downloaded through the wizard
+and found by "Search the web". That brought three more fixes: progress shows
+beside "Download selected" and the "Downloading…" note goes when it ends,
+small archives show in MB rather than "0.1 GB", and library snippets lose
+Markdown heading marks and man pages' COLOPHON boilerplate. Two portal
+fixes came last. The daemon's unit is now
+`app-io.github.dragonswithin.happybot.service` (`runtime_paths.DAEMON_UNIT`;
+`install.sh` moves the old `happy-bot-daemon.service` and Happy Bot's own
+services over), so the desktop's permission dialog and "Remote Control
+Started" notice name Happy Bot instead of "an unidentifiable application"
+(the maintainer's choice, 2026-11-30). And a consent request left unanswered
+for two minutes is now withdrawn, closing its dialog, where it used to stay
+open with nothing waiting for the answer.
 
 **Later.** Native providers, broker-backed privileged actions, packaging
 (AUR, KDE Store), non-stdio MCP transports. The full feature backlog and
@@ -857,6 +1332,155 @@ And Voice Input"). Phase 14 added on-demand spoken replies.
   Not verified: a real install, and whether the local model describes a
   declined action accurately (in one test it claimed to have opened the
   terminal after the user declined).
+
+**Photo search through Immich (2026-11-29, the maintainer: Happy Bot could not find the photos of his
+dog, which Immich keeps; "add it as a proper supported tool like the wiki and websearch and read aloud
+in the setup wizard", and "Happy Bot should help users setup Immich if they don't have it").**
+
+- Happy Bot asks Immich rather than understanding pictures itself: Immich's Smart Search for what is
+  in a photo, its people for who (photo_library.py). Find a file shows a Photos group; the chat has a
+  `search_photos` tool offered only to private AIs (the maintainer's choice), drawn as a card of
+  thumbnails. A click opens Immich; the menu also opens the file when Immich keeps it here.
+- The wizard's Photo search step connects an Immich found on this computer or elsewhere (least
+  permissions: asset.read, asset.view, person.read) or sets one up (immich_setup.py): the official
+  compose file pinned at a tested release, the user's account (they choose the sign-in), their
+  picture folders read in place, weekly updates with a database backup (the maintainer's choice).
+- Not tried against a real Immich in this pass: the maintainer runs one, and installing a second would
+  run its picture model here; tests use a fake Immich.
+
+**Happy Bot's own photo search (2026-11-29, the maintainer: "build our own simple version in case
+someone doesn't want immich"; chose photo details only, with an offline place list).**
+
+- The wizard's third way, **Search my picture folders**: no other app and no picture model. Each
+  file's own details are read with the standard library (photo_details.py: EXIF dates, GPS and
+  camera in JPEG, HEIC/AVIF, PNG, WebP, TIFF-based raw, RAF and CR3; video creation time and
+  position, Apple's keys included), kept in a private SQLite index that is read again when the
+  daemon starts, when the settings change and every 6 hours (photo_index.py).
+- Places: the nearest town within 30 km from GeoNames' towns over 1,000 people (CC BY 4.0, about
+  11 MB downloaded once; refused under Local only, when photos are still found by everything
+  else). Queries understand years, months, seasons and "last month"-style dates (photo_query.py).
+- It cannot find "dog": what a picture shows and who is in it stay Immich's. The chat tool says so
+  to the model, so it does not promise what the index cannot see.
+
+**Making pictures (2026-11-29, the maintainer: "Happy Bot needs a way to generate images. This
+would be an optional thing users can setup in the wizard").** Built the same day (the maintainer:
+"Build it now"); see the build notes at the end of this entry.
+
+- A new optional wizard step, Image generation, offering best first: **Set it up for me** (local:
+  a pinned stable-diffusion.cpp `sd-server`, Vulkan build so AMD, Intel and NVIDIA graphics all
+  work, loopback only, a user unit like the local chat engine, in the large-downloads folder),
+  **Connect my own generator** (an image server here or on the home network: stable-diffusion.cpp,
+  LocalAI or anything with the OpenAI images API, plus ComfyUI and AUTOMATIC1111/Forge through
+  their own APIs) and **Online services** (OpenAI, Google's Gemini image models, OpenRouter, or any
+  service with the OpenAI images API, with the user's key). Ollama is no help here: its image
+  generation never shipped on Linux and was withdrawn in August 2026.
+- The local model is the user's pick, with sizes, speed and abilities shown: FLUX.2 [klein] 4B
+  (Black Forest Labs, Apache 2.0, makes and edits pictures; recommended) or Z-Image-Turbo (makes
+  pictures only; its licence to be confirmed before it is offered).
+- Where: in chat (an image tool; the AI writes the prompt, the picture appears as a card with Save,
+  Copy, Open and Set as wallpaper), editing an attached picture in chat (where the model or
+  service can edit), and a "Make a picture" start-screen button with a prompt box, size and style,
+  without the AI.
+- Costs: online pictures count toward the existing spending cap, each shows what it cost, and one
+  that would go over the cap stops and says so.
+- Content: family-safe on by default for the local generator (the chat model, or a simple word
+  check without one, refuses explicit or graphic requests), and a switch in the step turns it off
+  for adults; online services keep their own rules.
+- Testing: the maintainer allowed a real test on his computer: install the pinned server and a
+  model into Happy Bot's large-downloads folder and make a few pictures on the Radeon 8060S, left
+  for him to keep or remove from the wizard.
+- Checked before building: stable-diffusion.cpp has no versioned releases, so a build per commit is
+  pinned (`master-1154-3d0df00`, Vulkan zip with its SHA-256); `sd-server` speaks the OpenAI images
+  API and takes a key file; each model file's size and SHA-256 come from Hugging Face; FLUX.2 [klein]
+  4B, Z-Image-Turbo, their text encoders and VAEs are Apache 2.0. Online: OpenAI's `gpt-image-1` is
+  shut down (default `gpt-image-2` at medium quality, about $0.05; its `usage` prices a picture
+  exactly), Google's Imagen is shut down (Gemini image models through `generateContent`,
+  `usageMetadata` priced exactly), OpenRouter has an Images API whose `usage.cost` is the cost.
+- Build notes: pictures are kept privately with their conversation (`history_days`) and copied to
+  Pictures/Happy Bot on Save; the start screen gets "Make a picture" while picture making is on;
+  ComfyUI uses a standard Stable Diffusion graph, so other model families need their own graphs there.
+- Built the same day (2026-11-29, the maintainer asked whether two models are enough, and about smaller
+  and larger computers, new models and updates; "Build it now"):
+  - A published picture-model list like the chat starters' (`starter_models.json`, refreshed daily,
+    checked against upstream weekly by a script): the pinned stable-diffusion.cpp build, and per
+    model its files and checksums, licence, abilities (make, edit, text in pictures), memory need
+    and the sizes it is offered for. The wizard shows what fits this computer, best marked.
+  - Sizes, all four: small 4–8 GB cards (FLUX.2 klein in a Q4 download with parts in main memory,
+    768 pixels), middle 8–16 GB (today's choices), large 24 GB and up (a bigger, higher-quality
+    model), and no graphics card (offered with a clear warning that a picture takes minutes).
+  - Licences: free-licence models (Apache 2.0, MIT) and personal-use ones are both offered; each
+    shows its licence terms, and only a free-licence model is marked recommended.
+  - Updates: the installed generator updates itself weekly from the published list, with a test
+    picture and the old build put back if it fails; new or better models only appear as
+    suggestions in the wizard, so nothing large downloads without the user choosing it.
+  - Verified from each model's own repository and stable-diffusion.cpp's docs and recipes (2026-11-29):
+    listed are SDXS-512 (no graphics card; OpenRAIL++), compact FLUX.2 [klein] 4B and Z-Image-Turbo
+    (small; Apache 2.0), FLUX.2 [klein] 4B and Z-Image-Turbo (mid-sized; Apache 2.0),
+    ERNIE-Image-Turbo (large, recommended; Apache 2.0) and FLUX.2 [klein] 9B (large; FLUX
+    Non-Commercial: personal use, pictures free to use). Left out: Qwen-Image 2.1 (research or
+    evaluation only, narrower than personal use), FLUX.3 Image Klein (its licence text is gated and
+    product use needs a commercial licence; garbled output on AMD Vulkan above 768 pixels, sd.cpp
+    #2192), MiniMax H3-Image (its licence excludes the EU, UK, South Korea and USA),
+    Qwen-Image-Edit-2511 and HiDream-O1 (free, but they need start-up options the unit does not set
+    yet: `--model-args`, a vision projector, `--extra-sample-args`). The generator is pinned at
+    `master-1156-7cf6887`.
+  - Revision 2 (the same day): FLUX.2 [klein] 4B is recommended for large cards too, instead of
+    ERNIE-Image-Turbo. Asked for "Big Sur", ERNIE drew a bear (it took the name literally) and added
+    lettering despite being told not to, in 143 s; klein 4B drew the Big Sur coast in 16 to 23 s with no
+    lettering. Make a picture now has the user's own AI write a short request out as a full
+    description first (pictures.py `describe`), keeps each visit as a picture session listed under
+    Conversations (picture_sessions.py), and lets the user delete a picture.
+  - Picture settings with recommended defaults, adjustable in the wizard like a chat model's
+    (the maintainer, the same day): quality (standard, or higher: twice the steps locally, OpenAI's
+    high, 2K from Google and OpenRouter), keeping stray text out (on), detailed descriptions in chat
+    (on), the monthly limit, and "Use recommended settings". Measured first on the maintainer's
+    computer: 4, 6 and 8 steps of FLUX.2 [klein] 4B on one seed looked almost the same, so standard
+    stays recommended; adding "with no text, letters, watermark or signature anywhere" removed the
+    made-up lettering a "children's book illustration" prompt caused, so it is on by default.
+
+**Putting the NPU to work (2026-11-29, the maintainer: "Many systems mine included come with an NPU
+now that Happy Bot should put to work"; chose AMD and Intel together, voice typing and meaning-index
+embeddings first).** Planned, not yet placed in a phase (Phase 15 went to reading the web);
+nothing built yet.
+
+- Detection: every mainline NPU driver registers in the kernel's accel subsystem
+  (`/dev/accel/accelN`, driver at `/sys/class/accel/accelN/device/driver`), so one check finds them all
+  and the PCI ID names the generation. Only a recognised NPU with a working runtime is offered.
+- Tier 1, supported: **AMD XDNA 2** (`amdxdna`; PCI `1022:17f0` Strix Point, Strix Halo and Krackan,
+  and `17f2`, `17f3`, `1b0b`, `1b0c` that the driver also claims) through FastFlowLM, which runs
+  Whisper and EmbeddingGemma (and chat models) on the NPU, on Linux since March 2026 (kernel 7.0+);
+  **Intel NPU** (`intel_vpu` and Intel's user-space Level Zero driver; PCI `8086:7d1d` Meteor Lake,
+  `ad1d` Arrow Lake, `643e` Lunar Lake, `b03e` Panther Lake, and `d71d`, `fd3e`) through OpenVINO
+  GenAI (Apache-2.0: Whisper, Qwen3-Embedding-0.6B, chat models). Both behind one setup step.
+- Tier 2, recognised and explained, not run: AMD XDNA 1 (`1022:1502`, Ryzen 7040/8040: a driver but
+  no Linux runtime) and Qualcomm Hexagon on Snapdragon X2 (Linux developer preview, FastRPC driver
+  still going upstream, no runtime).
+- Out of scope for now: Rockchip RK3588 (`rocket`, TFLite vision only through Mesa Teflon), Hailo-10H
+  (out-of-tree driver), Apple Neural Engine (no Linux driver), Arm Ethos-U and NXP (embedded),
+  Qualcomm Cloud AI 100 (`qaic`, data centre).
+- First uses: voice typing (Whisper on the NPU) and the meaning index's embeddings; chat models
+  later. The NPU frees the graphics card and uses less power but is slower for larger models.
+- Open before building: FastFlowLM's licence terms for its NPU kernels (whether Happy Bot may install
+  it or only point to it); the Intel route away from Ubuntu; the meaning index's current Model2Vec
+  vectors differ from an NPU embedding model's, so switching re-indexes. The maintainer's machine
+  has an XDNA 2 NPU; running a runtime on it for real needs his go-ahead (no local inference
+  without it); the Intel side can only be tested with stand-ins here.
+
+**Setup only in the wizard (2026-11-28, the maintainer: "we have too much overlap with
+what is in settings and what is in the setup wizard I prefer things to only be in the
+setup wizard").**
+
+- Chat models, voice typing, read aloud, file search, web search and offline Wikipedia
+  are set up and managed only in the setup wizard (FirstRunSetup.qml). Settings' AI
+  Model and Search & Tools pages are gone, and so is the Large downloads section of
+  History & Folders.
+- What only Settings had moved into the wizard, added to its steps without changing
+  what they already showed: "Your models" (reorder, automatic ranking, Test, Remove)
+  on the Chat step, Browser results and "Turn off" on the Web search step, and "Turn
+  off" on the File search step.
+- Settings' first page is now Setup (ConfigSetup.qml, SetupOverview.qml): each step
+  with whether it is set up, opening the wizard on that step (`setup:<step>`, also
+  `happy-bot app setup --step`), and the setup check.
 
 **Settings dialog covers everything (2026-11-23, the maintainer: "the end user should
 not need to configure anything in a file").**
@@ -1443,6 +2067,85 @@ Findings:
 - Readers set up before the read limit was raised get it when the daemon
   starts (`wikipedia_setup.upgraded_settings`); the maintainer's did.
 
+**Phase 10, the offline library (built 2026-11-29).**
+
+- The modules named in the findings above were renamed when the feature
+  widened: `wikipedia_library`, `wikipedia_setup`, `wikipedia_reader`,
+  `wikipedia_pages` and `wikipedia_routes` are `offline_library`,
+  `offline_setup`, `offline_reader`, `offline_pages` and `offline_routes`;
+  `wikipedia_catalog` is `kiwix_catalog`; WikipediaSetup.qml is
+  OfflineLibrarySetup.qml; `AssistantSession.wikiHits` is `libraryHits`; the
+  endpoints are under `/library`; and the settings group is `library`, with
+  `folders` and `books` in place of one `folder` and one `book` (a saved
+  `wikipedia` group is converted when it is read,
+  `offline_library.from_wikipedia`). New owners: `offline_catalog` (what is
+  offered and why), `offline_downloads` (the queue) and `offline_updates`
+  (checks and the monthly job).
+- What is offered is a chosen list, not Kiwix's whole catalogue (1,318 English
+  entries on 2026-11-29): 74 offers in nine groups, each book checked against
+  Kiwix's listings and each description against Kiwix's own title and summary.
+  Sizes and build dates are read from the listing pages each time, fifteen of
+  them, fetched together and kept for fifteen minutes (3.8 s the first time).
+- Video and scanned-book collections (TED 85 GB, Khan Academy 168 GB,
+  CrashCourse 23 GB, Survivor Library 205 GB) were first left out, because
+  openzim-mcp hands an entry over whole, base64 in one reply, and refuses
+  anything over 25 MB (its `content_offset` does not apply to binary reads).
+  The maintainer asked for them to be listed and viewable. A ZIM archive stores
+  such files uncompressed, so `zim_entries` finds an entry's bytes in the
+  archive file itself (the header, a binary search of the path pointer list,
+  the cluster's offsets; the standard library only) and the page server sends
+  them from the file, honouring `Range`. Compared byte for byte with the reader
+  on four of Kiwix's archives: 70 files identical (videos, PDFs, pictures,
+  fonts), none different, and a lookup in the 119 GB Wikipedia took about a
+  millisecond. Everything the archive stores as it is now comes this way,
+  pictures included, which also takes most of a page's requests off the
+  reader; pages, style sheets and scripts are compressed and still come
+  through it.
+- Seen in the real ArticleWebView.qml, drawn offscreen against the real page
+  server: a TED talk (a 9.9 MB WebM) played, and seeking to 2:00 worked; a PDF
+  book opened in the view's own PDF reader once `pdfViewerEnabled` was set and
+  the reader's internal frame was allowed; a document library's front page
+  listed its books, whose links ask for a new window and now open in the view,
+  with Back returning to the list.
+- Kiwix builds CrashCourse, Khan Academy and the document libraries without a
+  search index, so the finder cannot find their pages by content. Typing an
+  archive's name ("ted", "khan", "arch") lists its front page first
+  (`zim_entries.main_page`), and they are browsed from there.
+- Recommendations come from the computer: `ID` and `ID_LIKE` in
+  `/etc/os-release` for the distribution's wiki, and programs on `PATH` for
+  documentation. Python and Bash are on almost every Linux system, so
+  documentation is recommended only where Git is installed too. Recommended
+  offers are taken in the list's order while they fit in 40% of the free space;
+  Wikipedia comes without pictures when that fits and as introductions when it
+  does not. On the maintainer's computer (CachyOS, Wikipedia already in use):
+  Wiktionary, the ArchWiki, Unix & Linux, the manual pages and sixteen
+  documentation sets, 15 GB in all, and not the Gentoo or Alpine wikis or Ask
+  Ubuntu. An archive already on the computer is not recommended again in
+  another edition.
+- openzim-mcp 3.5.2 takes several folders. With more than one archive its
+  question tool asks for the file to be named, so the system prompt lists the
+  archives in use with their files. Its search fans out across archives in one
+  call and answers per archive (0.8 to 1.4 s over the 119 GB Wikipedia and the
+  ArchWiki together); the finder takes matches from each archive in turn. The
+  ArchWiki archive holds every translation, and five of its first six matches
+  for "pacman" were translations, so those titles are left out and each archive
+  is asked for twelve matches.
+- A page's address on the loopback page server names its archive
+  (`/<token>/<book>/<entry>`), so a page's relative links stay in its own
+  archive.
+- Checked live on the maintainer's computer: the saved `wikipedia` settings
+  loaded as a library, the monthly timer was replaced by
+  `happy-bot-library-update`, and search, the page and the text view answered
+  from the installed daemon. A second archive (the ArchWiki, 37 MB, fetched by
+  hand and checked against Kiwix's checksum) was read beside Wikipedia through
+  the real reader with settings held in memory. The wizard page was drawn
+  offscreen with the real offers in a mascot theme and in Native. Not yet done:
+  a download started from the wizard by a person, the page used on the real
+  desktop, and any of the four large video and book collections themselves
+  (the video and PDF checks used a 40 MB TED topic and a 20 MB document
+  library). The web view's handling of links and PDFs has no automated test:
+  it needs a web engine and a page server, and was checked by hand as above.
+
 **Phase 11 (built 2026-11-25).**
 
 - The maintainer chose the name "Start screen", a live overview with the
@@ -1475,7 +2178,7 @@ battery, disk and restart indicators once a minute. Every 15 minutes it
 reads available pacman, apt or dnf update metadata from local caches.
 Appearance’s **Show helpful nudges** switch disables these checks.
 
-Each of the ten robots and Wand has its own set of short sounds for opening the
+Each of the ten robots and the Native theme has its own set of short sounds for opening the
 assistant, an error, long task completion, an alarm, a reminder, a request
 for attention, microphone ready, recording finished, background job completion
 and a newly active nudge. Settings → Sounds has a sound theme choice, preview and
@@ -1561,6 +2264,29 @@ drag placement, and closing and reopening unpinned were checked on both.
 - Setup must be easy enough for an 8-year-old (the maintainer, 2026-11-23):
   one obvious button per job, plain words, the recommended choice marked,
   and a test that proves it works before anything is kept.
+- The beginner setup goal of November 27 adds an optional document embedding
+  collection for people without LocalContext. The ordinary panel continues to
+  use the existing filename index. **Find by meaning** can query LocalContext,
+  or use a local Datasette LLM collection with Model2Vec for folders the user
+  chooses. Changing the recommended model never starts indexing.
+- The maintainer asked on 2026-11-28 for a brand-new user to get both file
+  finding and answers from their own documents (RAG) from the wizard alone.
+  File search therefore always offers a direct look through the home folder
+  when no index exists ("Simple file name search"), and the wizard's File
+  search step has **Search my documents** below the sources: the local
+  meaning index, now of passages (text, Markdown, PDF, Word, OpenDocument),
+  re-checked every six hours, which the chat model searches through the
+  `search_documents` tool. Its passages go to whichever model the user chats
+  with, as `read_text_file` does.
+- The maintainer chose on 2026-11-28 that the recommended web search is a
+  SearXNG Happy Bot sets up for the user (`searxng_setup.py`): the official
+  container under Podman or Docker when available, otherwise SearXNG's
+  pinned source in Happy Bot's own Python environment; loopback only, a
+  random secret key, JSON on, the limiter off, updated weekly with a test
+  search and rollback. "Your own SearXNG" stays for an existing instance,
+  and Purili stays as a no-setup choice, not recommended. Both SearXNG
+  choices search through the built-in `web_search_server.py`, so Node.js is
+  no longer needed.
 - It must install and configure in one go and behave as one app.
 - The local file index used in development was changed for this project (the maintainer, 2026-11-22: "the point of
   the index was to support this project"). It now embeds local document
@@ -1587,3 +2313,10 @@ drag placement, and closing and reopening unpinned were checked on both.
   through kiwix-serve, so nothing extra is installed or kept running; an
   archive another program keeps up to date is used as is and never
   updated by Happy Bot (the maintainer, 2026-11-25).
+- The offline library offers a chosen list of archives with descriptions, not
+  Kiwix's whole catalogue (made while building it on 2026-11-29; not yet
+  reviewed by the maintainer).
+- In the offline library, recommended archives are marked but never ticked for
+  the user, the web finder lists pages from every archive in use and not only
+  Wikipedia's, and the video and scanned-book collections are listed and can be
+  viewed inside Happy Bot (the maintainer, 2026-11-29).

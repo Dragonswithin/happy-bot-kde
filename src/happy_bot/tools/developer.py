@@ -156,6 +156,12 @@ def network_check(arguments: dict[str, Any]) -> str:
     host = str(arguments.get("host") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", host):
         raise ToolFailure("'host' must be a host name or address")
+    from ..network import local_only, is_loopback_host
+    if local_only.get()():
+        if not is_loopback_host(host):
+            raise ToolFailure("Local only is enabled. Remote network checks are disabled.")
+        if host == "localhost":
+            host = "127.0.0.1"
     lines = []
     try:
         addresses = sorted({item[4][0] for item in socket.getaddrinfo(host, None)})

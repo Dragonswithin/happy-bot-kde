@@ -66,7 +66,10 @@ ColumnLayout {
         { name: "files", label: i18n("Create, move, write and trash files") },
         { name: "shell", label: i18n("Run commands and open a terminal") },
         { name: "phone", label: i18n("Ring your phone, send files and text through KDE Connect") },
-        { name: "schedule", label: i18n("Manage reminders, timers, notes, to-dos and routines") },
+        { name: "schedule", label: i18n("Manage reminders, notes, to-dos, routines, and your calendar, contacts and mail") },
+        { name: "notifications", label: i18n("Read your notifications, open them and press their buttons") },
+        { name: "browser", label: i18n("Use your web browser's tabs, read its page and fill in forms after you approve") },
+        { name: "home", label: i18n("Control your Home Assistant (locks and alarms always ask first)") },
     ]
 
     property bool typingAllowed: false
@@ -115,7 +118,7 @@ ColumnLayout {
         opacity: 0.7
     }
 
-    component Choice: QQC2.RadioButton {
+    component Choice: ThemedControls.RadioButton {
         id: choice
         Layout.fillWidth: true
         Layout.minimumWidth: 0
@@ -139,7 +142,7 @@ ColumnLayout {
         description: i18n("Choose when Happy Bot asks before acting. The first option is recommended.")
 
         Choice {
-            text: i18n("Before deletions or operating system changes")
+            text: i18n("Before destructive actions, uncertain commands, or writable external tools")
             QQC2.ButtonGroup.group: section.approvalChoices
             checked: section.policy === "danger"
             onToggled: if (checked) section.setPolicy("danger")
@@ -161,7 +164,7 @@ ColumnLayout {
 
         Kirigami.Separator { Layout.fillWidth: true }
 
-        QQC2.CheckBox {
+        SetupCheckBox {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             text: i18n("Show me the plan before changing several things")
@@ -176,7 +179,7 @@ ColumnLayout {
         title: i18n("Privacy")
         iconName: "preferences-desktop-user"
 
-        QQC2.CheckBox {
+        SetupCheckBox {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             text: i18n("Local only")
@@ -185,7 +188,7 @@ ColumnLayout {
         }
 
         Hint {
-            text: i18n("Turns off hosted models, web search and web page reading.")
+            text: i18n("Keeps model and speech requests on this computer, turns off web search, and isolates local tool servers from the network.")
         }
 
         Kirigami.Separator { Layout.fillWidth: true }
@@ -243,7 +246,7 @@ ColumnLayout {
             Repeater {
                 model: section.groups
 
-                QQC2.CheckBox {
+                SetupCheckBox {
                     required property var modelData
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
@@ -273,7 +276,7 @@ ColumnLayout {
                 text: section.typingAllowed ? i18n("Keyboard control allowed") : i18n("Keyboard control needs permission")
             }
 
-            QQC2.Button {
+            ThemedControls.Button {
                 visible: !section.typingAllowed
                 text: section.askingTyping ? i18n("Waiting…") : i18n("Allow…")
                 highlighted: true
@@ -302,7 +305,7 @@ ColumnLayout {
             clip: true
             QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff   // the text wraps
 
-            QQC2.TextArea {
+            ThemedControls.TextArea {
                 id: instructions
                 Accessible.name: i18n("Your instructions")
                 wrapMode: TextEdit.Wrap
@@ -324,7 +327,7 @@ ColumnLayout {
             columnSpacing: Kirigami.Units.smallSpacing
             rowSpacing: Kirigami.Units.smallSpacing
 
-            QQC2.Button {
+            ThemedControls.Button {
                 text: i18n("Save instructions")
                 icon.name: "document-save"
                 enabled: section.agent !== null && instructions.text.trim() !== section.agent.instructions
@@ -332,7 +335,7 @@ ColumnLayout {
                 onClicked: section.setAgent("instructions", instructions.text.trim())
             }
 
-            QQC2.Button {
+            ThemedControls.Button {
                 text: i18n("Restore suggested")
                 icon.name: "edit-undo"
                 enabled: (section.page.suggestedInstructions || "").length > 0
@@ -352,7 +355,7 @@ ColumnLayout {
         title: i18n("Notifications")
         iconName: "preferences-desktop-notification"
 
-        QQC2.CheckBox {
+        SetupCheckBox {
             id: notifyWhenDone
             Layout.fillWidth: true
             Layout.minimumWidth: 0
@@ -365,7 +368,7 @@ ColumnLayout {
         Kirigami.FormLayout {
             Layout.fillWidth: true
 
-            QQC2.SpinBox {
+            ThemedControls.SpinBox {
                 wheelEnabled: false  // scrolling the page must not change it (KDE's style turns the wheel on)
                 Kirigami.FormData.label: i18n("After:")
                 visible: notifyWhenDone.checked
@@ -389,7 +392,7 @@ ColumnLayout {
         Kirigami.FormLayout {
             Layout.fillWidth: true
 
-            QQC2.SpinBox {
+            ThemedControls.SpinBox {
                 wheelEnabled: false  // scrolling the page must not change it (KDE's style turns the wheel on)
                 Kirigami.FormData.label: i18n("Steps per request:")
                 from: 5
@@ -402,7 +405,7 @@ ColumnLayout {
                 text: i18n("Each step is one model call. Tasks in other applications can take several steps per click.")
             }
 
-            QQC2.SpinBox {
+            ThemedControls.SpinBox {
                 wheelEnabled: false  // scrolling the page must not change it (KDE's style turns the wheel on)
                 Kirigami.FormData.label: i18n("Commands may run for:")
                 from: 5
@@ -418,7 +421,7 @@ ColumnLayout {
                 text: i18n("A command can request more time. Installs run in the terminal with no time limit.")
             }
 
-            QQC2.ComboBox {
+            AssistantComboBox {
                 id: terminal
                 Kirigami.FormData.label: i18n("Open commands in:")
                 Layout.minimumWidth: Kirigami.Units.gridUnit * 12
@@ -447,7 +450,7 @@ ColumnLayout {
         title: i18n("Tool sharing and plugins")
         iconName: "plugins"
 
-        QQC2.CheckBox {
+        SetupCheckBox {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             text: i18n("Load my own tools from the plugins folder")
@@ -455,7 +458,7 @@ ColumnLayout {
             onToggled: section.setAgent("load_plugins", checked)
         }
 
-        QQC2.CheckBox {
+        SetupCheckBox {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             text: i18n("Share tools with other AI programs on this computer")

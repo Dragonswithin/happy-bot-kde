@@ -149,6 +149,38 @@ class ModelOrderTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = validate_settings({})["agent"]
 
+    def test_automatic_order_uses_measured_speed_price_and_relevant_capability(self):
+        from happy_bot.model_routing import identity, ranked_names
+
+        def entry(name, delay, rate, tools, window):
+            model = {**HOSTED, "model": name, "input_price": rate, "output_price": rate, "context_window": window}
+            model["routing_profile"] = {"identity": identity(model), "reply_ms": delay, "tools": tools}
+            return model
+        models = {"slow": entry("a", 2000, 1, "verified", 4096),
+                  "costly": entry("b", 500, 8, "verified", 4096),
+                  "balanced": entry("c", 500, 1, "verified", 4096),
+                  "text": entry("d", 100, 0.1, "limited", 100000)}
+        cfg = validate_settings({"models": models, "model_order": list(models)})
+        self.assertEqual(ranked_names(cfg)[0], "balanced")
+        self.assertEqual(ranked_names(cfg, tools=False)[0], "text")
+        self.assertEqual(ranked_names(cfg, input_tokens=10000)[0], "text")
+        self.assertEqual(ranked_names({**cfg, "auto_rank_models": False}), list(models))
+        cfg["models"]["balanced"]["model"] = "replacement"
+        self.assertEqual(validate_settings(cfg)["models"]["balanced"]["routing_profile"], {})
+
+    def test_unknown_speed_and_price_do_not_count_as_fast_or_free(self):
+        from happy_bot.model_routing import ranked_names
+
+        models = {"unknown": {**HOSTED, "input_price": 0, "output_price": 0},
+                  "priced": {**HOSTED, "input_price": 1, "output_price": 1},
+                  "free": {**HOSTED, "input_price": 0, "output_price": 0, "free_to_use": True}}
+        cfg = validate_settings({"models": models, "model_order": list(models)})
+        self.assertEqual(ranked_names(cfg), ["free", "priced", "unknown"])
+        cfg["models"]["unknown"].update(input_price=1, output_price=1)
+        self.assertEqual(ranked_names(cfg), ["free", "unknown", "priced"])
+        cfg["models"]["priced"]["routing_profile"] = {"tools": "unknown", "reply_ms": 100}
+        self.assertLess(ranked_names(cfg).index("priced"), ranked_names(cfg).index("unknown"))
+
     def test_models_that_cannot_answer_are_skipped_with_a_reason(self) -> None:
         settings = validate_settings({"models": {"big": {**HOSTED, "monthly_cap": 1}, "small": LOCAL},
                                       "model_order": ["big", "small"], "agent": {"local_only": True}})
@@ -190,9 +222,9 @@ class BusyModelTests(unittest.TestCase):
         for slots, busy in cases:
             response = mock.MagicMock()
             response.__enter__.return_value.read.return_value = __import__("json").dumps(slots).encode()
-            with self.subTest(slots=slots), mock.patch.object(ask_stream.urllib.request, "urlopen", return_value=response):
+            with self.subTest(slots=slots), mock.patch.object(ask_stream, "urlopen", return_value=response):
                 self.assertEqual(ask_stream.model_busy("http://127.0.0.1:1/v1"), busy)
-        with mock.patch.object(ask_stream.urllib.request, "urlopen", side_effect=OSError("refused")):
+        with mock.patch.object(ask_stream, "urlopen", side_effect=OSError("refused")):
             self.assertFalse(ask_stream.model_busy("http://127.0.0.1:1/v1"))
 
 

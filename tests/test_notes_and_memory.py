@@ -59,8 +59,10 @@ class NoteTests(unittest.TestCase):
 
     def test_todos_with_due_dates_overdue_marks_and_completion(self) -> None:
         past = (datetime.date.today() - datetime.timedelta(days=2)).isoformat()
-        self.tools["add_todo"].handler({"text": "Renew passport", "due": past})
-        self.tools["add_todo"].handler({"text": "Buy paint"})
+        dated = self.tools["add_todo"].handler({"text": "Renew passport", "due": past})
+        self.assertIn(f"Due date: {past}. Repeat: none. Reminder time: none.", dated)
+        plain = self.tools["add_todo"].handler({"text": "Buy paint"})
+        self.assertIn("Due date: none. Repeat: none. Reminder time: none.", plain)
         listing = self.tools["list_todos"].handler({})
         self.assertIn(f"1. Renew passport (due {past}) [overdue]", listing)
         self.tools["complete_todo"].handler({"item": "paint"})

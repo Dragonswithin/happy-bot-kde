@@ -5,7 +5,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 
 import org.kde.kirigami as Kirigami
@@ -26,7 +25,9 @@ import org.kde.plasma.components as PlasmaComponents3
  *   gutter, the line shows how long it has been running, and the latest
  *   output line it reported appears underneath in fixed-width text, so a
  *   long command visibly makes progress. A step whose result came with a
- *   card (`card`, the weather) shows it underneath, drawn by WeatherCard.qml.
+ *   card (`card`, the weather) shows it underneath, drawn by WeatherCard.qml (a route: RouteCard.qml);
+ *   photos found in the user's Immich are drawn by PhotosCard.qml, and pictures
+ *   Happy Bot made (`make_picture`) by PicturesCard.qml.
  *   Answer buttons the assistant offered (`ask_user`, `suggest_next`: a card
  *   of kind "choices") replace the step line, drawn by ChoicesCard.qml; a
  *   click emits `choiceChosen(text)`, enabled only while `choicesEnabled`.
@@ -157,7 +158,7 @@ Item {
                     Layout.alignment: Qt.AlignTop
                     implicitHeight: Kirigami.Units.iconSizes.small
 
-                    PlasmaComponents3.BusyIndicator {
+                    ThemedControls.BusyIndicator {
                         anchors.centerIn: parent
                         width: Kirigami.Units.iconSizes.small
                         height: width
@@ -240,9 +241,52 @@ Item {
                         }
                     }
 
+                    // a route from the directions tool (RouteCard.qml)
+                    Loader {
+                        objectName: "routeCardLoader"
+                        Layout.fillWidth: true
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        active: entry.kind === "tool" && entry.cardData !== null && entry.cardData.kind === "route"
+                        visible: active
+                        sourceComponent: RouteCard {
+                            route: entry.cardData
+                            nativeLook: !entry.useRobotMascot
+                            accent: entry.accent
+                        }
+                    }
+
+                    // photos found in the user's Immich (PhotosCard.qml)
+                    Loader {
+                        objectName: "photosCardLoader"
+                        Layout.fillWidth: true
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        active: entry.kind === "tool" && entry.cardData !== null && entry.cardData.kind === "photos"
+                        visible: active
+                        sourceComponent: PhotosCard {
+                            photos: entry.cardData.photos || []
+                            nativeLook: !entry.useRobotMascot
+                            accent: entry.accent
+                        }
+                    }
+
+                    // pictures Happy Bot made (PicturesCard.qml)
+                    Loader {
+                        objectName: "picturesCardLoader"
+                        Layout.fillWidth: true
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        active: entry.kind === "tool" && entry.cardData !== null && entry.cardData.kind === "pictures"
+                        visible: active
+                        sourceComponent: PicturesCard {
+                            pictures: entry.cardData.pictures || []
+                            client: entry.client
+                            nativeLook: !entry.useRobotMascot
+                            accent: entry.accent
+                        }
+                    }
+
                     Repeater {
                         model: entry.cardData?.kind === "project_matches" ? entry.cardData.matches : []
-                        delegate: PlasmaComponents3.ToolButton {
+                        delegate: ThemedControls.ToolButton {
                             id: matchButton
                             required property var modelData
                             Layout.fillWidth: true
@@ -264,6 +308,8 @@ Item {
                     Repeater {
                         model: entry.cardData?.kind === "web_sources" ? entry.cardData.links : []
                         delegate: Kirigami.LinkButton {
+                            normalColor: entry.useRobotMascot ? Qt.tint(Kirigami.Theme.textColor, Qt.alpha(entry.accent, 0.65))
+                                                             : Kirigami.Theme.linkColor
                             required property var modelData
                             Layout.maximumWidth: entry.width - entry.gutter
                             elide: Text.ElideRight
@@ -304,7 +350,7 @@ Item {
                             passage: entry.text
                             visible: entry.choicesEnabled || !!job || pending
                         }
-                        PlasmaComponents3.ToolButton {
+                        ThemedControls.ToolButton {
                             icon.name: "edit-copy"
                             text: i18n("Copy answer")
                             display: PlasmaComponents3.AbstractButton.IconOnly
@@ -359,19 +405,19 @@ Item {
                             Layout.fillWidth: true
                         }
 
-                        PlasmaComponents3.Button {
+                        ThemedControls.Button {
                             text: i18n("Deny")
                             icon.name: "dialog-cancel"
                             onClicked: entry.approvalAnswered(entry.approvalId, "deny", false)
                         }
 
-                        PlasmaComponents3.Button {
+                        ThemedControls.Button {
                             text: i18n("Always this session")
                             visible: entry.canRemember
                             onClicked: entry.approvalAnswered(entry.approvalId, "allow", true)
                         }
 
-                        PlasmaComponents3.Button {
+                        ThemedControls.Button {
                             text: i18n("Allow")
                             icon.name: "dialog-ok-apply"
                             onClicked: entry.approvalAnswered(entry.approvalId, "allow", false)
@@ -421,7 +467,7 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
-                        PlasmaComponents3.Button {
+                        ThemedControls.Button {
                             text: i18n("Open settings")
                             icon.name: "configure"
                             onClicked: entry.settingsRequested()

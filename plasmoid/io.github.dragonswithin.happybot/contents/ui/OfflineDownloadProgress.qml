@@ -1,0 +1,95 @@
+/*
+    SPDX-License-Identifier: MIT
+*/
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+
+import org.kde.kirigami as Kirigami
+
+/**
+ * The offline library's download queue as OfflineLibrarySetup.qml shows it:
+ * a progress bar with Stop while archives download, and how the last queue
+ * ended.
+ *
+ * `download` is the `download` part of `GET /library`
+ * (src/happy_bot/offline_downloads.py): its `state`, the archive's `title`,
+ * where it is in the queue (`index` of `count`) and the bytes done. While it
+ * is downloading or being checked the bar and a line of text follow it, and
+ * Stop emits `stopRequested`. A queue that finished or failed shows its
+ * message in a banner that can be closed: closing emits
+ * `resultDismissed(result)`, and the owner hands that back as
+ * `dismissedResult` so the same message stays closed. A queue the user
+ * stopped shows nothing. It takes no space while there is nothing to show,
+ * keeps no state of its own, and its sizes are GB of 1024³ bytes, as Kiwix
+ * lists them.
+ */
+ColumnLayout {
+    id: progress
+
+    required property var download
+    property string dismissedResult: ""
+    signal stopRequested()
+    signal resultDismissed(string result)
+
+    readonly property bool active: download.state === "downloading" || download.state === "verifying"
+    readonly property bool ended: download.state === "done" || download.state === "failed"
+
+    function gigabytes(bytes) {
+        return Math.max(0.1, Math.round(bytes / 1024 / 1024 / 1024 * 10) / 10);
+    }
+
+    visible: active || ended
+    spacing: Kirigami.Units.smallSpacing
+
+    RowLayout {
+        visible: progress.active
+        spacing: Kirigami.Units.smallSpacing
+
+        ThemedControls.ProgressBar {
+            Layout.fillWidth: true
+            from: 0
+            to: Math.max(1, progress.download.total_bytes || 1)
+            value: progress.download.done_bytes || 0
+            indeterminate: !(progress.download.total_bytes > 0)
+        }
+
+        ThemedControls.Button {
+            objectName: "stopLibraryDownload"
+            text: i18n("Stop")
+            icon.name: "media-playback-stop"
+            onClicked: progress.stopRequested()
+        }
+    }
+
+    QQC2.Label {
+        objectName: "libraryDownloadProgress"
+        visible: progress.active
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        font: Kirigami.Theme.smallFont
+        text: {
+            const which = progress.download.count > 1
+                ? i18n("%1 (%2 of %3)", progress.download.title, progress.download.index, progress.download.count)
+                : (progress.download.title || "");
+            return progress.download.state === "verifying"
+                ? i18n("Checking %1…", which)
+                : i18n("Downloading %1: %2 of %3 GB. It carries on if you close this window.", which,
+                       progress.gigabytes(progress.download.done_bytes || 0),
+                       progress.gigabytes(progress.download.total_bytes || 0));
+        }
+    }
+
+    // A stopped download says nothing (the user stopped it); a finished or failed one can be closed.
+    ClosableMessage {
+        objectName: "libraryDownloadResult"
+        Layout.fillWidth: true
+        readonly property string result: progress.ended ? (progress.download.message || "") : ""
+        message: result !== progress.dismissedResult ? result : ""
+        type: progress.download.state === "failed" ? Kirigami.MessageType.Warning : Kirigami.MessageType.Positive
+        onDismissed: progress.resultDismissed(result)
+    }
+}

@@ -357,7 +357,8 @@ class AgentLoopTests(unittest.TestCase):
             [call("5", "install", package="b", fail=True)],
             [call("6", "install", package="b", fail=True), call("7", "install", package="c")],
             [TextDelta("Done.")])
-        self.run_loop(provider)
+        from unittest.mock import Mock
+        self.run_loop(provider, gate=Mock(check=Mock(return_value=(True, ""))))
         self.assertEqual(installs, [{"package": "a"}, {"package": "b", "fail": True},
                                     {"package": "b", "fail": True}, {"package": "c"}])
         self.assertEqual(self.ran, [{"text": "x"}, {"text": "x"}], "read steps may repeat")

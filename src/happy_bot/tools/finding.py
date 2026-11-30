@@ -23,12 +23,8 @@ on (``tools/catalog.py``).
 from __future__ import annotations
 
 import html
-import ipaddress
 import os
 import re
-import shutil
-import socket
-import subprocess
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ElementTree
@@ -36,7 +32,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from .. import browsers
+from .. import attachments, browsers
+from ..network import urlopen
 from .project_search import project_tool
 from .registry import RISK_READ, Tool, ToolFailure, object_schema
 
@@ -133,34 +130,11 @@ def page_text(markup: str) -> tuple[str, str]:
     return extractor.title.strip(), text
 
 
-def _public_host(url: str) -> None:
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ToolFailure("only http and https web addresses can be read")
-    try:
-        addresses = {item[4][0] for item in socket.getaddrinfo(parsed.hostname, None)}
-    except socket.gaierror as error:
-        raise ToolFailure(f"{parsed.hostname} could not be found") from error
-    for address in addresses:
-        ip = ipaddress.ip_address(address.split("%")[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-            raise ToolFailure(f"{parsed.hostname} is on this computer or the local network; only public pages are read")
-
-
-class _PublicRedirects(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to another public address."""
-
-    def redirect_request(self, request, response, code, message, headers, new_url):
-        _public_host(new_url)
-        return super().redirect_request(request, response, code, message, headers, new_url)
-
-
 def read_web_page(arguments: dict[str, Any]) -> str:
     url = str(arguments.get("url") or "").strip()
-    _public_host(url)
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Happy Bot)"})
     try:
-        with urllib.request.build_opener(_PublicRedirects).open(request, timeout=20) as response:
+        with urlopen(request, timeout=20, public=True) as response:
             kind = response.headers.get_content_type()
             data = response.read(MAX_DOWNLOAD_BYTES + 1)
     except OSError as error:
@@ -168,9 +142,10 @@ def read_web_page(arguments: dict[str, Any]) -> str:
     if len(data) > MAX_DOWNLOAD_BYTES:
         raise ToolFailure("the page is too large to read here")
     if kind == "application/pdf" or data[:5] == b"%PDF-":
-        if not shutil.which("pdftotext"):
-            raise ToolFailure("the address is a PDF and pdftotext is not installed")
-        text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=data, capture_output=True, timeout=60).stdout.decode("utf-8", "replace")
+        try:
+            text = attachments.pdf_text(data, "Web page").decode("utf-8", "replace")
+        except (OSError, ValueError) as error:
+            raise ToolFailure(str(error)) from error
         title = url
     elif kind.startswith("text/html") or kind == "application/xhtml+xml":
         title, text = page_text(data.decode("utf-8", "replace"))

@@ -10,6 +10,10 @@ The daemon's default loopback port is derived from the uid so that several
 logged-in users do not collide. The same formula is duplicated in the
 applet's ``main.qml``; change both together.
 
+``DAEMON_UNIT`` is the daemon's systemd user unit (systemd/user/; its header says why it is named
+after the application ID). Happy Bot's own services name it in ``PartOf=`` and ``WantedBy=`` so they
+start and stop with the daemon; the CLI starts it.
+
 ``ensure_runtime_root`` refuses a directory it does not own or that is a
 symlink, because the ``/tmp`` fallback could be pre-created by another user.
 """
@@ -26,6 +30,7 @@ from pathlib import Path
 APP_DIR_NAME = "happy-bot"
 BASE_PORT = 19000
 DEFAULT_HOST = "127.0.0.1"
+DAEMON_UNIT = "app-io.github.dragonswithin.happybot.service"
 
 
 class UnsafeRuntimeDirectory(RuntimeError):

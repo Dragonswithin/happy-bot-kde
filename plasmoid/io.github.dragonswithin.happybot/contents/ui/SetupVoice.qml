@@ -12,7 +12,7 @@ import QtQuick.Dialogs as Dialogs
 import org.kde.kirigami as Kirigami
 
 /**
- * The "Voice" section of the AI Model page (ConfigModels.qml): talking to
+ * The setup wizard's Voice typing step (FirstRunSetup.qml): talking to
  * Happy Bot instead of typing. Its fields map one to one onto the daemon's
  * `voice` settings (src/happy_bot/voice.py): whether the microphone shows
  * (`enabled`; in the panel's search bar, the popup and the floating Happy
@@ -26,20 +26,33 @@ import org.kde.kirigami as Kirigami
  * (`POST /voice/check`). Each field is saved when it is left, through
  * `page.save` (DaemonSettings.qml), which also shows the daemon's message.
  * The "Talk to Happy Bot" shortcut has no key until the user gives it one in
- * System Settings (desktop/happy-bot-shortcuts.desktop). The section keeps
- * only `busy`, while a Find or Test is running.
+ * System Settings (desktop/happy-bot-shortcuts.desktop). Once voice typing is
+ * on, hands-free ("Hey Happy Bot") is switched here too (HandsFreeSetup.qml).
+ * The section keeps only `busy`, while a Find or Test is running.
  */
 SettingsSection {
     id: section
-    title: i18n("Voice input")
+    property string route: ""
+    readonly property bool setupBusy: busy
+    signal configured()
+    function goBack() {
+        if (!route) return false;
+        route = "";
+        result = "";
+        return true;
+    }
+    property bool advanced: false
+    title: advanced ? i18n("Custom speech input") : i18n("Voice input")
     iconName: "audio-input-microphone"
-    description: i18n("Click the microphone and speak. Pausing, or clicking it again, sends your words to the AI.")
+    description: advanced ? i18n("Configure an existing transcription service or a custom speech model.") : i18n("Click the microphone and speak. Pausing, or clicking it again, sends your words to the AI.")
 
     appearance: page.settings?.ui
+    property var options: null
+    signal refreshRequested()
+    property bool guidedPick: false
     required property var page
     readonly property var voice: page.settings && page.settings.voice ? page.settings.voice : null
     readonly property string engine: voice?.input_engine || "service"
-    readonly property bool nativeLook: !(appearance?.robot_mascot ?? true)
     property bool busy: false
     property string result: ""
     property bool resultIsError: false
@@ -66,12 +79,16 @@ SettingsSection {
         section.showResult(i18n("Looking for a speech-to-text service on this computer…"), false);
         section.page.client.request("POST", "/voice/find", {}, function(data) {
             section.busy = false;
-            address.text = data.base_url;
-            section.set("base_url", data.base_url);
-            section.showResult(i18n("Found a speech service on this computer."), false);
+            section.page.save(function(settings) {
+                settings.voice.input_engine = "service";
+                settings.voice.base_url = data.base_url;
+                settings.voice.api_key = "";
+                settings.voice.model = "";
+                settings.voice.enabled = true;
+            }, () => { section.showResult(i18n("Voice typing is ready."), false); section.configured(); });
         }, function(data) {
             section.busy = false;
-            section.showResult(data.error || i18n("No speech-to-text service answered on this computer."), true);
+            section.showRecovery(data, true);
         });
     }
 
@@ -80,29 +97,135 @@ SettingsSection {
         section.busy = true;
         section.page.client.request("POST", "/voice/check", { voice: section.typed() }, function(data) {
             section.busy = false;
-            section.showResult(i18n("The speech service answers. Click the microphone and talk."), false);
+            section.showResult(section.voice?.enabled ? i18n("The speech service answers. Click the microphone and talk.")
+                : i18n("The speech service answers. Turn on Show the microphone to start dictating."), false);
         }, function(data) {
             section.busy = false;
-            section.showResult(data.error || i18n("The speech service did not answer."), true);
+            section.showRecovery(data, false);
         });
     }
 
-    QQC2.CheckBox {
+    function showRecovery(data, finding) {
+        help.checked = true;
+        if (section.advanced) { section.showResult(data.error || i18n("Could not test speech input."), true); return; }
+        if (!section.embedded) Qt.callLater(() => help.forceActiveFocus());
+        section.refreshRequested();
+        section.showResult(finding && data.code === "not_found"
+            ? i18n("No running speech service was found. Set up on-device dictation below or connect a transcription service.")
+            : data.error || i18n("Speech input is unavailable. Choose a setup option below."), true);
+    }
+
+    function useLocalFile(path) {
+        const language = section.voice?.language || "";
+        const candidate = {input_engine: "whisper_cli", whisper_model: path, language: language};
+        section.busy = true;
+        section.showResult(i18n("Testing the speech model on this computer…"), false);
+        section.page.client.request("POST", "/voice/check", {voice: candidate}, function() {
+            section.busy = false;
+            section.page.save(function(settings) {
+                settings.voice.input_engine = "whisper_cli";
+                settings.voice.whisper_model = path;
+                settings.voice.enabled = true;
+            }, function() {
+                section.showResult(i18n("Voice typing is ready. Click the microphone and speak."), false);
+                section.configured();
+            });
+        }, function(data) {
+            section.busy = false;
+            section.showRecovery(data, false);
+        });
+    }
+
+    ColumnLayout {
+        visible: section.embedded && !section.route
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.largeSpacing
+        SetupChoice {
+            visible: !section.page.settings?.agent?.local_only && !!section.options
+            text: i18n("Set up on-device dictation")
+            hint: i18n("Download a speech model. Your audio stays here.")
+            symbol: "audio-input-microphone"
+            nativeLook: section.nativeLook
+            accent: section.accent
+            onClicked: section.route = "download"
+        }
+        SetupChoice {
+            text: i18n("Use a speech model file")
+            symbol: "document-open"
+            nativeLook: section.nativeLook
+            accent: section.accent
+            enabled: !section.busy
+            onClicked: { section.guidedPick = true; whisperPicker.open(); }
+        }
+        SetupChoice {
+            text: i18n("Find an installed speech service")
+            symbol: "edit-find"
+            nativeLook: section.nativeLook
+            accent: section.accent
+            enabled: !section.busy
+            onClicked: { section.route = "find"; section.find(); }
+        }
+    }
+    Kirigami.InlineMessage {
+        Layout.fillWidth: true
+        visible: section.result.length > 0
+        type: section.resultIsError ? Kirigami.MessageType.Warning : Kirigami.MessageType.Information
+        text: section.result
+    }
+    SetupCheckBox {
+        id: help
+        objectName: "speechSetupHelp"
+        visible: !section.advanced && !section.embedded
+        text: i18n("Show voice setup options")
+        checked: section.voice !== null && section.engine === "service" && !section.voice.base_url
+    }
+    VoiceSetupGuide {
+        accent: section.accent
+        nativeLook: section.nativeLook
+        Layout.fillWidth: true
+        compact: section.embedded
+        visible: !section.advanced && (section.embedded ? section.route === "download" : help.checked)
+        options: section.options
+        busy: section.busy
+        localOnly: section.page.settings?.agent?.local_only === true
+        onChooseModel: { section.guidedPick = true; whisperPicker.open(); }
+        onPrepare: size => {
+            section.busy = true;
+            section.showResult(i18n("Preparing the speech engine and model. The first download can take a few minutes."), false);
+            section.page.client.request("POST", "/voice/prepare", {size}, function(data) {
+                section.refreshRequested();
+                section.useLocalFile(data.path);
+            }, function(data) {
+                section.busy = false;
+                section.showRecovery(data, false);
+            });
+        }
+        onFindService: section.find()
+    }
+
+    SetupCheckBox {
         id: micShown
+        visible: !section.advanced && !section.embedded
         text: i18n("Show the microphone")
-        checked: section.voice ? section.voice.enabled : false
+        checked: section.voice?.enabled ?? false
         onToggled: section.set("enabled", checked)
     }
 
-    QQC2.Button {
-        id: serviceSettings
-        text: i18n("Speech service settings")
-        icon.name: checked ? "arrow-down" : "arrow-right"
-        checkable: true
+    ThemedControls.Button {
+        visible: !section.embedded && !section.advanced && !!section.voice && (section.engine !== "service" || !!section.voice.base_url)
+        text: i18n("Test voice input")
+        enabled: !section.busy
+        onClicked: section.test()
+    }
+
+    HandsFreeSetup {
+        objectName: "handsFreeSetup"
+        visible: !section.advanced && !!section.voice?.enabled
+        page: section.page
     }
 
     Kirigami.FormLayout {
-        visible: serviceSettings.checked
+        visible: section.advanced
         Layout.fillWidth: true
 
         AssistantComboBox {
@@ -115,11 +238,11 @@ SettingsSection {
             currentIndex: engines.indexOf(section.engine)
             onActivated: index => section.set("input_engine", engines[index])
         }
-        QQC2.Button {
+        ThemedControls.Button {
             visible: section.engine === "whisper_cli"
             Kirigami.FormData.label: i18n("Whisper model")
             text: section.voice?.whisper_model?.split("/").pop() || i18n("Choose model file…")
-            onClicked: whisperPicker.open()
+            onClicked: { section.guidedPick = false; whisperPicker.open(); }
         }
         QQC2.Label {
             visible: section.engine === "live_dbus"
@@ -127,17 +250,30 @@ SettingsSection {
             wrapMode: Text.Wrap
             text: i18n("Uses completed phrases from the running org.kde.assistant.stt service while Happy Bot is listening.")
         }
-        QQC2.TextField {
+        QQC2.Label {
+            visible: section.engine === "service"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: section.page.settings?.agent?.local_only
+                ? i18n("Enter your local server’s API base URL. It must support audio/transcriptions.")
+                : i18n("Enter the API base URL, speech model and key supplied by your transcription provider, then select Test speech service. For example, Groq uses https://api.groq.com/openai/v1 and whisper-large-v3-turbo.")
+        }
+        ThemedControls.Button {
+            visible: section.engine === "service" && !section.page.settings?.agent?.local_only
+            text: i18n("Groq speech setup guide…")
+            onClicked: Qt.openUrlExternally("https://console.groq.com/docs/speech-to-text")
+        }
+        ThemedControls.TextField {
             id: address
             visible: section.engine === "service"
             Kirigami.FormData.label: i18n("Service address:")
             Layout.fillWidth: true
-            placeholderText: "http://127.0.0.1:52625/v1"
-            text: section.voice ? section.voice.base_url : ""
+            placeholderText: i18n("Your transcription provider’s API base URL")
+            text: section.voice?.base_url || ""
             onEditingFinished: section.set("base_url", text.trim())
         }
 
-        QQC2.Button {
+        ThemedControls.Button {
             visible: section.engine === "service"
             text: i18n("Find on this computer")
             icon.name: "edit-find"
@@ -145,39 +281,39 @@ SettingsSection {
             onClicked: section.find()
         }
 
-        QQC2.TextField {
+        ThemedControls.TextField {
             visible: section.engine === "service"
             Kirigami.FormData.label: i18n("API key")
             echoMode: TextInput.Password
             placeholderText: section.voice?.api_key === null ? i18n("Saved key") : i18n("Optional")
             onEditingFinished: if (text) { section.set("api_key", text); clear() }
         }
-        QQC2.Button {
+        ThemedControls.Button {
             visible: section.engine === "service" && section.voice?.api_key === null
             text: i18n("Remove saved key")
             onClicked: section.set("api_key", "")
         }
-        QQC2.TextField {
+        ThemedControls.TextField {
             id: model
             visible: section.engine === "service"
             Kirigami.FormData.label: i18n("Speech model:")
             Layout.fillWidth: true
             placeholderText: i18n("Optional, e.g. whisper-v3:turbo")
-            text: section.voice ? section.voice.model : ""
+            text: section.voice?.model || ""
             onEditingFinished: section.set("model", text.trim())
         }
 
-        QQC2.TextField {
+        ThemedControls.TextField {
             id: language
             visible: section.engine !== "live_dbus"
             Kirigami.FormData.label: i18n("Language code:")
             Layout.preferredWidth: Kirigami.Units.gridUnit * 8
             placeholderText: i18n("e.g. en or de")
-            text: section.voice ? section.voice.language : "en"
+            text: section.voice?.language ?? "en"
             onEditingFinished: section.set("language", text.trim())
         }
 
-        QQC2.Button {
+        ThemedControls.Button {
             text: i18n("Test speech service")
             icon.name: "media-playback-start"
             enabled: !section.busy && (section.engine !== "service" || address.text.trim().length > 0)
@@ -186,20 +322,21 @@ SettingsSection {
     }
 
     Dialogs.FileDialog {
+        // A chooser is an ordinary window: belong to Happy Bot's own window, and let it step below
+        // the chooser while open (PositionedWindow.qml). Not set by default for a dialog inside an item.
+        parentWindow: section.Window.window
+        onVisibleChanged: parentWindow?.chooserVisible?.(visible)
         id: whisperPicker
         title: i18n("Choose a local whisper.cpp model")
-        onAccepted: section.set("whisper_model", decodeURIComponent(String(selectedFile).replace(/^file:\/\//, "")))
-    }
-
-    Kirigami.InlineMessage {
-        Layout.fillWidth: true
-        visible: serviceSettings.checked && section.result.length > 0
-        type: section.resultIsError ? Kirigami.MessageType.Error : Kirigami.MessageType.Information
-        text: section.result
+        onAccepted: {
+            const path = decodeURIComponent(String(selectedFile).replace(/^file:\/\//, ""));
+            if (section.guidedPick) section.useLocalFile(path);
+            else section.set("whisper_model", path);
+        }
     }
 
     QQC2.Label {
-        visible: serviceSettings.checked
+        visible: section.advanced
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         font: Kirigami.Theme.smallFont

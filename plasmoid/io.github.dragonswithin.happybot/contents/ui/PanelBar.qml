@@ -9,7 +9,6 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 
 import org.kde.kirigami as Kirigami
-import org.kde.plasma.components as PlasmaComponents3
 
 /**
  * The applet's search-bar panel form: a text field in the panel beside the
@@ -111,7 +110,7 @@ Item {
         field.cursorPosition = text.length;
     }
 
-    PlasmaComponents3.TextField {
+    ThemedControls.TextField {
         id: field
 
         anchors.left: parent.left
@@ -166,7 +165,7 @@ Item {
             recording: bar.listening
         }
 
-        QQC2.BusyIndicator {
+        ThemedControls.BusyIndicator {
             id: spinner
             anchors.right: mic.visible ? mic.left : parent.right
             anchors.rightMargin: Kirigami.Units.smallSpacing

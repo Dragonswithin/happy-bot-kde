@@ -111,7 +111,7 @@ def _number(path: Path) -> int | None:
     return int(value) if re.fullmatch(r"-?\d+", value) else None
 
 
-def _meminfo() -> dict[str, int]:
+def memory_info() -> dict[str, int]:
     values = {}
     for line in _text(Path("/proc/meminfo")).splitlines():
         key, _, rest = line.partition(":")
@@ -149,35 +149,44 @@ def _gpu_name(device: Path) -> str:
     return _gpu_names[slot]
 
 
-def _gpus(sys_root: Path = Path("/sys")) -> list[dict[str, Any]]:
+def gpu_info(sys_root: Path = Path("/sys"), *, for_setup: bool = False) -> list[dict[str, Any]]:
     found = []
-    for card in sorted((sys_root / "class/drm").glob("card[0-9]")):
+    for card in sorted((sys_root / "class/drm").glob("card[0-9]*")):
+        if not card.name[4:].isdigit():
+            continue
         device = card / "device"
         busy = _number(device / "gpu_busy_percent")
-        if busy is None:
+        if busy is None and not (for_setup and (device / "mem_info_vram_total").is_file()):
             continue
         temperature = None
         for hwmon in (device / "hwmon").glob("hwmon*"):
             milli = _number(hwmon / "temp1_input")
             temperature = milli / 1000 if milli is not None else temperature
-        found.append({"id": "drm:" + card.name, "name": _gpu_name(device), "busy_percent": busy, "temp_c": temperature,
+        found.append({"id": "drm:" + card.name, "name": _gpu_name(device), "driver": (device / "driver").resolve().name,
+                      "busy_percent": busy, "temp_c": temperature,
                       "memory_used": _number(device / "mem_info_vram_used"),
                       "memory_total": _number(device / "mem_info_vram_total"),
                       "shared_used": _number(device / "mem_info_gtt_used"),
                       "shared_total": _number(device / "mem_info_gtt_total")})
     if shutil.which("nvidia-smi"):
         try:
-            out = subprocess.run(["nvidia-smi", "--query-gpu=uuid,name,utilization.gpu,temperature.gpu,memory.used,"
-                                  "memory.total", "--format=csv,noheader,nounits"],
+            fields = "uuid,name,utilization.gpu,temperature.gpu,memory.used,memory.total"
+            if for_setup:
+                fields += ",compute_cap,driver_version"
+            out = subprocess.run(["nvidia-smi", "--query-gpu=" + fields, "--format=csv,noheader,nounits"],
                                  capture_output=True, text=True, timeout=3).stdout
         except (OSError, subprocess.TimeoutExpired):
             out = ""
         for line in out.splitlines():
             parts = [part.strip() for part in line.split(",")]
-            if len(parts) == 6 and all(re.fullmatch(r"\d+(\.\d+)?", part) for part in parts[2:]):
-                found.append({"id": parts[0], "name": parts[1], "busy_percent": float(parts[2]), "temp_c": float(parts[3]),
+            if len(parts) in (6, 8) and all(part.isdigit() for part in parts[4:6]):
+                found.append({"id": parts[0], "name": parts[1], "driver": "nvidia",
+                              "busy_percent": float(parts[2]) if parts[2].isdigit() else None,
+                              "temp_c": float(parts[3]) if parts[3].isdigit() else None,
                               "memory_used": int(float(parts[4])) * 1024**2,
                               "memory_total": int(float(parts[5])) * 1024**2, "shared_used": None, "shared_total": None})
+                if for_setup and len(parts) == 8:
+                    found[-1].update(compute_cap=parts[6], driver_version=parts[7])
     return found
 
 
@@ -314,11 +323,11 @@ def overview(history: History) -> dict[str, Any]:
     """Everything the System info view shows at the top (see the module docstring)."""
     samples = history.samples()
     latest = samples[-1] if samples else {}
-    memory = _meminfo()
+    memory = memory_info()
     total, available = memory.get("MemTotal", 0), memory.get("MemAvailable", 0)
     load = _text(Path("/proc/loadavg")).split()[:3]
     uptime = _text(Path("/proc/uptime")).split()
-    gpus, disks = _gpus(), _disks()
+    gpus, disks = gpu_info(), _disks()
     hardware = history.hardware(gpus, _disk_counters(disks))
     return {
         "cpu": {"model": _cpu_model(), "cores": os.cpu_count() or 0, "percent": latest.get("cpu_percent"),

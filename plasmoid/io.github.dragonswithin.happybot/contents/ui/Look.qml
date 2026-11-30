@@ -12,12 +12,14 @@ import QtQuick
  * assistant (`assistantIcon`: the wand, or the robot mascot `robotIcon`
  * when the `useRobotMascot` setting is on), which icon stands for a search
  * hit, which kind of result it is and its heading (`hitGroup`,
- * `hitGroupTitle`, `groupHits`), how to show a path compactly, and the tint
+ * `hitGroupTitle`, `groupHits`), which folder tells two same-named recent
+ * chips apart (`chipFolder`), how to show a path compactly, and the tint
  * used for cards. Pure
  * functions and constants only; no state and no requests. Registered as a
  * singleton in qmldir so every view formats things the same way.
  */
 QtObject {
+    readonly property color onMascotAccent: "#142126"
     readonly property string homePath: String(QtCore.StandardPaths.writableLocation(
         QtCore.StandardPaths.HomeLocation)).replace(/^file:\/\//, "")
 
@@ -37,8 +39,25 @@ QtObject {
         { id: "dotty", name: "Dotty", accent: "#ca8cc0", pivot: Qt.point(24, 9), turn: 110, ms: 580 }
     ]
 
-    function appearanceThemes(wandName: string): var {
-        return robotStyles.concat([{id: "wand", name: wandName}]);
+    // Most controls live in a wizard, settings card or popup. Walk visual
+    // parents so loaded editors and delegates keep the same live bindings.
+    function controlTheme(parentItem, desktopAccent) {
+        for (let item = parentItem; item; item = item.parent) {
+            if (item.nativeLook !== undefined && item.accent !== undefined)
+                return {nativeLook: item.nativeLook, accent: item.accent};
+            if (item.controlAppearance)
+                return themeFromPreferences(item.controlAppearance, desktopAccent);
+        }
+        return themeFromPreferences(SharedUiPreferences.ui, desktopAccent);
+    }
+
+    function themeFromPreferences(ui, desktopAccent) {
+        const mascot = ui?.robot_mascot ?? true;
+        return {nativeLook: !mascot, accent: assistantAccent(mascot, ui?.robot_style || "pip", desktopAccent)};
+    }
+
+    function appearanceThemes(nativeName: string): var {
+        return robotStyles.concat([{id: "wand", name: nativeName}]);
     }
 
     function robotDesign(style: string): var {
@@ -102,6 +121,9 @@ QtObject {
         if (hit.kind === "link") {
             return "internet-web-browser";
         }
+        if (hit.kind === "photo") {
+            return hit.video ? "video-x-generic" : "image-x-generic";
+        }
         if (hit.kind === "article") {
             return "documentation";
         }
@@ -112,15 +134,18 @@ QtObject {
 
     // The kinds of search result, in the order they are listed under their headings (FileResults.qml).
     readonly property var hitGroups: ["command", "answer", "characters", "applications", "settings", "bookmarks",
-                                      "websites", "wikipedia", "web", "chats", "files"]
+                                      "websites", "library", "web", "chats", "files", "photos"]
 
     /** Which kind of result a hit is: a quick result by its action, anything from the file search "files". */
     function hitGroup(hit) {
         if (!hit) {
             return "";
         }
-        if (hit.source === "web" || hit.source === "wikipedia") {
+        if (hit.source === "web" || hit.source === "library") {
             return hit.source;
+        }
+        if (hit.kind === "photo") {
+            return "photos";
         }
         if (hit.kind !== "quick") {
             return "files";
@@ -146,12 +171,13 @@ QtObject {
         case "answer": return i18n("Answer");
         case "characters": return i18n("Characters");
         case "web": return i18n("On the web");
-        case "wikipedia": return i18n("Wikipedia");
+        case "library": return i18n("Offline library");
         case "applications": return i18n("Applications");
         case "settings": return i18n("Settings");
         case "bookmarks": return i18n("Bookmarks");
         case "websites": return i18n("Recent websites");
         case "chats": return i18n("Saved chats");
+        case "photos": return i18n("Photos");
         default: return i18n("Files");
         }
     }
@@ -176,8 +202,12 @@ QtObject {
             const parts = subtitle.split(" · ");
             return parts.length > 1 ? parts.slice(1).join(" · ") : "";
         }
-        if (hit.source === "wikipedia") {
-            return hit.snippet || "";
+        if (hit.source === "library") {  // which archive it is from, then what the page says
+            return [hit.shelf, hit.snippet].filter(part => !!part).join(" · ");
+        }
+        if (hit.kind === "photo") {  // when, where and who, from Immich
+            const taken = hit.taken ? Qt.formatDate(new Date(hit.taken.substring(0, 10) + "T12:00:00"), Locale.ShortFormat) : "";
+            return [taken, hit.place, (hit.people || []).join(", ")].filter(part => !!part).join(" · ");
         }
         if (hit.kind === "link") {
             const match = hit.location.match(/^https?:\/\/([^\/]+)/);
@@ -186,6 +216,17 @@ QtObject {
         }
         const folder = hit.location.substring(0, hit.location.lastIndexOf("/")) || "/";
         return shortPath(folder);
+    }
+
+    /** The folder name that tells a recent chip apart: "" unless another of `items` has the same title, else
+     *  the name of the folder it is in, so two folders called "ken" can be told apart without hovering. */
+    function chipFolder(hit, items) {
+        // Counted, not compared by identity: a model hands out a fresh copy of each item, so `hit` is never in `items`.
+        if (!hit.location || items.filter(other => other.title === hit.title).length < 2) {
+            return "";
+        }
+        const folder = hit.location.substring(0, hit.location.lastIndexOf("/"));
+        return folder.substring(folder.lastIndexOf("/") + 1);
     }
 
     /** "14:05" today, "Yesterday", the weekday within a week, else the date. */

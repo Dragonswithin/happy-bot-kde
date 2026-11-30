@@ -31,7 +31,7 @@
 #   --no-start    install without enabling or restarting the daemon
 #   --no-panel    do not add the search bar to a panel
 #   --uninstall   remove everything this script installed, the bar from every
-#                 panel, and the reminder and routine timers the assistant
+#                 panel, and the reminder, routine and offline library timers the assistant
 #                 created; your settings in ~/.config/happy-bot stay
 #   --purge       with --uninstall: remove the settings too
 set -euo pipefail
@@ -42,7 +42,9 @@ BIN_DIR="${HOME}/.local/bin"
 LIB_DIR="${HOME}/.local/lib/happy-bot"
 CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/happy-bot"
 PACKAGE_SRC="${REPO_ROOT}/src/happy_bot"
-SERVICE_NAME="happy-bot-daemon.service"
+SERVICE_NAME="app-io.github.dragonswithin.happybot.service"
+# The daemon's unit before 2026-11-30; an upgrade or uninstall stops and removes it.
+OLD_SERVICE_NAME="happy-bot-daemon.service"
 SERVICE_SRC="${REPO_ROOT}/systemd/user/${SERVICE_NAME}"
 SERVICE_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
 PLASMOID_ID="io.github.dragonswithin.happybot"
@@ -129,12 +131,11 @@ add_bar_to_panel() {
     else { (target || all[0]).addWidget('${PLASMOID_ID}'); print('added'); }" || true
 }
 
-# Plasma Windowed advertises its generic application ID. Match only the
-# Happy Bot settings window so other Plasma Windowed applets keep their icons.
-settings_window_icon() {
-  local action="$1" group="io.github.dragonswithin.happybot-settings-icon" rules count key order_key=Order
-  local -a keys=(Description wmclass wmclassmatch title titlematch desktopfile desktopfilerule)
-  local -a values=("Happy Bot settings icon" org.kde.plasmawindowed 1 "Happy Bot" 2 "$PLASMOID_ID" 2)
+# One KWin window rule in kwinrulesrc: kwin_rule install|uninstall GROUP KEY=VALUE...
+# Install writes the keys and adds GROUP to the rule order; uninstall deletes them and takes it out.
+kwin_rule() {
+  local action="$1" group="$2" rules count pair order_key=Order
+  shift 2
   command -v kreadconfig6 >/dev/null && command -v kwriteconfig6 >/dev/null || return 0
   rules="$(kreadconfig6 --file kwinrulesrc --group General --key "$order_key" --default __missing__)" || return
   if [[ "$rules" == __missing__ ]]; then
@@ -144,8 +145,8 @@ settings_window_icon() {
   count="$(kreadconfig6 --file kwinrulesrc --group General --key count --default 0)" || return
   if [[ -z "$rules" && "$count" != 0 ]]; then return 0; fi  # Leave old-format rules to KWin's migration.
   if [[ "$action" == install ]]; then
-    for key in "${!keys[@]}"; do
-      kwriteconfig6 --file kwinrulesrc --group "$group" --key "${keys[key]}" "${values[key]}" || return
+    for pair in "$@"; do
+      kwriteconfig6 --file kwinrulesrc --group "$group" --key "${pair%%=*}" "${pair#*=}" || return
     done
     if [[ ",$rules," != *",$group,"* ]]; then rules="${rules:+$rules,}$group"; fi
   else
@@ -154,8 +155,8 @@ settings_window_icon() {
     rules="${rules/,$group,/,}"
     rules="${rules#,}"
     rules="${rules%,}"
-    for key in "${keys[@]}"; do
-      kwriteconfig6 --file kwinrulesrc --group "$group" --key "$key" --delete || return
+    for pair in "$@"; do
+      kwriteconfig6 --file kwinrulesrc --group "$group" --key "${pair%%=*}" --delete || return
     done
   fi
   kwriteconfig6 --file kwinrulesrc --group General --key "$order_key" "$rules" || return
@@ -164,26 +165,71 @@ settings_window_icon() {
   fi
 }
 
+# Plasma Windowed advertises its generic application ID. Match only the
+# Happy Bot settings window so other Plasma Windowed applets keep their icons.
+settings_window_icon() {
+  kwin_rule "$1" io.github.dragonswithin.happybot-settings-icon "Description=Happy Bot settings icon" \
+    wmclass=org.kde.plasmawindowed wmclassmatch=1 "title=Happy Bot" titlematch=2 "desktopfile=$PLASMOID_ID" \
+    desktopfilerule=2
+}
+
+# The app (happy-bot-app) runs the widget in Plasma Windowed, whose own window, titled exactly
+# "Happy Bot", is always hidden: the floating Happy Bot is a separate window. When Plasma
+# Windowed shows that window (its tray entry was clicked) and Happy Bot hides it again, KWin can
+# keep listing the hidden window, so the task manager showed an entry that did nothing when
+# clicked and quit the app when closed. This rule keeps that window out of the task manager,
+# pager and window switcher; the settings window ("Happy Bot Settings") is not matched.
+app_host_window() {
+  kwin_rule "$1" io.github.dragonswithin.happybot-app-host "Description=Happy Bot app host window" \
+    wmclass=org.kde.plasmawindowed wmclassmatch=1 "title=Happy Bot" titlematch=1 skiptaskbar=true \
+    skiptaskbarrule=2 skippager=true skippagerrule=2 skipswitcher=true skipswitcherrule=2
+}
+
 require_command kpackagetool6
 require_command systemctl
 
 if (( uninstall )); then
   if (( dry_run )); then
     printf 'Would stop and disable %s and remove its unit file\n' "$SERVICE_NAME"
-    printf 'Would remove the reminder and routine timers the assistant created, and the KRunner plugin\n'
+    printf 'Would remove the reminder, routine and offline library timers the assistant created, and the KRunner plugin\n'
     printf 'Would stop the Happy Bot app and remove its icon, menu and login entries\n'
+    printf 'Would remove the SearXNG Happy Bot set up for web search, if any\n'
     printf 'Would remove the search bar from every panel and uninstall the applet\n'
     printf 'Would remove %s and the launchers in %s\n' "$LIB_DIR" "$BIN_DIR"
     if (( purge )); then printf 'Would remove settings in %s\n' "$CONFIG_DIR"; else printf 'Would keep settings in %s\n' "$CONFIG_DIR"; fi
     exit 0
   fi
   settings_window_icon uninstall || printf 'Could not remove the Happy Bot settings icon rule.\n' >&2
+  app_host_window uninstall || printf 'Could not remove the Happy Bot app window rule.\n' >&2
   [[ -x "${BIN_DIR}/happy-bot-app" ]] && "${BIN_DIR}/happy-bot-app" --quit || true
-  systemctl --user disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
-  rm -f -- "${SERVICE_DIR}/${SERVICE_NAME}"
+  for unit in "$SERVICE_NAME" "$OLD_SERVICE_NAME"; do
+    systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
+    rm -f -- "${SERVICE_DIR}/${unit}"
+  done
+  # Happy Bot's own SearXNG (src/happy_bot/searxng_setup.py): its service, container image or
+  # environment, and settings. The CLI needs no daemon for this.
+  [[ -x "${BIN_DIR}/happy-bot" ]] && "${BIN_DIR}/happy-bot" searxng remove >/dev/null 2>&1 || true
+  # Happy Bot's own Immich (src/happy_bot/immich_setup.py): its service and containers. Its data stays
+  # (photos uploaded to it, its database); the user's picture folders are never touched.
+  [[ -x "${BIN_DIR}/happy-bot" ]] && "${BIN_DIR}/happy-bot" immich remove >/dev/null 2>&1 || true
+  # Happy Bot's own calendar server (src/happy_bot/radicale_setup.py): its service. The calendars and
+  # contacts stay in ~/.local/share/happy-bot/radicale.
+  [[ -x "${BIN_DIR}/happy-bot" ]] && "${BIN_DIR}/happy-bot" radicale remove >/dev/null 2>&1 || true
+  # Happy Bot's own Home Assistant (src/happy_bot/homeassistant_setup.py): its service and container. Its
+  # home (devices, automations, history) stays in ~/.local/share/happy-bot/homeassistant.
+  [[ -x "${BIN_DIR}/happy-bot" ]] && "${BIN_DIR}/happy-bot" homeassistant remove >/dev/null 2>&1 || true
+  if [[ -f "${SERVICE_DIR}/happy-bot-local-chat.service" ]] && grep -qx 'X-HappyBot=yes' "${SERVICE_DIR}/happy-bot-local-chat.service"; then
+    systemctl --user disable --now happy-bot-local-chat.service || true
+    rm -f -- "${SERVICE_DIR}/happy-bot-local-chat.service"
+  fi
+  # Happy Bot's own picture generator (src/happy_bot/picture_setup.py); its downloads stay with the others.
+  if [[ -f "${SERVICE_DIR}/happy-bot-pictures.service" ]] && grep -qx 'X-HappyBot=yes' "${SERVICE_DIR}/happy-bot-pictures.service"; then
+    systemctl --user disable --now happy-bot-pictures.service || true
+    rm -f -- "${SERVICE_DIR}/happy-bot-pictures.service"
+  fi
   # Reminder and routine units carry this marker (src/happy_bot/user_timers.py);
   # nothing else in the directory is touched.
-  for unit in "${SERVICE_DIR}"/happy-bot-reminder-* "${SERVICE_DIR}"/happy-bot-routine-*; do
+  for unit in "${SERVICE_DIR}"/happy-bot-reminder-* "${SERVICE_DIR}"/happy-bot-routine-* "${SERVICE_DIR}"/happy-bot-wikipedia-* "${SERVICE_DIR}"/happy-bot-library-*; do
     [[ -f "$unit" ]] && grep -q '^X-HappyBot=yes' "$unit" || continue
     case "$unit" in *.timer|*.path) systemctl --user disable --now "$(basename -- "$unit")" >/dev/null 2>&1 || true ;; esac
     rm -f -- "$unit"
@@ -227,6 +273,7 @@ if (( dry_run )); then
   for launcher in "${LAUNCHERS[@]}"; do
     printf 'Would install %s -> %s\n' "${REPO_ROOT}/launchers/${launcher}" "${BIN_DIR}/${launcher}"
   done
+  [[ -f "${SERVICE_DIR}/${OLD_SERVICE_NAME}" ]] && printf 'Would stop and remove the old unit %s\n' "$OLD_SERVICE_NAME"
   printf 'Would install %s -> %s\n' "$SERVICE_SRC" "${SERVICE_DIR}/${SERVICE_NAME}"
   printf 'Would install %s -> %s\n' "$KRUNNER_SRC" "${KRUNNER_DIR}/happy-bot.desktop"
   printf 'Would install %s -> %s (and link it for global shortcuts)\n' "$SHORTCUTS_SRC" "${APPLICATIONS_DIR}/happy-bot-shortcuts.desktop"
@@ -250,9 +297,24 @@ install -d -m 0755 "${LIB_DIR}/happy_bot"
 (cd "$PACKAGE_SRC" && find . -name '*.py' -print0) | while IFS= read -r -d '' file; do
   install -D -m 0644 "${PACKAGE_SRC}/${file}" "${LIB_DIR}/happy_bot/${file}"
 done
+install -m 0644 "${PACKAGE_SRC}/starter_models.json" "${LIB_DIR}/happy_bot/starter_models.json"
+install -m 0644 "${PACKAGE_SRC}/picture_models.json" "${LIB_DIR}/happy_bot/picture_models.json"
+install -m 0644 "${PACKAGE_SRC}/weather_stations.qml" "${LIB_DIR}/happy_bot/weather_stations.qml"
 for launcher in "${LAUNCHERS[@]}"; do
   install -m 0755 "${REPO_ROOT}/launchers/${launcher}" "${BIN_DIR}/${launcher}"
 done
+if [[ -f "${SERVICE_DIR}/${OLD_SERVICE_NAME}" ]]; then  # the daemon's old unit name: hand over to the new one
+  systemctl --user disable --now "$OLD_SERVICE_NAME" >/dev/null 2>&1 || true
+  rm -f -- "${SERVICE_DIR}/${OLD_SERVICE_NAME}"
+fi
+# Happy Bot's own services (marked X-HappyBot=yes) written for the old name start with the new one.
+moved_units=()
+for unit in "${SERVICE_DIR}"/happy-bot-*.service; do
+  [[ -f "$unit" ]] && grep -qx 'X-HappyBot=yes' "$unit" && grep -qF "$OLD_SERVICE_NAME" "$unit" || continue
+  sed -i "s/${OLD_SERVICE_NAME//./\\.}/${SERVICE_NAME}/g" "$unit"
+  [[ -L "${SERVICE_DIR}/${OLD_SERVICE_NAME}.wants/$(basename -- "$unit")" ]] && moved_units+=("$(basename -- "$unit")")
+done
+rm -rf -- "${SERVICE_DIR}/${OLD_SERVICE_NAME}.wants"
 install -m 0644 "$SERVICE_SRC" "${SERVICE_DIR}/${SERVICE_NAME}"
 install -D -m 0644 "$KRUNNER_SRC" "${KRUNNER_DIR}/happy-bot.desktop"
 install -D -m 0644 "$SHORTCUTS_SRC" "${APPLICATIONS_DIR}/happy-bot-shortcuts.desktop"
@@ -260,13 +322,16 @@ install -D -m 0644 "${PLASMOID_DIR}/contents/images/happy-bot.svg" "$APP_ICON"
 python3 "${SCRIPT_DIR}/mascot_tray_icons.py" "$(dirname -- "$APP_ICON")"
 install -D -m 0644 "$APP_ENTRY_SRC" "${APPLICATIONS_DIR}/${PLASMOID_ID}.desktop"
 settings_window_icon install || printf 'Could not set the Happy Bot settings window icon.\n' >&2
+app_host_window install || printf 'Could not keep the Happy Bot app window out of the task manager.\n' >&2
 if [[ -f "${AUTOSTART_DIR}/${PLASMOID_ID}.desktop" ]]; then
-  install -m 0644 "${APPLICATIONS_DIR}/${PLASMOID_ID}.desktop" "${AUTOSTART_DIR}/${PLASMOID_ID}.desktop"
+  sed 's/^Exec=happy-bot-app --open$/Exec=happy-bot-app/' "${APPLICATIONS_DIR}/${PLASMOID_ID}.desktop" \
+    > "${AUTOSTART_DIR}/${PLASMOID_ID}.desktop"
 fi
 install -d -m 0755 "$KGLOBALACCEL_DIR"
 ln -sf -- "${APPLICATIONS_DIR}/happy-bot-shortcuts.desktop" "${KGLOBALACCEL_DIR}/happy-bot-shortcuts.desktop"
 
 systemctl --user daemon-reload
+for unit in "${moved_units[@]}"; do systemctl --user enable "$unit" >/dev/null 2>&1 || true; done
 if (( start_service )); then
   systemctl --user enable "$SERVICE_NAME" >/dev/null
   systemctl --user restart "$SERVICE_NAME"

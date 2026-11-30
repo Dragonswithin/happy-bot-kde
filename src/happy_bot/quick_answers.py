@@ -6,8 +6,9 @@
   safe evaluator over Python's ``ast`` (numbers, operators, parentheses and
   a fixed set of functions and constants; nothing else is executed);
 - percentages (``15% of 80``, ``80 + 15%``);
-- unit conversions (``5 km to miles``, ``100 F in C``), through the user's
-  ``qalc`` (libqalculate) when it is installed; only text shaped like
+- unit and currency conversions (``5 km to miles``, ``100 F in C``, ``100 USD to EUR``: money to
+  two decimals, with the date of the rates qalc has, exchange_rates.py; the bar never fetches rates),
+  through the user's ``qalc`` (libqalculate) when it is installed; only text shaped like
   ``<number> <unit> to|in <unit>`` is sent to it, because qalc reads almost
   any words as units;
 - dates (``3 weeks from friday``, ``10 days ago``, ``days until 2026-12-25``);
@@ -30,6 +31,8 @@ import shutil
 import subprocess
 import zoneinfo
 from typing import Any
+
+from . import exchange_rates
 
 _BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
            ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow}
@@ -176,6 +179,15 @@ def world_time(text: str, now: datetime.datetime | None = None) -> tuple[str, st
     return moment.strftime("%H:%M, %A"), zone.replace("_", " ")
 
 
+def money(converted: str) -> str:
+    """A currency conversion's "91.26585744 EUR" as "91.27 EUR"."""
+    amount, _space, unit = converted.partition(" ")
+    try:
+        return f"{float(amount.replace('−', '-')):,.2f} {unit}".strip()
+    except ValueError:
+        return converted
+
+
 def answer(text: str) -> dict[str, Any] | None:
     """One computed answer for the typed text, or None."""
     for compute in (percentage, date_answer, world_time):
@@ -186,6 +198,10 @@ def answer(text: str) -> dict[str, Any] | None:
     if result is not None:
         return {"title": f"= {result}", "subtitle": text.strip(), "value": result}
     converted = convert(text)
+    if converted is not None and exchange_rates.is_currency(text):
+        date = exchange_rates.rates_date()  # the bar never fetches rates; it says how old they are
+        shown = money(converted)
+        return {"title": shown, "subtitle": text.strip() + (f" · exchange rates of {date}" if date else ""), "value": shown}
     if converted is not None:
         return {"title": converted, "subtitle": text.strip(), "value": converted}
     return None

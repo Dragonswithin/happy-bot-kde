@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Exercise the desktop nudge inside the shared panel and floating assistant view.
+// Exercise the desktop nudge inside the shared panel and floating assistant view; it never shows over the
+// setup wizard.
 import QtQuick
 import QtTest
 import org.kde.plasma.components as PlasmaComponents3
@@ -74,6 +75,15 @@ Item {
             mouseClick(action);
             compare(settings.count, 1);
             compare(asked.count, 0);
+        }
+
+        function test_neverOverTheSetupWizard() {
+            verify(card.visible);
+            view.firstRunWizardOpen = true;  // "Software updates are available" is not a setup step
+            verify(!card.visible);
+            compare(card.height, 0);
+            view.firstRunWizardOpen = false;
+            verify(card.visible);
         }
 
         function test_conditionsWaitUntilTheUserIsFree() {

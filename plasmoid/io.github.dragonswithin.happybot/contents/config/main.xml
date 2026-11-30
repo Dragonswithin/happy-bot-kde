@@ -30,14 +30,16 @@
     <entry name="daemonUrl" type="String">
       <default></default>
     </entry>
-    <!-- What the panel shows. false (default): the assistant's icon, which
-         opens a popup where the user types. true: a search bar (a text field
-         in the panel) where the user types, with results in a popup above
-         it. While the bar has keyboard focus Plasma draws its blue panel
-         focus indicator, which a widget cannot switch off. Vertical panels
-         always show the icon. -->
+    <!-- What the panel shows. true (default, since 2026-11-29): a search bar
+         (a text field in the panel) where the user types, with results in a
+         popup above it. false: the assistant's icon, which opens a popup
+         where the user types. While the bar has keyboard focus Plasma draws
+         its blue panel focus indicator, which a widget cannot switch off.
+         Vertical panels, and Happy Bot run as its own app, always show the
+         icon. A widget added before the default changed and never switched
+         keeps no stored value, so it follows the new default. -->
     <entry name="inputInPanel" type="Bool">
-      <default>false</default>
+      <default>true</default>
     </entry>
     <!-- Width of the panel search bar, in Plasma grid units (one grid unit
          is about the height of a line of text). Default 11. Range 8 to 60.

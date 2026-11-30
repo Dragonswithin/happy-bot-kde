@@ -94,6 +94,20 @@ class UiSchemaTests(unittest.TestCase):
         self.assertEqual({row["theme"] for row in sounds.values()}, {"orbit"})
         self.assertEqual(validate_ui(old), old)
 
+    def test_fresh_profile_enables_four_cues_and_preserves_explicit_mutes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            settings = load_settings(path)
+            sounds = settings["ui"]["event_sounds"]
+            self.assertEqual({event for event, row in sounds.items() if row["enabled"]},
+                             {"alarm", "reminder", "attention", "mic_ready"})
+            for row in sounds.values():
+                row["enabled"] = False
+            save_settings(settings, path)
+            self.assertFalse(any(row["enabled"] for row in load_settings(path)["ui"]["event_sounds"].values()))
+        legacy = validate_ui({"robot_sounds": False})
+        self.assertFalse(any(row["enabled"] for row in legacy["event_sounds"].values()))
+
     def test_existing_picture_choice_gets_quiet_feedback_defaults(self) -> None:
         older_ui = validate_ui({"robot_mascot": False})
         self.assertFalse(older_ui["robot_mascot"])
@@ -141,10 +155,10 @@ class ChangeUiRouteTests(unittest.TestCase):
             self.assertEqual(status, 200, data)
             return data["ui"]["event_sounds"]
 
-        save(event_sounds={"reminder": {"enabled": True}})
+        save(event_sounds={"attention": {"enabled": False}})
         wand = save(robot_mascot=False)
         self.assertEqual({row["theme"] for row in wand.values()}, {"wand"})
-        self.assertEqual([event for event, row in wand.items() if row["enabled"]], ["reminder"])
+        self.assertEqual({event for event, row in wand.items() if row["enabled"]}, {"alarm", "reminder", "mic_ready"})
         self.assertEqual({row["theme"] for row in save(robot_mascot=True).values()}, {"pip"})
         self.assertEqual(save(event_sounds={"open": {"theme": "wand"}})["open"]["theme"], "wand")
         self.assertEqual(save(sounds_follow_mascot=False, robot_mascot=False)["reminder"]["theme"], "pip")
@@ -165,7 +179,7 @@ class ChangeUiRouteTests(unittest.TestCase):
         save(sounds_follow_mascot=True)
         sounds = save(robot_style="sonar")["event_sounds"]
         self.assertEqual({row["theme"] for row in sounds.values()}, {"sonar"})
-        self.assertEqual([event for event, row in sounds.items() if row["enabled"]], ["reminder"])
+        self.assertEqual({event for event, row in sounds.items() if row["enabled"]}, {"alarm", "reminder", "attention", "mic_ready"})
         save(event_sounds={"error": {"enabled": True}})
         sounds = save(event_sounds={"error": {"theme": "dotty"}})["event_sounds"]
         self.assertEqual(sounds["error"], {"theme": "dotty", "enabled": True})

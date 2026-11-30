@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+/**
+ * The setup wizard's card (ResultsView.qml shows it after the theme step):
+ * a hub of features (`features`) and, for the chosen one, its own setup form
+ * in a Loader: chat models (SetupModels.qml), voice typing (SetupVoice.qml),
+ * read aloud (SetupReadAloud.qml), file search (RoleChooser.qml, with
+ * answering from the user's documents below it: MeaningSearch.qml, `guided`),
+ * web search (RoleChooser.qml, with the browser results Happy Bot shows below
+ * it: BrowserResults.qml), the offline library (OfflineLibrarySetup.qml), photo
+ * search (PhotoSetup.qml), image generation (PictureSetup.qml), office apps (OfficeSetup.qml) and
+ * calendar & mail (PimSetup.qml) and Home Assistant (HomeSetup.qml). File
+ * and web search each have "Turn off" once set up (`TurnOffRole`, `markOff`);
+ * the Chat step also lists the user's models to reorder, test and remove.
+ * Every form saves through its own DaemonSettings.qml store (`store`).
+ *
+ * `configured` says which features are set up, from the saved settings plus
+ * those finished in this visit (`completedHere`, through `markReady`).
+ * On a feature's step, the step's own buttons ("Use this", "Use this Immich",
+ * a finished download…) save and stay on the step, and the banner says it is
+ * set up and that "Save" goes back (`markReady`; turning one off says so,
+ * `markOff`); settings changed afterwards say "Saved.". "Save" at the bottom
+ * (enabled once that feature is set up) is the one way back to the list; a
+ * step with something of its own to finish first provides `saveStep()`,
+ * which answers "saved" or "waiting" (File search, Read aloud). On the list, "Finish setup" is always shown and is enabled
+ * once something is set up; it saves `first_run_skipped` when needed and
+ * emits `finished`;
+ * Back on the hub emits `returned`. Recommendations for chat and voice come
+ * from `/setup/options` (`loadOptions`). `step` opens one feature directly
+ * (Settings' Setup page, ConfigSetup.qml, through `happy-bot app setup --step`).
+ *
+ * The wizard is the only place these features are set up and managed:
+ * Settings has no copy of them.
+ */
+QQC2.Control {
+    id: wizard
+    objectName: "firstRunStepCard"
+    readonly property color accent: wizardAccent
+    required property color wizardAccent
+    required property bool nativeLook
+    required property var session
+    signal finished()
+    signal returned()
+
+    property int feature: -1
+    // A step to open, by its id in `features` (ResultsView.qml `openSetup` with a step, from Settings).
+    property string step: ""
+    onStepChanged: openStep()
+    Component.onCompleted: openStep()
+    function openStep() {
+        const index = features.findIndex(item => item.id === step);
+        if (index >= 0) openFeature(index);
+    }
+    property var options: null
+    property bool refreshing: false
+    property bool finishing: false
+    property var completedHere: ({})
+    property bool justConfigured: false
+    property bool savePending: false  // Save asked the step to finish (search my documents) and waits
+    readonly property var configured: Object.assign({
+        chat: Object.keys(store.settings?.models || {}).length > 0,
+        files: !!store.settings?.roles?.file_search || (store.settings?.semantic_search?.folders || []).length > 0,
+        speech: store.settings?.voice?.speech_engine === "piper" && !!store.settings?.voice?.piper_model,
+        web: !!store.settings?.roles?.web_search,
+        library: session.libraryReady,
+        photos: !!store.settings?.photos?.enabled,
+        pictures: !!store.settings?.pictures?.enabled,
+        office: !!store.settings?.office?.suite,
+        pim: !!(store.settings?.pim?.dav?.url && store.settings?.pim?.dav?.user)
+             || !!(store.settings?.pim?.mail?.imap_host && store.settings?.pim?.mail?.user),
+        home: !!store.settings?.home?.url,  // saved only once Home Assistant accepted the token
+        voice: !!store.settings?.voice?.enabled && !!(store.settings.voice.base_url || store.settings.voice.whisper_model)
+    }, completedHere)
+    readonly property bool featureReady: feature >= 0 && !!configured[features[feature].id]
+    readonly property var features: [
+        {id:"chat", title:i18n("Chat"), icon:"dialog-messages", hint:i18n("Ask Happy Bot a question")},
+        {id:"voice", title:i18n("Voice typing"), icon:"audio-input-microphone", hint:i18n("Speak instead of typing")},
+        {id:"speech", title:i18n("Read aloud"), icon:"audio-speakers", hint:i18n("Listen to replies")},
+        {id:"files", title:i18n("File search"), icon:"folder-saved-search", hint:i18n("Find files on this computer")},
+        {id:"web", title:i18n("Web search"), icon:"internet-web-browser", hint:i18n("Find answers online")},
+        {id:"library", title:i18n("Offline library"), icon:"accessories-dictionary", hint:i18n("Read reference sites offline")},
+        {id:"photos", title:i18n("Photo search"), icon:"camera-photo", hint:i18n("Find photos by what, who, when or where")},
+        {id:"pictures", title:i18n("Image generation"), icon:"draw-brush", hint:i18n("Make pictures from a description")},
+        {id:"office", title:i18n("Office apps"), icon:"x-office-document", hint:i18n("Make documents, spreadsheets and presentations")},
+        {id:"pim", title:i18n("Calendar & mail"), icon:"view-calendar", hint:i18n("Your own calendar, contacts and mail servers")},
+        {id:"home", title:i18n("Home Assistant"), icon:"go-home", hint:i18n("Lights, heating and sensors in your home")}
+    ]
+    readonly property string title: feature < 0 ? i18n("What would you like to set up?") : features[feature].title
+    function loadOptions() {
+        if (refreshing) return;
+        refreshing = true;
+        session.request("GET", "/setup/options", null,
+            data => {
+                if (data.catalog_due && !store.settings?.agent?.local_only) {
+                    wizard.session.request("POST", "/setup/options/refresh", {force:false},
+                        updated => { wizard.options = updated; wizard.refreshing = false; },
+                        () => { wizard.options = data; wizard.refreshing = false; });
+                } else {
+                    wizard.options = data;
+                    wizard.refreshing = false;
+                }
+            },
+            data => {
+                wizard.refreshing = false;
+                store.report(data.error || i18n("Could not load setup recommendations."), true);
+            });
+    }
+    function openFeature(index) {
+        store.report("", false);
+        savePending = false;
+        justConfigured = false;
+        feature = index;
+        if (index === 0 || index === 1) loadOptions();
+    }
+    // A feature turned off on its step: the list no longer counts it as set up.
+    function markOff(id) {
+        const changed = Object.assign({}, completedHere);
+        delete changed[id];
+        completedHere = changed;
+        const turned = features.find(item => item.id === id);
+        store.report(i18n("%1 is turned off.", turned ? turned.title : id), false);
+    }
+    // Every step's own buttons save and stay (the user may change more here); the banner says so the same
+    // way on every step, keeping a step's own success message ("File search is set up with …") when it
+    // gave one. Only the Save button at the bottom goes back to the list.
+    function markReady() {
+        justConfigured = true;
+        completedHere = Object.assign({}, completedHere, {[features[feature].id]:true});
+        const hint = i18n("Press Save to go back to the list, or change more here.");
+        if (store.message.indexOf(hint) >= 0) return;
+        const head = !store.message || store.messageIsError || store.message === i18n("Saved.")
+            ? i18n("%1 is set up.", features[feature].title) : store.message;
+        store.report(head + " " + hint, false);
+    }
+    function back() {
+        if (feature < 0) returned();
+        else if (body.item?.goBack && body.item.goBack()) return;
+        else openFeature(-1);
+    }
+    function finish() {
+        if (session.ui.first_run_skipped === true) {
+            finished();
+            return;
+        }
+        finishing = true;
+        session.request("POST", "/ui", {changes:{first_run_skipped:true}}, data => {
+            wizard.session.ui = data.ui;
+            wizard.finished();
+        }, data => {
+            wizard.finishing = false;
+            store.report(data.error || i18n("Could not finish setup. Try again."), true);
+        });
+    }
+    padding: Kirigami.Units.largeSpacing * 1.5
+    leftPadding: padding
+    rightPadding: padding
+    topPadding: padding
+    bottomPadding: padding
+    background: Rectangle {
+        radius: Kirigami.Units.cornerRadius * 2
+        border.color: Qt.alpha(wizard.wizardAccent, 0.38)
+        gradient: Gradient {
+            GradientStop { position: 0; color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.alpha(wizard.wizardAccent, wizard.nativeLook ? 0.08 : 0.33)) }
+            GradientStop { position: 1; color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.alpha(wizard.wizardAccent, wizard.nativeLook ? 0 : 0.09)) }
+        }
+    }
+    contentItem: ColumnLayout {
+        spacing: Kirigami.Units.largeSpacing
+        RowLayout {
+            Layout.fillWidth: true
+            Kirigami.Heading {
+                Layout.fillWidth: true
+                level: 2
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.45
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+                text: wizard.title
+            }
+            GreetingPortrait {
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 3
+                Layout.preferredHeight: Layout.preferredWidth
+                robotStyle: wizard.session.ui.robot_style || "pip"
+                iconSource: Look.assistantIcon(!wizard.nativeLook, robotStyle)
+                accent: wizard.wizardAccent
+                animate: !wizard.nativeLook && wizard.session.ui.mascot_animations !== false
+            }
+        }
+        QQC2.ScrollView {
+            id: scroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
+            QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+            ColumnLayout {
+                width: scroll.availableWidth
+                spacing: Kirigami.Units.largeSpacing
+                DaemonSettings { id: store; Layout.fillWidth: true; client: wizard.session }
+                Loader {
+                    id: body
+                    Layout.fillWidth: true
+                    active: store.ready
+                    sourceComponent: [hub, chat, voice, speech, files, web, offlineLibrary, photoSearch, pictureMaking, officeApps, calendarMail, homeAssistant][wizard.feature + 1]
+                    onLoaded: scroll.contentItem.contentY = 0
+                }
+                QQC2.Label {
+                    visible: (wizard.feature === 0 || wizard.feature === 1) && wizard.refreshing && !wizard.options
+                    text: i18n("Checking what fits this computer…")
+                }
+                ThemedControls.Button {
+                    visible: (wizard.feature === 0 || wizard.feature === 1) && !wizard.options && !wizard.refreshing
+                    text: i18n("Retry recommendations")
+                    onClicked: wizard.loadOptions()
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            SetupButton {
+                accent: wizard.wizardAccent
+                nativeLook: wizard.nativeLook
+                objectName: "firstRunBack"
+                icon.name: "go-previous"
+                text: i18n("Back")
+                enabled: !body.item?.setupBusy && !wizard.finishing
+                onClicked: wizard.back()
+            }
+            Item { Layout.fillWidth: true }
+            // On a feature's step: Save returns to the list of features once that feature is set up.
+            SetupButton {
+                accent: wizard.wizardAccent
+                nativeLook: wizard.nativeLook
+                primary: true
+                objectName: "saveSetupStep"
+                visible: wizard.feature >= 0
+                // A step with something of its own to save (File search: document folders switched on
+                // but not indexed yet, `canSave`) can be saved before it counts as set up.
+                enabled: (wizard.featureReady || !!body.item?.canSave) && !body.item?.setupBusy && !wizard.savePending
+                text: wizard.savePending ? i18n("Saving…") : i18n("Save")
+                icon.name: "document-save"
+                onClicked: {
+                    // `saveStep` is the wizard's own hook (a step's other functions named save are its own).
+                    const result = body.item?.saveStep ? body.item.saveStep() : "saved";
+                    if (result === "waiting") wizard.savePending = true;
+                    else if (result === "saved" && wizard.featureReady) wizard.openFeature(-1);
+                }
+            }
+            // On the list of features: always there, greyed out until something is set up.
+            SetupButton {
+                accent: wizard.wizardAccent
+                nativeLook: wizard.nativeLook
+                primary: true
+                objectName: "finishFirstRunSetup"
+                visible: wizard.feature < 0
+                enabled: !wizard.finishing && !body.item?.setupBusy
+                    && (wizard.session.ui.first_run_skipped === true || Object.values(wizard.configured).some(Boolean))
+                text: i18n("Finish setup")
+                icon.name: "dialog-ok"
+                onClicked: wizard.finish()
+            }
+        }
+    }
+    Component {
+        id: hub
+        GridLayout {
+            columns: width >= Kirigami.Units.gridUnit * 22 ? 2 : 1
+            uniformCellWidths: true
+            rowSpacing: Kirigami.Units.largeSpacing
+            columnSpacing: rowSpacing
+            Repeater {
+                model: wizard.features
+                SetupChoice {
+                    required property int index
+                    required property var modelData
+                    objectName: "setupChoice-" + modelData.id
+                    Layout.fillHeight: true
+                    accent: wizard.wizardAccent
+                    nativeLook: wizard.nativeLook
+                    text: modelData.title
+                    hint: wizard.configured[modelData.id] ? i18n("Set up") : modelData.hint
+                    symbol: wizard.configured[modelData.id] ? "dialog-ok" : modelData.icon
+                    onClicked: wizard.openFeature(index)
+                }
+            }
+        }
+    }
+    Component {
+        id: chat
+        SetupModels {
+            page: store
+            guided: true
+            options: wizard.options
+            onConfigured: wizard.markReady()
+            onOptionsStale: wizard.loadOptions()
+        }
+    }
+    Component {
+        id: voice
+        SetupVoice {
+            page: store
+            embedded: true
+            options: wizard.options
+            onConfigured: wizard.markReady()
+            onRefreshRequested: wizard.loadOptions()
+        }
+    }
+    Component {
+        id: speech
+        // A voice set up here finishes the step; Save also accepts a system voice that can speak.
+        SetupReadAloud {
+            id: reader
+            embedded: true
+            page: store
+            onVoiceReady: wizard.markReady()
+            readonly property bool canSave: reader.ready
+            function saveStep() {
+                if (reader.ready) wizard.markReady();
+                return "saved";
+            }
+        }
+    }
+    // Finding files by name, then (optional) answering from the user's documents: one step.
+    Component {
+        id: files
+        ColumnLayout {
+            readonly property bool setupBusy: fileChooser.setupBusy
+            readonly property bool canSave: documentsForm.active
+            function saveStep() { return documentsForm.save(); }
+            spacing: Kirigami.Units.largeSpacing
+            RoleChooser {
+                id: fileChooser
+                Layout.fillWidth: true
+                page: store
+                guided: true
+                role: "file_search"
+                onDone: wizard.markReady()
+            }
+            TurnOffRole {
+                role: "file_search"
+                text: i18n("Turn off file search")
+                onTurnedOff: wizard.markOff("files")
+            }
+            MeaningSearch {
+                id: documentsForm
+                objectName: "documentsSetup"
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                page: store
+                guided: true
+                nativeLook: wizard.nativeLook
+                accent: wizard.wizardAccent
+                onStarted: {
+                    wizard.markReady();
+                    if (wizard.savePending) wizard.openFeature(-1);
+                }
+                onNoticeChanged: if (notice) wizard.savePending = false  // the request failed: stay here
+            }
+        }
+    }
+    // Web search, then which browser results Happy Bot shows (BrowserResults.qml).
+    Component {
+        id: web
+        ColumnLayout {
+            readonly property bool setupBusy: webChooser.setupBusy
+            spacing: Kirigami.Units.largeSpacing
+            RoleChooser {
+                id: webChooser
+                Layout.fillWidth: true
+                page: store
+                guided: true
+                role: "web_search"
+                onDone: wizard.markReady()
+            }
+            TurnOffRole {
+                role: "web_search"
+                text: i18n("Turn off web search")
+                onTurnedOff: wizard.markOff("web")
+            }
+            BrowserResults {
+                objectName: "wizardBrowserResults"
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                page: store
+                nativeLook: wizard.nativeLook
+                accent: wizard.wizardAccent
+            }
+        }
+    }
+    // "Turn off" for a search role that is set up: its tool stops being used; the tool itself stays.
+    component TurnOffRole: ThemedControls.Button {
+        required property string role
+        signal turnedOff()
+        objectName: "turnOff-" + role
+        visible: !!store.settings?.roles?.[role]
+        icon.name: "edit-delete-remove"
+        onClicked: store.save(settings => { delete settings.roles[role]; }, () => turnedOff())
+    }
+    Component {
+        id: photoSearch
+        PhotoSetup {
+            page: store
+            nativeLook: wizard.nativeLook
+            accent: wizard.wizardAccent
+            onConfigured: { wizard.markReady(); wizard.session.refreshStatus(); }
+            onTurnedOff: { wizard.markOff("photos"); wizard.session.refreshStatus(); }
+        }
+    }
+    Component {
+        id: pictureMaking
+        PictureSetup {
+            page: store
+            nativeLook: wizard.nativeLook
+            accent: wizard.wizardAccent
+            onConfigured: { wizard.markReady(); wizard.session.refreshStatus(); }
+            onTurnedOff: { wizard.markOff("pictures"); wizard.session.refreshStatus(); }
+        }
+    }
+    Component {
+        id: calendarMail
+        PimSetup {
+            page: store
+            nativeLook: wizard.nativeLook
+            accent: wizard.wizardAccent
+            onConfigured: { wizard.markReady(); wizard.session.refreshStatus(); }
+            onTurnedOff: { wizard.markOff("pim"); wizard.session.refreshStatus(); }
+        }
+    }
+    Component {
+        id: homeAssistant
+        HomeSetup {
+            page: store
+            nativeLook: wizard.nativeLook
+            accent: wizard.wizardAccent
+            onConfigured: { wizard.markReady(); wizard.session.refreshStatus(); }
+            onTurnedOff: { wizard.markOff("home"); wizard.session.refreshStatus(); }
+        }
+    }
+    Component {
+        id: officeApps
+        OfficeSetup {
+            page: store
+            nativeLook: wizard.nativeLook
+            accent: wizard.wizardAccent
+            onConfigured: { wizard.markReady(); wizard.session.refreshStatus(); }
+            onTurnedOff: { wizard.markOff("office"); wizard.session.refreshStatus(); }
+        }
+    }
+    Component {
+        id: offlineLibrary
+        OfflineLibrarySetup {
+            page: store
+            guided: true
+            onLibraryReady: { wizard.markReady(); wizard.session.refreshStatus(); }
+        }
+    }
+}

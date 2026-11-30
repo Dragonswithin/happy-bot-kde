@@ -39,6 +39,15 @@ def describe(name: str, entry: dict[str, Any]) -> str:
         when.append(f"on joining the network {entry['on_network']}")
     if entry.get("battery_below"):
         when.append(f"when the battery drops below {entry['battery_below']}%")
+    if entry.get("on_device"):
+        when.append(f"when the Bluetooth device {entry['on_device']} connects")
+    if entry.get("on_battery_power"):
+        when.append("on switching to battery power")
+    if entry.get("on_display"):
+        when.append("when a monitor is connected" if entry["on_display"].lower() == "any"
+                    else f"when the monitor {entry['on_display']} is connected")
+    if entry.get("at_login"):
+        when.append("at login")
     timing = (" and ".join(when) if when else "only when asked") + ("" if entry.get("enabled", True) else ", paused")
     return f"{name} ({timing}): {entry['request']}"
 
@@ -60,6 +69,8 @@ def routine_tools(read_settings: ReadSettings, update_settings: UpdateSettings) 
             "drive_label": arguments.get("drive_label", existing.get("drive_label", "")),
             "on_network": arguments.get("on_network", existing.get("on_network", "")),
             "battery_below": arguments.get("battery_below", existing.get("battery_below", 0)),
+            **{key: arguments.get(key, existing.get(key, default)) for key, default in
+               (("on_device", ""), ("on_battery_power", False), ("on_display", ""), ("at_login", False))},
             "enabled": arguments.get("enabled", existing.get("enabled", True)),
         }
 
@@ -85,7 +96,8 @@ def routine_tools(read_settings: ReadSettings, update_settings: UpdateSettings) 
              object_schema(), RISK_READ, list_routines, summarize=lambda a: "List routines"),
         Tool("save_routine", "Save or change a named routine: a request the user can run by name, optionally on a "
              "schedule (systemd calendar syntax such as 'Mon..Fri 08:30', 'daily', '*-*-01 09:00'), whenever a "
-             "folder changes, or when a drive is plugged in. Run on their own, routines cannot do anything that needs approval. Omitted fields "
+             "folder changes, when a drive is plugged in, when a Bluetooth device (such as headphones) connects, on "
+             "switching to battery power, when a monitor or dock is connected, or at login. Run on their own, routines cannot do anything that needs approval. Omitted fields "
              "keep their current value.",
              object_schema({"name": {"type": "string"}, "request": {"type": "string"},
                             "schedule": {"type": "string", "description": "'' for none"},
@@ -95,6 +107,12 @@ def routine_tools(read_settings: ReadSettings, update_settings: UpdateSettings) 
                             "on_network": {"type": "string", "description": "run on joining this network; '' for none"},
                             "battery_below": {"type": "integer", "description": "run when the battery drops below "
                                               "this percent; 0 for none"},
+                            "on_device": {"type": "string", "description": "run when a Bluetooth device whose name "
+                                          "contains this connects; '' for none"},
+                            "on_battery_power": {"type": "boolean", "description": "run on switching to battery power"},
+                            "on_display": {"type": "string", "description": "run when a monitor is connected: 'any', "
+                                           "or part of its name or connector such as HDMI; '' for none"},
+                            "at_login": {"type": "boolean", "description": "run each time the user logs in"},
                             "enabled": {"type": "boolean", "description": "false pauses it"}}, ["name"]),
              RISK_CHANGE, save_routine, summarize=lambda a: f"Save the routine '{a.get('name', '?')}'"),
         Tool("delete_routine", "Delete a saved routine.", object_schema({"name": {"type": "string"}}, ["name"]),

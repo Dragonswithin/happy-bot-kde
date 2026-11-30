@@ -16,10 +16,10 @@ notification (with the mascot as its icon when that is chosen), which is how rou
 (``routines.py``). Every other command prints one JSON reply.
 
 ``routine-check`` is what a network or battery routine's timer runs
-(``routine_conditions.py``). ``wikipedia update`` is what the monthly offline
-Wikipedia timer runs (``wikipedia_setup.scheduled_update``): it works without
+(``routine_conditions.py``). ``library update`` is what the monthly offline
+library timer runs (``offline_updates.scheduled_update``): it works without
 the daemon, from the settings file, and afterwards asks a running daemon to
-reopen the archive.
+reopen the archives.
 ``app`` talks to the Happy Bot app through the daemon (``app_control.py``):
 ``show`` opens the floating Happy Bot of a running app (``happy-bot-app``
 calls it when the app is already running), ``settings`` opens its settings
@@ -36,6 +36,19 @@ whether Happy Bot talks to each AI correctly, not how well it chooses.
 the built-in tools (``mcp_serve.py``). ``file-index-serve`` is the MCP server
 behind setup's built-in file search choices (``file_index_server.py``); the
 daemon starts it like any tool server, and it needs no daemon itself.
+``web-search-serve --searxng URL`` is the same for a SearXNG instance
+(``web_search_server.py``). ``searxng status|update|remove`` looks after the
+SearXNG Happy Bot set up for the user (``searxng_setup.py``) without the
+daemon: ``update`` checks for a newer version now, and ``remove`` deletes it
+(the uninstaller uses this).
+``immich status|update|remove`` does the same for the Immich Happy Bot set up
+for photo search (``immich_setup.py``); ``remove`` keeps Immich's data unless
+``--delete-data`` is given, and never touches the user's picture folders.
+``radicale status|remove`` does the same for the calendar and contacts server
+Happy Bot set up (``radicale_setup.py``); ``remove`` keeps the calendars and
+contacts. ``homeassistant status|update|remove`` looks after the Home
+Assistant Happy Bot set up (``homeassistant_setup.py``); ``remove`` keeps its
+home (devices, history) unless ``--delete-data`` is given.
 ``doctor`` runs the daemon's self-check and prints each result with its fix.
 ``history`` lists saved conversations or prints one (continue it with ``ask
 --conversation ID``); ``export`` writes settings without secrets plus all
@@ -66,11 +79,14 @@ import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
-from .runtime_paths import DEFAULT_HOST, default_port, read_token, state_path
+from .model_routing import ranked_names
+from .network import is_local_address, urlopen
 
-SERVICE_NAME = "happy-bot-daemon.service"
+from .runtime_paths import DAEMON_UNIT, DEFAULT_HOST, default_port, read_token, state_path
+
+SERVICE_NAME = DAEMON_UNIT
 CONTEXT_KINDS = ("combined", "clipboard", "window")
 ROLE_NAMES = ("file_search", "web_search")
 FOLDER_NAMES = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
@@ -85,11 +101,10 @@ def read_state() -> dict[str, Any]:
 
 
 def base_url() -> str:
-    env_url = os.environ.get("HAPPY_BOT_DAEMON_URL", "").strip()
-    if env_url:
-        return env_url.rstrip("/")
-    raw = str(read_state().get("base_url") or "").strip()
-    return raw.rstrip("/") if raw else f"http://{DEFAULT_HOST}:{default_port()}"
+    url = os.environ.get("HAPPY_BOT_DAEMON_URL", "").strip() or str(read_state().get("base_url") or "").strip()
+    if url and not is_local_address(url):
+        raise RuntimeError("The Happy Bot daemon address must be on loopback.")
+    return url.rstrip("/") if url else f"http://{DEFAULT_HOST}:{default_port()}"
 
 
 def request_json(
@@ -267,9 +282,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     evaluate = sub.add_parser("eval", help="Try a model on everyday requests as dry runs (nothing changes) and "
                               "report which pass and how long they take.")
     evaluate.add_argument("--model", default="", help="A configured model; default is the active one.")
-    wikipedia = sub.add_parser("wikipedia", help="Offline Wikipedia: download a newer build now if Happy Bot keeps "
-                               "it up to date (run monthly by its timer).")
-    wikipedia.add_argument("action", choices=("update",))
+    library = sub.add_parser("library", help="Offline library: check the archives Happy Bot keeps up to date for "
+                             "newer editions (run monthly by its timer).")
+    library.add_argument("action", choices=("update",))
     due = sub.add_parser("reminder-due", help="Deliver a scheduled alarm or reminder, including its selected sound.")
     due.add_argument("kind", choices=("alarm", "reminder"))
     due.add_argument("text")
@@ -283,10 +298,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     routine_check.add_argument("name")
     app = sub.add_parser("app", help="The Happy Bot app (the floating Happy Bot): show it, start it, or say "
                          "whether it starts when you log in.")
-    app.add_argument("action", choices=("show", "settings", "talk", "fix", "status", "start", "autostart-on", "autostart-off"))
+    app.add_argument("action", choices=("show", "settings", "setup", "talk", "fix", "status", "start", "autostart-on", "autostart-off"))
+    app.add_argument("--step", choices=("chat", "voice", "speech", "files", "web", "library", "photos", "pictures"),
+                     help="With setup: open the wizard on this step (chat, voice typing, read aloud, file search, web "
+                          "search or the offline library).")
     file_index = sub.add_parser("file-index-serve", help="Run as an MCP server (stdio) that searches a file index "
                                 "the computer already keeps (started by the assistant when file search uses it).")
-    file_index.add_argument("--index", required=True, choices=("kde", "locate"))
+    file_index.add_argument("--index", required=True, choices=("kde", "locate", "folders"))
+    web_search = sub.add_parser("web-search-serve", help="Run as an MCP server (stdio) that searches the web "
+                                "through a SearXNG instance (started by the assistant when web search uses it).")
+    web_search.add_argument("--searxng", required=True, help="The instance's address, such as http://127.0.0.1:8888")
+    searxng = sub.add_parser("searxng", help="The SearXNG Happy Bot set up for web search: its status, an update "
+                             "check now, or removing it.")
+    searxng.add_argument("action", choices=("status", "update", "remove"))
+    homeassistant = sub.add_parser("homeassistant", help="The Home Assistant Happy Bot set up: its status, an update "
+                                   "to the newest version, or removing it (its home is kept unless --delete-data).")
+    homeassistant.add_argument("action", choices=("status", "update", "remove"))
+    homeassistant.add_argument("--delete-data", action="store_true", help="With remove: also delete its devices, "
+                               "automations and history")
+    radicale = sub.add_parser("radicale", help="The calendar and contacts server Happy Bot set up: its status, or "
+                              "removing it (the calendars and contacts are kept).")
+    radicale.add_argument("action", choices=("status", "remove"))
+    immich = sub.add_parser("immich", help="The Immich Happy Bot set up for photo search: its status, an update "
+                            "now, or removing it (the photos' own folders are never touched).")
+    immich.add_argument("action", choices=("status", "update", "remove"))
+    immich.add_argument("--delete-data", action="store_true",
+                        help="With remove: also delete Immich's database, thumbnails and anything uploaded to it.")
     sub.add_parser("mcp-serve", help="Run as an MCP server (stdio) lending the built-in tools to another AI "
                    "program; needs 'Let other AI programs use these tools' in the settings.")
     history = sub.add_parser("history", help="List saved conversations, or print one by id.")
@@ -345,6 +382,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     tools_sub.add_parser("list", help="List configured tool servers, their tools and suggested roles.")
     tools_import = tools_sub.add_parser("import", help="Add a discovered tool server.")
     tools_import.add_argument("name")
+    tools_import.add_argument("--launch-id", required=True, help="The launch_id shown with the command by tools discover.")
     tools_import.add_argument("--as", dest="new_name", default="", help="Store it under a different name.")
     tools_import.add_argument("--read-only", action="store_true", help="Declare that none of its tools change anything.")
     tools_remove = tools_sub.add_parser("remove", help="Remove a configured tool server.")
@@ -387,7 +425,7 @@ def run_tools(args: argparse.Namespace) -> dict[str, Any]:
     if args.tools_command == "list":
         return request_json("GET", "/tools/servers", timeout=90.0)
     if args.tools_command == "import":
-        payload = {"name": args.name, "as": args.new_name, "read_only": args.read_only}
+        payload = {"name": args.name, "as": args.new_name, "launch_id": args.launch_id, "read_only": args.read_only}
         return request_json("POST", "/tools/import", payload)
     settings = current_settings()
     if args.name not in settings["tool_servers"]:
@@ -420,11 +458,13 @@ def run_model(args: argparse.Namespace) -> dict[str, Any]:
         return request_json("POST", "/models/probe", {"base_url": args.url, "api_key": api_key}, timeout=30.0)
     settings = current_settings()
     if command == "list":
-        return {"ok": True, "active_model": settings["active_model"], "model_order": settings.get("model_order", []),
+        order = ranked_names(settings)
+        return {"ok": True, "active_model": order[0] if order else "", "model_order": order,
                 "models": settings["models"]}
     if command in ("use", "remove") and args.name not in settings["models"]:
         return {"ok": False, "error": f"no model named '{args.name}' is set up"}
     if command == "use":
+        settings["auto_rank_models"] = False
         settings["active_model"] = args.name
     elif command == "remove":
         del settings["models"][args.name]
@@ -489,6 +529,64 @@ def main(argv: list[str] | None = None) -> int:
         from .file_index_server import serve as serve_index
 
         return serve_index(args.index)
+    if args.command == "web-search-serve":
+        from .web_search_server import serve as serve_web
+
+        return serve_web(args.searxng)
+    if args.command == "searxng":
+        from . import searxng_setup, user_timers
+
+        if args.action == "update":
+            print(searxng_setup.update(user_timers.default_unit_dir(), force=True))
+        elif args.action == "remove":
+            searxng_setup.remove(user_timers.default_unit_dir())
+            print("Happy Bot's SearXNG was removed.")
+        else:
+            current = searxng_setup.state()
+            print(json.dumps({key: current.get(key) for key in ("method", "port", "version", "checked")}
+                             | {"set_up": bool(current.get("method")), "address": searxng_setup.url() if current else ""},
+                             indent=1))
+        return 0
+    if args.command == "homeassistant":
+        from . import homeassistant_setup, user_timers
+
+        if args.action == "update":
+            print(homeassistant_setup.update(user_timers.default_unit_dir()))
+        elif args.action == "remove":
+            homeassistant_setup.remove(user_timers.default_unit_dir(), args.delete_data)
+            print("Happy Bot's Home Assistant was removed." + ("" if args.delete_data else
+                  f" Its home is kept in {homeassistant_setup.folder()}; remove again with --delete-data to delete it."))
+        else:
+            current = homeassistant_setup.state()
+            print(json.dumps({"set_up": homeassistant_setup.is_set_up(), "running": homeassistant_setup.running(),
+                              "address": homeassistant_setup.url(current) if homeassistant_setup.is_set_up() else "",
+                              "version": current.get("version", "")}, indent=1))
+        return 0
+    if args.command == "radicale":
+        from . import radicale_setup, user_timers
+
+        if args.action == "remove":
+            radicale_setup.remove(user_timers.default_unit_dir())
+            print(f"Happy Bot's calendar server was removed; your calendars and contacts are kept in {radicale_setup.folder()}.")
+        else:
+            current = radicale_setup.state()
+            print(json.dumps({"set_up": radicale_setup.is_set_up(), "running": radicale_setup.running(),
+                              "shared": bool(current.get("shared")),
+                              "address": radicale_setup.own_url(current) if radicale_setup.is_set_up() else "",
+                              "other_devices": radicale_setup.device_addresses(current)}, indent=1))
+        return 0
+    if args.command == "immich":
+        from . import immich_setup, user_timers
+
+        if args.action == "update":
+            print(immich_setup.update(user_timers.default_unit_dir(), force=True))
+        elif args.action == "remove":
+            immich_setup.remove(user_timers.default_unit_dir(), args.delete_data)
+            print("Happy Bot's Immich was removed." + ("" if args.delete_data else
+                  " Its data is kept; remove it again with --delete-data to delete that too."))
+        else:
+            print(json.dumps(immich_setup.status(), indent=1))
+        return 0
     if args.command == "task-reminder-due":
         from .settings import load_settings
         from .task_reminders import due_text
@@ -507,15 +605,25 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         finally:
             play_scheduled_cue(args.kind)
-    if args.command == "wikipedia":
+    if args.command == "library":
         # The timer's job: it must not need the daemon, which runs only in a desktop session.
         from .settings import load_settings
-        from .wikipedia_setup import scheduled_update
+        from .offline_updates import scheduled_update
 
         result = scheduled_update(load_settings())
-        if result.get("action") == "downloaded":
+        if result.get("action") == "available":
+            titles = ", ".join(item["title"] for item in result["available"])
+            message = (f"{titles} ({result['bytes'] / 1024**3:.2f} GiB). "
+                       "Open Happy Bot’s Offline library setup and choose Check now to download.")
             try:
-                request_json("POST", "/wikipedia/reload", {})
+                subprocess.run(["notify-send", "--app-name=Happy Bot", "--icon=io.github.dragonswithin.happybot",
+                                "--", "Newer offline library editions are available", message], check=True, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                result["ok"] = False
+                result["error"] = "The desktop notification could not be shown."
+        elif result.get("action") == "downloaded":
+            try:
+                request_json("POST", "/library/reload", {})
             except Exception:  # noqa: BLE001 - no daemon running: it opens the new archive when it starts
                 pass
             play_scheduled_cue("background")
@@ -561,10 +669,13 @@ def main(argv: list[str] | None = None) -> int:
                 reply = {"ok": True, "result": check(args.name, args.kind, args.value,
                                                       lambda: stream_ask(routine["request"], notify=True, background=True))}
         elif args.command == "app":
-            if args.action in ("show", "settings", "talk", "fix"):
+            if args.action in ("show", "settings", "setup", "talk", "fix"):
                 if args.action != "show" and not request_json("GET", "/app").get("running"):
                     request_json("POST", "/app", {"start": True})
-                reply = request_json("POST", "/app/show", {"action": "open" if args.action == "show" else args.action})
+                action = "open" if args.action == "show" else args.action
+                if args.action == "setup" and args.step:
+                    action = f"setup:{args.step}"
+                reply = request_json("POST", "/app/show", {"action": action})
             elif args.action == "status":
                 reply = request_json("GET", "/app")
             else:

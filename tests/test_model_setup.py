@@ -31,8 +31,11 @@ class FakeDaemon:
     def __init__(self, settings: dict[str, Any] | None = None) -> None:
         self.settings = validate_settings(settings or {})
 
-    def replace_settings(self, new_settings: Any) -> dict[str, Any]:
-        self.settings = validate_settings(new_settings)
+    def mutate_settings(self, mutate) -> dict[str, Any]:
+        from copy import deepcopy
+        updated = deepcopy(self.settings)
+        mutate(updated)
+        self.settings = validate_settings(updated)
         return self.settings
 
 

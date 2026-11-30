@@ -90,7 +90,7 @@ ColumnLayout {
                 { style: "explain", label: i18n("Explain"), icon: "help-about" }
             ]
 
-            PlasmaComponents3.Button {
+            ThemedControls.Button {
                 required property var modelData
                 text: modelData.label
                 icon.name: modelData.icon
@@ -114,7 +114,7 @@ ColumnLayout {
         visible: card.session.fixBusy
         spacing: Kirigami.Units.largeSpacing
 
-        PlasmaComponents3.BusyIndicator {
+        ThemedControls.BusyIndicator {
             Layout.preferredWidth: Kirigami.Units.iconSizes.medium
             Layout.preferredHeight: Kirigami.Units.iconSizes.medium
             running: card.session.fixBusy
@@ -185,7 +185,7 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
 
-            PlasmaComponents3.Button {
+            ThemedControls.Button {
                 text: i18n("Replace")
                 icon.name: "edit-paste"
                 visible: card.session.fixReplaces && !card.fixing.terminal && (card.fixing.window || "").length > 0
@@ -197,7 +197,7 @@ ColumnLayout {
                 onClicked: card.session.replaceSelection()
             }
 
-            PlasmaComponents3.Button {
+            ThemedControls.Button {
                 text: i18n("Copy")
                 icon.name: "edit-copy"
                 onClicked: card.session.activateQuick({ kind: "quick", title: "", action: { type: "copy", target: card.session.fixResult } })

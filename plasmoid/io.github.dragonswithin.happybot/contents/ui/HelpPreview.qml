@@ -7,6 +7,22 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PC3
 
+/**
+ * The "Help with …" screen above the question field (ResultsView.qml shows it
+ * while `session.helpDraft` is set): the screenshot AssistantSession.qml
+ * `captureForHelp` took (HelpScreenshotView.qml), tools to retake, point at,
+ * crop, undo and zoom it (`session.editHelp`), and whether to include the
+ * screenshot with the question. A note says what sets a Help chat apart:
+ * every answer comes one step at a time (AssistantSession.qml `ask`), and the
+ * window's details go with each question as the user's settings allow.
+ *
+ * The daemon's capture reply says which AIs may see the picture (`models`)
+ * and which can see pictures at all (`visionModels`). While none that may
+ * see it would answer (`session.helpScreenshotShareable`), the include
+ * checkbox is unchecked and greyed out and a one-line warning says why; the
+ * screenshot stays a local reference and is not sent. `focusQuestion` hands
+ * the question field back to ResultsView.qml.
+ */
 ColumnLayout {
     id: preview
     property var popup: null
@@ -14,9 +30,9 @@ ColumnLayout {
     required property var session
     readonly property var draft: session.helpDraft
     readonly property bool hasImage: !!draft?.id
+    readonly property bool canShare: session.helpScreenshotShareable
     readonly property bool selecting: session.helpAction === "point" || session.helpAction === "crop"
-    readonly property bool working: session.helpAction === "applying" || session.helpAction === "reading"
-    signal explainRequested()
+    readonly property bool working: session.helpAction === "applying"
     signal focusQuestion()
     spacing: Kirigami.Units.smallSpacing
 
@@ -49,15 +65,6 @@ ColumnLayout {
             contentHeight: controls.implicitHeight + 2 * Kirigami.Units.smallSpacing
             boundsBehavior: Flickable.StopAtBounds
             clip: true
-            Connections {
-                target: preview.session
-                function onReviewingErrorChanged() {
-                    Qt.callLater(() => {
-                        if (preview.session.reviewingError)
-                            toolsArea.contentY = Math.max(0, toolsArea.contentHeight - toolsArea.height);
-                    });
-                }
-            }
             ColumnLayout {
                 id: controls
                 x: Kirigami.Units.smallSpacing
@@ -68,7 +75,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     visible: !!preview.draft
-                    component EditButton: PC3.ToolButton {
+                    component EditButton: ThemedControls.ToolButton {
                         enabled: !preview.working
                         display: controls.width < Kirigami.Units.gridUnit * 29 ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
                         AssistantToolTip {
@@ -110,7 +117,7 @@ ColumnLayout {
                             preview.session.helpDraft = preview.draft.previous;
                         }
                     }
-                    PC3.ToolButton {
+                    ThemedControls.ToolButton {
                         text: i18n("Zoom out")
                         icon.name: "zoom-out"
                         display: QQC2.AbstractButton.IconOnly
@@ -124,7 +131,7 @@ ColumnLayout {
                         }
                         onClicked: screenshot.zoomAt(1 / 1.3, screenshot.width / 2, screenshot.height / 2)
                     }
-                    PC3.ToolButton {
+                    ThemedControls.ToolButton {
                         text: i18n("Zoom in")
                         icon.name: "zoom-in"
                         display: QQC2.AbstractButton.IconOnly
@@ -138,7 +145,7 @@ ColumnLayout {
                         }
                         onClicked: screenshot.zoomAt(1.3, screenshot.width / 2, screenshot.height / 2)
                     }
-                    PC3.ToolButton {
+                    ThemedControls.ToolButton {
                         id: fitButton
                         text: i18n("Fit")
                         visible: preview.hasImage
@@ -165,62 +172,61 @@ ColumnLayout {
                             if (preview.session.helpEditProblem) return preview.session.helpEditProblem;
                             if (preview.draft.problem) return preview.draft.problem;
                             if (screenshot.imageStatus === Image.Error) return i18n("The screenshot preview couldn’t be opened.");
-                            const models = preview.draft.models || [];
-                            const canShare = preview.session.chatModel ? models.includes(preview.session.chatModel) : models.length > 0;
-                            return canShare ? i18n("Scroll to zoom. Drag to pan.") : i18n("This screenshot is just for your reference with your current AI settings.");
+                            return i18n("Scroll to zoom. Drag to pan.");
                         }
+                    }
+                }
+                // What sets a Help chat apart from a normal one (AssistantSession.qml `ask`: `walkthrough`
+                // and `full_context`, which src/happy_bot/app_context.py shares as the user allows).
+                RowLayout {
+                    objectName: "helpChatNote"
+                    Layout.fillWidth: true
+                    visible: !!preview.draft
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.Icon {
+                        source: "help-hint"
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    }
+                    PC3.Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        opacity: 0.8
+                        text: i18n("Help chat: Happy Bot answers one step at a time and waits for you before the next. It also tells the AI about this window (its controls, selected text and open file), as your Behaviour settings allow.")
                     }
                 }
                 Flow {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.largeSpacing
                     visible: !!preview.draft && !preview.session.capturing
-                    PC3.CheckBox {
+                    // Unchecked and greyed out while no AI that may see it would answer; the user's
+                    // choice (`includeHelpScreenshot`) returns once one would.
+                    SetupCheckBox {
                         text: i18n("Include screenshot with this request")
                         visible: preview.hasImage
-                        checked: preview.session.includeHelpScreenshot
+                        enabled: preview.canShare
+                        checked: preview.canShare && preview.session.includeHelpScreenshot
                         onToggled: {
                             preview.session.includeHelpScreenshot = checked;
                             if (!checked && preview.selecting) preview.session.helpAction = "";
                         }
                     }
-                    PC3.CheckBox {
-                        text: i18n("Walk me through it")
-                        checked: preview.session.walkthrough
-                        onToggled: { preview.session.walkthrough = checked; preview.focusQuestion(); }
-                    }
-                    PC3.Button {
-                        text: i18n("Explain this error")
-                        enabled: !preview.session.helpPending && !preview.session.reviewingError
-                        onClicked: {
-                            if (preview.hasImage) preview.session.editHelp("read", []);
-                            else preview.session.reviewingError = true;
-                            preview.explainRequested();
+                    RowLayout {
+                        objectName: "helpScreenshotWarning"
+                        visible: preview.hasImage && !preview.canShare
+                        spacing: Kirigami.Units.smallSpacing
+                        height: Math.max(implicitHeight, fitButton.height)
+                        Kirigami.Icon {
+                            source: "dialog-warning"
+                            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                            Layout.preferredHeight: Kirigami.Units.iconSizes.small
                         }
-                    }
-                }
-                PC3.Label {
-                    visible: preview.session.reviewingError
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    text: {
-                        const allowed = preview.draft?.textModels || [];
-                        if (preview.hasImage && !(preview.session.chatModel ? allowed.includes(preview.session.chatModel) : allowed.length))
-                            return i18n("Your AI settings keep this text local. You can describe the error in your question.");
-                        return i18n("Error text to explain");
-                    }
-                }
-                QQC2.ScrollView {
-                    visible: preview.session.reviewingError
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Kirigami.Units.gridUnit * 4
-                    QQC2.TextArea {
-                        Accessible.name: i18n("Error text to explain")
-                        wrapMode: TextEdit.Wrap
-                        enabled: preview.session.helpAction !== "reading"
-                        placeholderText: enabled ? i18n("Paste or type the error message…") : i18n("Reading text…")
-                        text: preview.session.helpErrorText
-                        onTextChanged: if (activeFocus) preview.session.helpErrorText = text
+                        PC3.Label {
+                            text: (preview.draft?.visionModels || []).length
+                                ? i18n("Screenshots can’t be sent with your current AI settings.")
+                                : i18n("None of your AI models can see pictures.")
+                        }
                     }
                 }
             }

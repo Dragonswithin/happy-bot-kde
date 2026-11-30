@@ -12,6 +12,8 @@ is on, so ``ensure_enabled`` sets ``org.a11y.Status.IsEnabled`` on first use.
 Running applications react at once; no restart is needed. The flag stays on
 for the session.
 
+Reading a web page inside a browser window is _atspi_web.py, built on these helpers.
+
 A ``Snapshot`` is one reading of one window: an ordered list of ``Element``
 objects, each with a short ref such as ``e12``. Refs are only meaningful for
 the snapshot that produced them. The accessibility worker keeps snapshots

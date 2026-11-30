@@ -2,7 +2,8 @@
 
 Each uses the program Plasma ships for the job, the same ones its settings
 pages call: ``plasma-apply-wallpaperimage``, ``plasma-apply-colorscheme
---accent-color``, ``plasma-apply-cursortheme``, ``plasma-apply-desktoptheme``
+--accent-color``, ``plasma-apply-lookandfeel`` (the global theme), ``plasma-apply-cursortheme``,
+``plasma-apply-desktoptheme``
 and ``plasma-changeicons`` (in ``/usr/lib``). A wallpaper slideshow has no
 such program, so ``apply_slideshow`` switches every desktop to Plasma's
 ``org.kde.slideshow`` wallpaper through the Plasma shell's scripting
@@ -18,7 +19,7 @@ input devices on DBus (``/org/kde/KWin/InputDevice``), changed live as the
 Mouse and Touchpad pages do; key repeat is written to ``kcminputrc`` and
 KWin is asked to reload its settings.
 
-Wallpaper and the cursor and Plasma themes record their previous value in
+Wallpaper and the global, cursor and Plasma themes record their previous value in
 ``undo_journal`` (kinds ``wallpaper`` and ``theme``). Everything that
 changes is ``change``; the lists are ``read``.
 """
@@ -44,7 +45,8 @@ _WALLPAPER_SCRIPT = ('var d = desktops()[0]; var p = d.wallpaperPlugin; d.curren
                      'folders: String(d.readConfig("SlidePaths") || ""), interval: String(d.readConfig("SlideInterval") || "")}));')
 SLIDESHOW_PLUGIN = "org.kde.slideshow"
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".svg", ".avif", ".jxl", ".heic", ".tif", ".tiff")
-_THEME_COMMANDS = {"cursor": "plasma-apply-cursortheme", "plasma": "plasma-apply-desktoptheme"}
+_THEME_COMMANDS = {"cursor": "plasma-apply-cursortheme", "plasma": "plasma-apply-desktoptheme",
+                   "global": "plasma-apply-lookandfeel"}
 
 
 def _evaluate(script: str) -> str:
@@ -138,6 +140,11 @@ def set_accent_color(arguments: dict[str, Any]) -> str:
 def _themes(kind: str) -> tuple[list[tuple[str, str]], str]:
     """``([(label, id)], current id)`` from a plasma-apply-* --list-themes listing."""
     themes, current = [], ""
+    if kind == "global":  # the global theme (look and feel): one package id a line, the current one in kdeglobals
+        idents = [line.strip() for line in run_checked([_THEME_COMMANDS[kind], "--list"]).splitlines() if line.strip()]
+        current = run_command(["kreadconfig6", "--file", "kdeglobals", "--group", "KDE", "--key", "LookAndFeelPackage"],
+                              timeout=5)["stdout"].strip() if shutil.which("kreadconfig6") else ""
+        return [(ident, ident) for ident in idents], current
     for line in run_checked([_THEME_COMMANDS[kind], "--list-themes"]).splitlines():
         match = re.match(r"^\s*\*\s+(.+?)(?:\s+\[([^\]]+)\])?\s*(\((?i:current).*\))?$", line)
         if match:
@@ -150,7 +157,7 @@ def _themes(kind: str) -> tuple[list[tuple[str, str]], str]:
 
 def list_themes(arguments: dict[str, Any]) -> str:
     lines = []
-    for kind in ("cursor", "plasma"):
+    for kind in ("global", "cursor", "plasma"):
         themes, current = _themes(kind)
         lines.append(f"{kind.capitalize()} themes: " + ", ".join(
             f"{label}{' (current)' if ident == current else ''}" for label, ident in themes))
@@ -166,12 +173,14 @@ def set_theme(arguments: dict[str, Any]) -> str:
         run_checked([changer, str(arguments.get("name") or "").strip()])
         return f"Icon theme set to {arguments.get('name')}."
     if kind not in _THEME_COMMANDS:
-        raise ToolFailure("'kind' must be cursor, plasma or icons")
+        raise ToolFailure("'kind' must be global, cursor, plasma or icons")
     themes, current = _themes(kind)
-    match = [ident for label, ident in themes if wanted in (label.lower(), ident.lower())]
+    short = wanted.replace(" ", "")  # "Breeze Dark" names the global theme org.kde.breezedark.desktop
+    match = [ident for label, ident in themes if wanted in (label.lower(), ident.lower())
+             or short == ident.lower().removeprefix("org.kde.").removesuffix(".desktop")]
     if not match:
         raise ToolFailure(f"no {kind} theme named '{wanted}'. Installed: {', '.join(label for label, _ in themes)}")
-    run_checked([_THEME_COMMANDS[kind], match[0]])
+    run_checked([_THEME_COMMANDS[kind], *(["--apply"] if kind == "global" else []), match[0]])
     if current and current != match[0]:
         undo_journal.record("theme", f"Changed the {kind} theme from {current}", {"kind": kind, "name": current})
     return f"The {kind} theme is now {match[0]}."
@@ -300,10 +309,12 @@ def appearance_tools() -> list[Tool]:
         Tool("set_accent_color", "Set the accent colour used for highlights.",
              object_schema({"color": {"type": "string", "description": "#rrggbb or a colour name"}}, ["color"]),
              RISK_CHANGE, set_accent_color, summarize=lambda a: f"Set the accent colour to {a.get('color', '?')}"),
-        Tool("list_themes", "The installed cursor and Plasma themes and which are in use.", object_schema(),
+        Tool("list_themes", "The installed global themes (the whole look, such as Breeze Dark), cursor and Plasma themes "
+             "and which are in use.", object_schema(),
              RISK_READ, list_themes, summarize=lambda a: "List themes"),
-        Tool("set_theme", "Switch the cursor theme, the Plasma (panel and widget) theme, or the icon theme.",
-             object_schema({"kind": {"type": "string", "enum": ["cursor", "plasma", "icons"]},
+        Tool("set_theme", "Switch the global theme (colours, Plasma style, icons and cursor together, such as Breeze "
+             "Dark), the cursor theme, the Plasma (panel and widget) theme, or the icon theme.",
+             object_schema({"kind": {"type": "string", "enum": ["global", "cursor", "plasma", "icons"]},
                             "name": {"type": "string"}}, ["kind", "name"]), RISK_CHANGE, set_theme,
              summarize=lambda a: f"Switch the {a.get('kind', '?')} theme to {a.get('name', '?')}"),
         Tool("input_devices", "Mice and touchpads with their speed, natural scrolling and tap-to-click.",

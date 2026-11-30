@@ -35,6 +35,7 @@ from __future__ import annotations
 import struct
 import tempfile
 import threading
+import time
 import zlib
 from pathlib import Path
 from typing import Any
@@ -42,7 +43,7 @@ from typing import Any
 from .conversation import Message, TextDelta, ToolCall, ToolCallReady, ToolSpec, TurnEnd
 from . import model_discovery
 from .providers import ProviderError, create_provider
-from .redaction import is_local_address
+from .network import is_private_model
 
 WEATHER = ToolSpec("get_weather", "The weather in a city.", {
     "type": "object",
@@ -79,9 +80,9 @@ LABELS = {"answers": "answering", "tool_call": "using a tool", "parallel_calls":
           "picture": "seeing a picture"}
 
 
-def summary(name: str, results: list[dict[str, str]]) -> tuple[bool, str]:
+def summary(name: str, results: list[dict[str, Any]]) -> tuple[bool, str]:
     """``(passed, message)`` for the user: passed unless a check failed; the message names what failed or warns."""
-    def describe(items: list[dict[str, str]]) -> str:
+    def describe(items: list[dict[str, Any]]) -> str:
         return "; ".join(f"{LABELS.get(item['check'], item['check'])}: {item['detail']}" for item in items)
     failed = [item for item in results if item["status"] == "fail"]
     warned = [item for item in results if item["status"] == "warn"]
@@ -92,7 +93,7 @@ def summary(name: str, results: list[dict[str, str]]) -> tuple[bool, str]:
     return True, f"{name} passed every check. It is ready."
 
 
-def _result(check: str, status: str, detail: str) -> dict[str, str]:
+def _result(check: str, status: str, detail: str) -> dict[str, Any]:
     return {"check": check, "status": status, "detail": detail}
 
 
@@ -109,7 +110,7 @@ def _png(rgb: tuple[int, int, int], size: int = 32) -> bytes:
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def run(model: dict[str, Any]) -> list[dict[str, str]]:
+def run(model: dict[str, Any]) -> list[dict[str, Any]]:
     """Run every check on one model entry (see the module docstring)."""
     try:
         provider = create_provider(model)
@@ -118,15 +119,19 @@ def run(model: dict[str, Any]) -> list[dict[str, str]]:
     results = []
 
     try:
+        start = time.monotonic()
         reply = _Reply(provider, [SYSTEM, Message("user", "Reply with the single word: ready")], [])
+        reply_ms = max(1, round((time.monotonic() - start) * 1000))
     except ProviderError as error:
         return [_result("answers", "fail", str(error))]
     if not reply.text.strip():
         results.append(_result("answers", "fail", "the reply had no text"))
-    elif reply.input_tokens == 0 and not is_local_address(str(model.get("base_url") or "")):
+    elif reply.input_tokens == 0 and not is_private_model(model):
         results.append(_result("answers", "warn", "answers, but reports no token use, so its spending cannot be counted"))
     else:
         results.append(_result("answers", "pass", f"answered: {reply.text.strip()[:60]}"))
+
+    results[0]["reply_ms"] = reply_ms
 
     asked = [SYSTEM, Message("user", "Call get_weather for the city Paris with units system metric. Do not answer yet.")]
     single: _Reply | None = None
@@ -191,7 +196,7 @@ def run(model: dict[str, Any]) -> list[dict[str, str]]:
 
     if not model.get("vision"):
         base_url = str(model.get("base_url") or "")
-        if is_local_address(base_url) and model_discovery.sees_pictures(base_url, str(model.get("model") or "")):
+        if is_private_model(model) and model_discovery.sees_pictures(base_url, str(model.get("model") or "")):
             results.append(_result("picture", "warn", "its service says it can look at pictures; tick \"This AI can "
                                                       "look at pictures\" in its settings to send it some"))
         else:

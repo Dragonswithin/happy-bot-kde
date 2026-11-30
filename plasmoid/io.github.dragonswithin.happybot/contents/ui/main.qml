@@ -9,7 +9,7 @@ import QtCore as QtCore
 
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.core as PlasmaCore
-import org.kde.plasma.extras as PlasmaExtras
+import QtQuick.Controls as QQC2
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.plasma.plasmoid
 
@@ -19,10 +19,10 @@ import "barInput.js" as BarInput
  * Root of the panel applet. It composes the visual parts around one
  * AssistantSession and owns the rules that connect them:
  *
- * - What the panel shows (`barMode`). By default the assistant's icon
- *   (CompactRepresentation.qml), which opens the popup. With the
- *   `inputInPanel` setting on a horizontal panel, a search bar
- *   (PanelBar.qml) instead; vertical panels always get the icon.
+ * - What the panel shows (`barMode`). By default (the `inputInPanel`
+ *   setting) a search bar (PanelBar.qml) on a horizontal panel; with it off,
+ *   the assistant's icon (CompactRepresentation.qml), which opens the popup.
+ *   Vertical panels and the app (`standalone`) always get the icon.
  * - Icon form: the popup (ResultsPopup.qml) is where typing happens. A
  *   click on the icon, or the applet's activation shortcut, opens it with
  *   the cursor in its field; the same again, Escape on an empty field, the
@@ -59,9 +59,9 @@ import "barInput.js" as BarInput
  *   on the welcome screen, `session.finding`, `searchable`) shows the
  *   same recent chips as the empty panel bar until something is typed, and
  *   searches as the user types. "Search the web" is the same finder for
- *   bookmarks, visited websites, the offline Wikipedia's articles (once it
+ *   bookmarks, visited websites, the offline library's pages (once it
  *   is set up) and web pages, after a longer pause (the web search is
- *   slower); a Wikipedia article opens inside Happy Bot, and the Ask row asks
+ *   slower); an offline library page opens inside Happy Bot, and the Ask row asks
  *   the assistant to search the web. "Find a file" is the same search as the panel bar (applications,
  *   settings, answers, saved chats, files); there Down/Up move a
  *   selection, Tab completes the top result's name, Enter opens the
@@ -99,15 +99,15 @@ import "barInput.js" as BarInput
  * button. The button's position is saved in
  * `floatingX`/`floatingY` when it is dragged.
  *
- * The floating button's right-click opens its own menu (settings, new
- * conversation, send feedback, quit the app), without "Remove from panel",
+ * The floating button's right-click opens its own menu (settings, the setup
+ * wizard, new conversation, send feedback, quit the app), without "Remove from panel",
  * which there would remove the floating button along with the widget. Both
  * menus' "Send feedback…" opens `feedbackUrl` (metadata.json's
  * BugReportUrl) in the browser; nothing is sent from Happy Bot itself.
  * Settings: nearly all of Happy Bot's settings belong to the app. The
  * daemon keeps them (models, tools, behaviour, history, routines, and the
  * look and feel in `session.ui`), so the panel widget follows the app.
- * In the panel, "Configure Happy Bot…" (and every "open settings" in the
+ * In the panel, "Settings…" (and every "open settings" in the
  * popup) opens the app's settings, starting the app if needed
  * (`openAppSettings`). That is Happy Bot's one settings dialog: even this
  * widget's icon-or-search-bar and bar width are set there (Appearance,
@@ -115,7 +115,10 @@ import "barInput.js" as BarInput
  * from Plasma's panel edit mode, points there (contents/config/config.qml).
  *
  * A right-click on the icon or the bar opens the applet's own small menu
- * (settings, new conversation, remove).
+ * (settings, the setup wizard, tasks, new conversation, send feedback,
+ * remove). "Setup wizard…" (`openSetup`) opens Happy Bot on the wizard's
+ * first step; Settings and `happy-bot app setup` reach it in the app as the
+ * "setup" show request.
  *
  * The daemon's address and token belong to DaemonClient.qml. The settings
  * dialog (contents/config/config.qml) holds appearance options and the
@@ -126,7 +129,7 @@ PlasmoidItem {
     id: root
 
     readonly property bool barMode: Plasmoid.configuration.inputInPanel
-        && Plasmoid.formFactor !== PlasmaCore.Types.Vertical
+        && Plasmoid.formFactor !== PlasmaCore.Types.Vertical && !standalone
     property bool wantsInput: false
     property string pendingQuery: ""
     // Enter pressed while the search for this text was still running: acted on when it finishes.
@@ -146,6 +149,7 @@ PlasmoidItem {
 
     readonly property bool animatePanelMascot: !standalone && session.ui.robot_mascot && session.ui.mascot_animations !== false
     readonly property string robotStyle: session.ui.robot_style ?? "pip"
+    readonly property var controlAppearance: session.ui
     readonly property color assistantAccent: Look.assistantAccent(session.ui.robot_mascot, robotStyle, Kirigami.Theme.highlightColor)
 
     // plasmawindowed publishes this string as the tray's theme icon name.
@@ -158,7 +162,18 @@ PlasmoidItem {
         }
         return Look.assistantIcon(session.ui.robot_mascot, root.robotStyle);
     }
-    Plasmoid.title: i18n("Happy Bot")
+    // plasmawindowed passes only the title to the tray icon's tooltip, so the app names a nudge there
+    // ("Happy Bot: Software updates are available"); in a panel the tooltip's own second line says it.
+    // Plasma names the Settings window from the title when it opens it, so `openSettings` asks for the
+    // plain one meanwhile (`plainTitle`), keeping "Happy Bot Settings".
+    Plasmoid.title: standalone && !plainTitle && iconActivity.description()
+        ? i18n("Happy Bot: %1", iconActivity.description()) : i18n("Happy Bot")
+    property bool plainTitle: false
+    Timer {
+        id: plainTitleTimer
+        interval: 1000
+        onTriggered: root.plainTitle = false
+    }
     Plasmoid.status: {
         if (wantsInput) {
             return PlasmaCore.Types.AcceptingInputStatus;
@@ -321,6 +336,7 @@ PlasmoidItem {
     }
 
     compactRepresentation: CompactRepresentation {
+        id: compactIcon
         accent: root.assistantAccent
         status: session.status
         iconName: Plasmoid.icon
@@ -335,7 +351,7 @@ PlasmoidItem {
             session.captureApplication();  // the application the user was in, as from the floating button
             root.togglePopup();
         }
-        onMenuRequested: contextMenu.openRelative()
+        onMenuRequested: contextMenu.popup(compactIcon)
     }
 
     // The floating Happy Bot over other windows (FloatingButton.qml): the app's whole interface.
@@ -344,6 +360,7 @@ PlasmoidItem {
         id: floatingLoader
         active: root.standalone
         sourceComponent: FloatingButton {
+            id: floatingButton
             session: session
             posX: session.ui.floating_x
             posY: session.ui.floating_y
@@ -353,11 +370,11 @@ PlasmoidItem {
             activity: iconActivity
             busy: session.busy
             useRobotMascot: session.ui.robot_mascot
-            menuOpen: floatingMenu.status !== PlasmaExtras.Menu.Closed
+            menuOpen: floatingMenu.visible
             widthInGridUnits: session.ui.popup_width
             heightInGridUnits: session.ui.popup_height
             onClicked: root.openForApplication()
-            onMenuRequested: floatingMenu.openRelative()
+            onMenuRequested: floatingMenu.popup(floatingButton.contentItem)
             onMoved: (x, y) => session.saveUi({ floating_x: x, floating_y: y })
             onQueryEdited: text => root.handleEdited(text)
             onAccepted: text => root.handleAccepted(text)
@@ -378,6 +395,7 @@ PlasmoidItem {
     // applet never expands into it as a popup (`activationTogglesExpanded`
     // is false), so in the icon form it is unused.
     fullRepresentation: PanelBar {
+        id: panelBar
         nativeLook: !session.ui.robot_mascot
         accent: root.assistantAccent
         robotStyle: root.robotStyle
@@ -408,7 +426,7 @@ PlasmoidItem {
         onTextEdited: text => root.barEdited(text)
         onSelectionMove: delta => root.moveBarSelection(delta)
         onDismissed: root.closePopup()
-        onMenuRequested: contextMenu.openRelative()
+        onMenuRequested: contextMenu.popup(panelBar)
         onIconClicked: {
             session.captureApplication();
             root.togglePopup();
@@ -471,9 +489,17 @@ PlasmoidItem {
     Plasmoid.contextualActions: [
         PlasmaCore.Action {
             id: configureHappyBot
-            text: i18n("Configure Happy Bot…")
+            // "Settings…", not "Configure…": setting features up is the wizard's job (the next action);
+            // Settings holds the app's preferences.
+            text: i18n("Settings…")
             icon.name: "configure"
             onTriggered: root.openSettings()
+        },
+        PlasmaCore.Action {
+            id: setupWizard
+            text: i18n("Setup wizard…")
+            icon.name: "tools-wizard"
+            onTriggered: root.openSetup()
         },
         PlasmaCore.Action {
             id: newConversation
@@ -497,20 +523,28 @@ PlasmoidItem {
 
     // The applet's own right-click menu, with the entries a user needs from
     // Plasma's standard widget menu.
-    PlasmaExtras.Menu {
+    AssistantMenu {
         id: contextMenu
-        visualParent: root
+        popupType: QQC2.Popup.Window
+        nativeLook: !session.ui.robot_mascot
+        accent: root.assistantAccent
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
             text: configureHappyBot.text
-            icon: configureHappyBot.icon.name
-            onClicked: configureHappyBot.trigger()
+            icon.name: configureHappyBot.icon.name
+            onTriggered: configureHappyBot.trigger()
         }
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
+            text: setupWizard.text
+            icon.name: setupWizard.icon.name
+            onTriggered: setupWizard.trigger()
+        }
+
+        ThemedControls.MenuItem {
             text: i18n("Tasks")
-            icon: "view-task"
-            onClicked: {
+            icon.name: "view-task"
+            onTriggered: {
                 if (root.standalone) root.openForApplication();
                 else root.openPopup();
                 session.showTasks();
@@ -518,45 +552,51 @@ PlasmoidItem {
             }
         }
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
             text: newConversation.text
-            icon: newConversation.icon.name
-            onClicked: newConversation.trigger()
+            icon.name: newConversation.icon.name
+            onTriggered: newConversation.trigger()
         }
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
             text: sendFeedback.text
-            icon: sendFeedback.icon.name
+            icon.name: sendFeedback.icon.name
             visible: sendFeedback.visible
-            onClicked: sendFeedback.trigger()
+            onTriggered: sendFeedback.trigger()
         }
 
-        PlasmaExtras.MenuItem {
-            separator: true
-        }
+        QQC2.MenuSeparator {}
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
             text: i18n("Remove from panel")
-            icon: "edit-delete"
-            onClicked: Plasmoid.internalAction("remove").trigger()
+            icon.name: "edit-delete"
+            onTriggered: Plasmoid.internalAction("remove").trigger()
         }
     }
 
     // The floating button's own menu: no "Remove from panel" (it is not in a panel), and Quit ends the app.
-    PlasmaExtras.Menu {
+    AssistantMenu {
         id: floatingMenu
-        visualParent: root
+        popupType: QQC2.Popup.Window
+        nativeLook: !session.ui.robot_mascot
+        accent: root.assistantAccent
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
             text: configureHappyBot.text
-            icon: configureHappyBot.icon.name
-            onClicked: configureHappyBot.trigger()
+            icon.name: configureHappyBot.icon.name
+            onTriggered: configureHappyBot.trigger()
         }
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
+            text: setupWizard.text
+            icon.name: setupWizard.icon.name
+            onTriggered: setupWizard.trigger()
+        }
+
+        ThemedControls.MenuItem {
             text: i18n("Tasks")
-            icon: "view-task"
-            onClicked: {
+            icon.name: "view-task"
+            onTriggered: {
                 if (root.standalone) root.openForApplication();
                 else root.openPopup();
                 session.showTasks();
@@ -564,23 +604,23 @@ PlasmoidItem {
             }
         }
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
             text: newConversation.text
-            icon: newConversation.icon.name
-            onClicked: newConversation.trigger()
+            icon.name: newConversation.icon.name
+            onTriggered: newConversation.trigger()
         }
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
             text: sendFeedback.text
-            icon: sendFeedback.icon.name
+            icon.name: sendFeedback.icon.name
             visible: sendFeedback.visible
-            onClicked: sendFeedback.trigger()
+            onTriggered: sendFeedback.trigger()
         }
 
-        PlasmaExtras.MenuItem {
+        ThemedControls.MenuItem {
             text: i18n("Quit Happy Bot")
-            icon: "application-exit"
-            onClicked: root.quitStandalone()
+            icon.name: "application-exit"
+            onTriggered: root.quitStandalone()
         }
     }
 
@@ -622,15 +662,18 @@ PlasmoidItem {
             if (!root.hostWindow.visible) {
                 return;
             }
-            Qt.callLater(function() { root.hostWindow.visible = false; });
-            if (root.hostWindowSeen) {
-                root.openForApplication();
-            }
+            const reopen = root.hostWindowSeen;
             root.hostWindowSeen = true;
+            root.hostWindow.hide();
+            if (reopen) Qt.callLater(root.openForApplication);
         }
     }
 
     onHostWindowChanged: {
+        if (root.hostWindow) {
+            root.hostWindow.flags = Qt.Tool | Qt.FramelessWindowHint;
+            root.hostWindow.color = "transparent";
+        }
         if (root.hostWindow && root.hostWindow.visible) {
             root.hostWindowSeen = true;
             Qt.callLater(function() { root.hostWindow.visible = false; });
@@ -651,6 +694,8 @@ PlasmoidItem {
                                                  : data.age >= 0 && data.age < 30;
             if (fresh && data.action === "settings") {
                 root.openSettings();
+            } else if (fresh && (data.action === "setup" || data.action.startsWith("setup:"))) {
+                root.openSetup(data.action.replace(/^setup:?/, ""));
             } else if (fresh && data.action === "fix") {
                 // The "Fix selected text" shortcut: the daemon noted the selection; show it with its buttons.
                 root.openForApplication();
@@ -663,7 +708,7 @@ PlasmoidItem {
                     root.openingForVoice = false;
                 }
                 root.talk("assistant");
-            } else if (fresh && root.showRequests >= 0) {
+            } else if (fresh && data.action === "open") {
                 if (root.floatingOpen) {
                     root.closePopup();
                 } else {
@@ -723,13 +768,24 @@ PlasmoidItem {
         }
     }
 
+    /** "Setup wizard…": open Happy Bot where the user is (the floating Happy Bot or popup in the app, the
+     *  panel's popup in a panel) showing the setup wizard's first step, or `step` (Settings' Setup page:
+     *  "chat", "voice", "speech", "files", "web" or "library"; ResultsView.qml `openSetup`). */
+    function openSetup(step = "") {
+        if (root.standalone) root.openForApplication();
+        else root.openPopup();
+        (root.floatingOpen ? root.floating : popup).openSetup(step);
+    }
+
     function openSettings() {
         if (!root.standalone) {
             root.openAppSettings();
             return;
         }
         root.closePopup();
+        root.plainTitle = true;
         Plasmoid.internalAction("configure").trigger();
+        plainTitleTimer.restart();
     }
 
     function popupHidden() {
@@ -1030,8 +1086,12 @@ PlasmoidItem {
      *  A saved conversation opens in Happy Bot, which stays open. */
     function openHit(hit) {
         session.rememberWebSearch(session.searchedText);
-        if (hit.source === "wikipedia") {
-            session.openArticle(hit.location, hit.title);  // shown in Happy Bot itself, which stays open
+        if (hit.kind === "photo" && hit.immich_url) {  // an Immich photo opens there; its menu also offers the file
+            root.openLocation(hit.immich_url);
+            return;
+        }  // a photo from Happy Bot's own photo search is a file, opened below
+        if (hit.source === "library") {
+            session.openArticle(hit.location, hit.title, hit.archive);  // shown in Happy Bot itself, which stays open
             return;
         }
         if (hit.kind === "quick") {
@@ -1055,6 +1115,9 @@ PlasmoidItem {
     /** A file match's menu action: show it in the file manager, copy its path, or start a question about it. */
     function fileAction(hit, action) {
         if (action === "ask") {
+            // Leave a finder first: its field searches, while the question belongs in the chat field.
+            searchDelay.stop();
+            if (session.finding) session.stopFinding();
             root.setInput(i18n("About %1: ", hit.location));
             return;
         }

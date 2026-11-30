@@ -125,7 +125,13 @@ PositionedWindow {
             return;
         }
         if (expanded) {
-            placeResizedPopup(openHeight, growLeft && reveal < 1 ? openWidth - width : 0);
+            // The list's width and the final window width, from their sources (see PositionedWindow.qml).
+            // The same formula as `width` below, from the sources: exact part way through opening, and once
+            // open (where `reveal` can rest a hair under 1) the full width, list included.
+            const extra = view.sidebarShownWidth;
+            const fullWidth = Math.min(screenWidth, view.mainWidth + extra);
+            const target = Math.round(closedWidth + (fullWidth - closedWidth) * reveal);
+            placeResizedPopup(openHeight, growLeft ? fullWidth - target : 0, extra, target);
             return;
         }
         const top = placedY + Math.round((size - closedHeight) / 2);
@@ -133,7 +139,10 @@ PositionedWindow {
     }
 
     function anchorOnOpen() {
-        const left = growLeft ? shortcutX + size - openWidth : shortcutX;
+        // Where the content (not the window) starts: beside the button, with the conversation list always
+        // extending to its left, whether the list is open now or opens later.
+        const contentWidth = Math.min(screenWidth, view.mainWidth);
+        const left = growLeft ? shortcutX + size - contentWidth : shortcutX;
         const top = growUp ? placedY + size - openHeight : placedY;
         anchorPopup(popupPosition.x >= 0 ? popupPosition.x : left,
                     popupPosition.y >= 0 ? popupPosition.y : top, openHeight);
@@ -194,6 +203,10 @@ PositionedWindow {
         view.clearInput();
     }
 
+    function openSetup(step = "") {
+        view.openSetup(step);
+    }
+
     width: Math.round(closedWidth + (openWidth - closedWidth) * reveal)
     height: Math.round(closedHeight + (openHeight - closedHeight) * reveal)
     visible: true
@@ -206,6 +219,9 @@ PositionedWindow {
     Component.onCompleted: layout()
     onSizeChanged: layout()
     onWidthChanged: layout()
+    // The conversation list grows the window on its left, so the chat itself stays put.
+    leftExtra: expanded ? view.sidebarShownWidth : 0
+    onLeftExtraChanged: layout()
     onHeightChanged: layout()
     onOpenHeightChanged: {
         if (!expanded)
@@ -222,7 +238,7 @@ PositionedWindow {
     onPlacedYChanged: layout()
     // A click anywhere else takes focus away: close, as the panel popup does; not while `holdOpen`
     // (the application is briefly made active for a "Help with …" screenshot).
-    readonly property bool holdOpen: session.capturing || view.windowPinned || view.choosingFiles
+    readonly property bool holdOpen: session.capturing || view.windowPinned || openChoosers > 0
     onActiveChanged: if (!active && expanded && !holdOpen) close()
 
     Timer {

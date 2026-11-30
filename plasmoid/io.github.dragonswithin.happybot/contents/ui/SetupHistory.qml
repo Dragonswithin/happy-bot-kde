@@ -108,6 +108,10 @@ ColumnLayout {
     }
 
     Dialogs.FileDialog {
+        // A chooser is an ordinary window: belong to Happy Bot's own window, and let it step below
+        // the chooser while open (PositionedWindow.qml). Not set by default for a dialog inside an item.
+        parentWindow: section.Window.window
+        onVisibleChanged: parentWindow?.chooserVisible?.(visible)
         id: exportDialog
         objectName: "markdownFileDialog"
         title: i18n("Save conversations as Markdown")
@@ -149,7 +153,7 @@ ColumnLayout {
         });
     }
 
-    component FolderField: QQC2.TextField {
+    component FolderField: ThemedControls.TextField {
         required property string folder
 
         Layout.fillWidth: true
@@ -160,7 +164,7 @@ ColumnLayout {
         onEditingFinished: section.setFolder(folder, text)
     }
 
-    component PersonalField: QQC2.TextField {
+    component PersonalField: ThemedControls.TextField {
         required property string key
         required property string fallback
 
@@ -209,7 +213,7 @@ ColumnLayout {
                         font.weight: Font.DemiBold
                         wrapMode: Text.Wrap
                     }
-                    QQC2.Button {
+                    ThemedControls.Button {
                         objectName: "export-" + row.modelData.kind
                         visible: row.modelData.kind === "conversations" && !row.confirming && !section.exportChoices.length
                         enabled: !section.exportBusy && !section.clearingKind
@@ -217,14 +221,14 @@ ColumnLayout {
                         icon.name: "document-export"
                         onClicked: section.chooseExport()
                     }
-                    QQC2.Button {
+                    ThemedControls.Button {
                         objectName: "cancel-" + row.modelData.kind
                         visible: row.confirming
                         enabled: !section.clearingKind
                         text: i18n("Cancel")
                         onClicked: section.confirmingKind = ""
                     }
-                    QQC2.Button {
+                    ThemedControls.Button {
                         objectName: "clear-" + row.modelData.kind
                         enabled: !section.clearingKind
                         text: section.clearingKind === row.modelData.kind ? i18n("Clearing…")
@@ -244,7 +248,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     visible: row.modelData.kind === "conversations" && section.exportChoices.length > 0
                     enabled: !section.exportBusy
-                    QQC2.ComboBox {
+                    AssistantComboBox {
                         id: exportPicker
                         objectName: "exportPicker-" + row.modelData.kind
                         Layout.fillWidth: true
@@ -253,7 +257,7 @@ ColumnLayout {
                         model: row.modelData.kind === "conversations" ? section.exportChoices : []
                         Accessible.name: i18n("Conversations to export")
                     }
-                    QQC2.Button {
+                    ThemedControls.Button {
                         objectName: "saveMarkdown-" + row.modelData.kind
                         enabled: exportPicker.currentIndex >= 0
                         text: i18n("Save as…")
@@ -266,7 +270,7 @@ ColumnLayout {
                             exportDialog.open();
                         }
                     }
-                    QQC2.Button {
+                    ThemedControls.Button {
                         text: i18n("Cancel")
                         onClicked: section.exportChoices = []
                     }
@@ -285,7 +289,8 @@ ColumnLayout {
         Kirigami.FormLayout {
             Layout.fillWidth: true
 
-            QQC2.SpinBox {
+            ThemedControls.SpinBox {
+                objectName: "historyRetentionDays"
                 wheelEnabled: false  // scrolling the page must not change it (KDE's style turns the wheel on)
                 Kirigami.FormData.label: i18n("Keep for:")
                 from: 0

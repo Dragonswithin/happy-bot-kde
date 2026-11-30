@@ -60,11 +60,11 @@ Rectangle {
                 text: Look.nudgeTitle(card.kind)
                 font.weight: Font.DemiBold
             }
-            PlasmaComponents3.Button {
+            ThemedControls.Button {
                 text: card.needsSetup ? i18n("Set up an AI…") : card.suggestion?.action || ""
                 onClicked: card.needsSetup ? card.setupRequested() : card.chosen(card.suggestion.prompt)
             }
-            PlasmaComponents3.ToolButton {
+            ThemedControls.ToolButton {
                 text: i18n("Dismiss this nudge")
                 icon.name: "dialog-close"
                 display: QQC2.AbstractButton.IconOnly

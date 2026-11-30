@@ -18,6 +18,7 @@ own settings, but ``describe`` omits them: clients see variable names only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tomllib
 from dataclasses import dataclass
@@ -48,11 +49,17 @@ class DiscoveredServer:
     args: tuple[str, ...]
     env: tuple[tuple[str, str], ...]
 
+    def launch_id(self) -> str:
+        """Identify the configuration the user saw, including its arguments and environment."""
+        value = json.dumps([self.source_path, self.name, self.command, self.args, self.env])
+        return hashlib.sha256(value.encode()).hexdigest()
+
     def describe(self) -> dict[str, Any]:
         """Client-safe form: environment variable names without values."""
         return {
             "name": self.name,
             "source": self.source,
+            "launch_id": self.launch_id(),
             "source_path": self.source_path,
             "command": self.command,
             "args": list(self.args),

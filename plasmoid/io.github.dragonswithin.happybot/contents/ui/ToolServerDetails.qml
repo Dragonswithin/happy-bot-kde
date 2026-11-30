@@ -13,14 +13,17 @@ import org.kde.kirigami as Kirigami
 import "commandLine.js" as CommandLine
 
 /**
- * Every stored property of one connected tool server, shown when its row in
- * SetupTools.qml is expanded: whether it runs (`enabled`), whether the user
+ * Every stored property of one connected tool server, shown when its row on
+ * Settings → Advanced (AdvancedTools.qml) is expanded: whether it runs (`enabled`), whether the user
  * vouches that it only looks things up (`read_only`), the command that
  * starts it (`command` and `args`, edited as one line through
  * commandLine.js) and its environment (`env`, secret values, through
  * PairsEditor.qml), or for a server reached over HTTP its address (`url`)
  * and headers (`headers`, secret like the environment), and which of its tools the assistant may use (`tools`:
- * null for all, else a list of names).
+ * null for all, else a list of names). "Load its tools only when needed" (`on_demand`) keeps its tools out
+ * of every request: the assistant lists and calls them through two fixed tools (tools/mcp_bridge.py), so
+ * nothing is lost and requests stay short. "Ask before each call" (`approve_each_call`, for a server that
+ * is not read-only) off runs calls at once, except one that saves or exports over an existing file.
  *
  * The tool list is fetched from the running server (`GET
  * /tools/servers?name=`), which starts it, so it is only loaded when the
@@ -36,6 +39,7 @@ ColumnLayout {
     required property string name
     required property var entry
 
+    property var pendingEnvironment: null
     property var tools: []
     property bool loading: false
     property string loadError: ""
@@ -71,13 +75,13 @@ ColumnLayout {
         }
     }
 
-    QQC2.Switch {
+    ThemedControls.Switch {
         text: i18n("Running")
         checked: details.entry.enabled
         onToggled: details.update(server => { server.enabled = checked; })
     }
 
-    QQC2.CheckBox {
+    SetupCheckBox {
         text: i18n("This server only reads information")
         checked: details.entry.read_only
         onToggled: details.update(server => { server.read_only = checked; })
@@ -89,7 +93,31 @@ ColumnLayout {
         wrapMode: Text.Wrap
         font: Kirigami.Theme.smallFont
         opacity: 0.7
-        text: i18n("Tick this only if you are sure: its tools will then run without being treated as changes.")
+        text: i18n("Trust this server for read-only use. Otherwise each tool call requires one-time approval.")
+    }
+
+    SetupCheckBox {
+        objectName: "approveEachCall"
+        visible: !details.entry.read_only
+        text: i18n("Ask before each call")
+        checked: details.entry.approve_each_call !== false
+        onToggled: details.update(server => { server.approve_each_call = checked; })
+    }
+
+    SetupCheckBox {
+        objectName: "onDemand"
+        text: i18n("Load its tools only when needed")
+        checked: details.entry.on_demand === true
+        onToggled: details.update(server => { server.on_demand = checked; })
+    }
+
+    QQC2.Label {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        wrapMode: Text.Wrap
+        font: Kirigami.Theme.smallFont
+        opacity: 0.7
+        text: i18n("Keeps every request short: Happy Bot looks its tools up when a request needs them. Nothing is lost.")
     }
 
     readonly property bool remote: (details.entry.url || "").length > 0
@@ -98,7 +126,7 @@ ColumnLayout {
         text: details.remote ? i18n("Address:") : i18n("Start command:")
     }
 
-    QQC2.TextField {
+    ThemedControls.TextField {
         visible: details.remote
         Layout.fillWidth: true
         text: details.entry.url || ""
@@ -110,7 +138,7 @@ ColumnLayout {
         }
     }
 
-    QQC2.TextField {
+    ThemedControls.TextField {
         visible: !details.remote
         Layout.fillWidth: true
         text: CommandLine.join(details.entry.command, details.entry.args)
@@ -130,9 +158,28 @@ ColumnLayout {
     PairsEditor {
         Layout.fillWidth: true
         visible: !details.remote
-        pairs: details.entry.env
+        pairs: details.pendingEnvironment ?? details.entry.env
         namePlaceholder: i18n("Variable")
-        onEdited: changed => details.update(server => { server.env = changed; })
+        onEdited: changed => { details.pendingEnvironment = changed; }
+    }
+
+    QQC2.Label {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        font: Kirigami.Theme.smallFont
+        text: details.remote
+            ? i18n("Changing the service origin clears saved headers.")
+            : i18n("Changing the command, arguments, or environment clears inherited values. Enter all values you want to use together.")
+    }
+
+    ThemedControls.Button {
+        visible: !details.remote && details.pendingEnvironment !== null
+        text: i18n("Save environment")
+        onClicked: {
+            const environment = details.pendingEnvironment;
+            details.update(server => { server.env = environment; });
+            details.pendingEnvironment = null;
+        }
     }
 
     PairsEditor {
@@ -143,7 +190,7 @@ ColumnLayout {
         onEdited: changed => details.update(server => { server.headers = changed; })
     }
 
-    QQC2.CheckBox {
+    SetupCheckBox {
         text: i18n("Let the assistant use all of its tools")
         enabled: details.entry.enabled && !details.loading
         checked: details.entry.tools === null
@@ -168,7 +215,7 @@ ColumnLayout {
         opacity: 0.7
     }
 
-    QQC2.BusyIndicator {
+    ThemedControls.BusyIndicator {
         running: details.loading
         visible: running
         Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
@@ -187,14 +234,16 @@ ColumnLayout {
     Repeater {
         model: details.entry.tools !== null && details.entry.enabled ? details.tools : []
 
-        QQC2.CheckBox {
+        SetupCheckBox {
             required property var modelData
 
             Layout.leftMargin: Kirigami.Units.gridUnit
             text: String(modelData.name).replace(/_/g, " ")
             checked: details.entry.tools !== null && details.entry.tools.indexOf(modelData.name) !== -1
-            QQC2.ToolTip.text: modelData.description
-            QQC2.ToolTip.visible: hovered && modelData.description.length > 0
+            AssistantToolTip {
+                text: parent.modelData.description
+                visible: parent.hovered && parent.modelData.description.length > 0
+            }
             onToggled: {
                 const toolName = modelData.name;
                 const wanted = checked;

@@ -6,7 +6,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls as QQC2
 
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents3
@@ -14,7 +13,8 @@ import org.kde.plasma.components as PlasmaComponents3
 /**
  * The empty panel bar's suggestions as chips: under a "Recent …" heading
  * for each kind (`Look.hitGroupTitle(group, true)`), one small framed button
- * per item with its icon and name, wrapping onto more rows as needed.
+ * per item with its icon and name (two items with the same name also show
+ * their folder, `Look.chipFolder`), wrapping onto more rows as needed.
  * FileResults.qml shows it in place of its result rows while
  * `AssistantSession.showingRecent` is true.
  *
@@ -42,7 +42,7 @@ ColumnLayout {
         objectName: "recentEntryMenu"
         accent: chips.accent
         property var hit: null
-        QQC2.MenuItem {
+        ThemedControls.MenuItem {
             text: i18n("Remove from recent")
             icon.name: "edit-clear-history"
             onTriggered: chips.removeRequested(recentMenu.hit)
@@ -161,7 +161,8 @@ ColumnLayout {
                                 }
 
                                 PlasmaComponents3.Label {
-                                    text: chip.modelData.title
+                                    readonly property string folder: Look.chipFolder(chip.modelData, run.modelData.items)
+                                    text: folder ? i18n("%1 (%2)", chip.modelData.title, folder) : chip.modelData.title
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
                                     Layout.maximumWidth: Kirigami.Units.gridUnit * 10

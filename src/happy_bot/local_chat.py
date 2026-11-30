@@ -1,0 +1,442 @@
+"""Install a chosen starter and test it through the same provider used for chats.
+
+The engine (a pinned Ollama release), its models and its home folder live in one folder, ``root``:
+the large-downloads folder the user chose (download_storage.py ``local_chat_folder``). The engine runs
+as the user unit ``UNIT``, written by ``engine_service`` with that folder's paths. When the user moves
+the large downloads, download_storage.py stops the engine (``pause``), moves the folder and points the
+unit at the new place (``relocate``).
+
+The engine's own settings apply to every model it runs and live in its unit (``engine_settings``):
+the context size (``OLLAMA_CONTEXT_LENGTH``; ``CONTEXT_WINDOW`` until another is chosen), how long a
+model stays loaded after a reply (``OLLAMA_KEEP_ALIVE``, one of ``KEEP_ALIVE``) and the memory saver
+(``OLLAMA_FLASH_ATTENTION`` with an 8-bit cache, ``OLLAMA_KV_CACHE_TYPE=q8_0``). Setup sets the context
+size suggested for the model it just downloaded (local_engine.py ``plan``); the user changes them in a
+model's settings in the setup wizard (local_engine.py ``apply``, which calls ``write_engine``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import socket
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+from contextvars import copy_context
+from pathlib import Path
+from urllib.request import Request
+
+from . import feature_runtime, model_setup, setup_options, user_timers
+from .feature_runtime import SetupError
+from .network import urlopen
+from .runtime_paths import DAEMON_UNIT, write_private_file
+
+VERSION = "0.40.18"
+# Sizes and SHA-256 digests published on the pinned Ollama GitHub release.
+PACKAGES = {
+    "amd64": (1648243083, "b82649006cb5b54ed1237fa2d1a26a7f939a4fd03150033759acbff7ff315adf"),
+    "arm64": (1704011634, "63f01dae3b65641866991e75e2aecb7aed8a4041f4c2c3c7d92862c5a47ebed6"),
+    "amd64-rocm": (1059212502, "d404a0f936a69ecf7904f228f68cf65021fdf45e4b66db3fb9c8603abd206447"),
+}
+UNIT = "happy-bot-local-chat.service"
+# The default desktop tool schemas alone can exceed 15,000 tokens. The engine's context size until the
+# user picks another (local_engine.py suggests one from the model and this computer's memory); it is
+# kept in the unit, OLLAMA_CONTEXT_LENGTH, so it survives restarts and moves.
+CONTEXT_WINDOW = 24576
+# How long a model stays loaded after a reply: Ollama's default, an hour, always, or not at all.
+KEEP_ALIVE = ("5m", "1h", "-1", "0")
+_ENGINE_KEYS = ("OLLAMA_CONTEXT_LENGTH", "OLLAMA_KEEP_ALIVE", "OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE")
+
+
+def root(settings=None) -> Path:
+    """The local chat folder for ``settings`` (the default folder when there are none)."""
+    from . import download_storage
+    return download_storage.local_chat_folder(settings)
+
+
+def packages(amd):
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
+    if arch not in ("amd64", "arm64"):
+        raise SetupError("Choose an existing local service or an online model on this CPU architecture.")
+    return [arch, "amd64-rocm"] if arch == "amd64" and amd else [arch]
+
+
+def runtime_path(amd, location):
+    suffix = "-rocm" if amd and platform.machine() in ("x86_64", "amd64") else ""
+    return location / ("ollama-" + VERSION + suffix)
+
+
+def existing_binary(amd, location):
+    private = runtime_path(amd, location) / "bin/ollama"
+    return str(private) if private.is_file() else shutil.which("ollama")
+
+
+def runtime_bytes(amd, location):
+    if existing_binary(amd, location):
+        return 0
+    return sum(PACKAGES[name][0] for name in packages(amd))
+
+
+def _unpack(archive, stage):
+    # Python before 3.14 lacks built-in zstd. Stream the verified tar through
+    # the distro decompressor and confine all members and links to staging.
+    if hasattr(tarfile, "ZstdError") or "zst" in tarfile.TarFile.OPEN_METH:
+        with tarfile.open(archive, "r:zst") as bundle:
+            bundle.extractall(stage, filter="data")
+    elif shutil.which("zstd"):
+        with subprocess.Popen(["zstd", "-dc", str(archive)], stdout=subprocess.PIPE) as decoder:
+            with tarfile.open(fileobj=decoder.stdout, mode="r|") as bundle:
+                bundle.extractall(stage, filter="data")
+            decoder.stdout.close()
+            if decoder.wait():
+                raise SetupError("Could not unpack the model engine. Retry the download.")
+    else:
+        raise SetupError("Install zstd in your software manager to unpack the local chat engine.")
+
+
+def prepare_engine(amd, progress, location):
+    if binary := existing_binary(amd, location):
+        return binary
+    location.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = runtime_path(amd, location)
+    with tempfile.TemporaryDirectory(dir=location) as tmp:
+        stage = Path(tmp) / "runtime"
+        stage.mkdir()
+        for name in packages(amd):
+            size, digest = PACKAGES[name]
+            filename = f"ollama-linux-{name}.tar.zst"
+            archive = Path(tmp) / filename
+            url = f"https://github.com/ollama/ollama/releases/download/v{VERSION}/{filename}"
+            feature_runtime.download(
+                url,
+                archive,
+                size,
+                digest,
+                progress=lambda done: progress("Downloading the chat engine", done, size),
+            )
+            progress("Unpacking the verified engine", 0, 0)
+            _unpack(archive, stage)
+            archive.unlink()
+        if not os.access(stage / "bin/ollama", os.X_OK):
+            raise SetupError("The downloaded engine is missing its executable. Retry setup.")
+        stage.rename(target)
+    return str(target / "bin/ollama")
+
+
+def _systemctl(*args):
+    ok, message = user_timers.systemctl(*args)
+    if not ok:
+        raise SetupError(f"Could not configure the local chat service. {message or args[0]}")
+
+
+def stop_if_unused(unit_dir, previous, current):
+    path = unit_dir / UNIT
+    if not path.exists() or user_timers.read_setting(path, "X-HappyBot") != "yes":
+        return
+    host = user_timers.read_setting(path, "Environment").removeprefix("OLLAMA_HOST=")
+
+    def uses_engine(models):
+        return any(
+            entry["base_url"].rstrip("/").removesuffix("/v1") == "http://" + host for entry in models.values()
+        )
+
+    if uses_engine(previous) and not uses_engine(current):
+        _systemctl("disable", "--now", UNIT)
+
+
+def acceleration(endpoint, model):
+    try:
+        with urlopen(endpoint + "/api/ps", timeout=2) as response:
+            loaded = json.load(response).get("models", [])
+        for entry in loaded:
+            if model in (entry.get("model"), entry.get("name")) and isinstance(entry.get("size_vram"), int):
+                if entry["size_vram"] > 0:
+                    return f"The engine reports {entry['size_vram'] / 1024**3:.1f} GiB loaded on the GPU."
+                return "The engine reports that this model ran on the CPU."
+    except (ValueError, OSError):
+        pass
+    return "The engine did not report whether it used the GPU."
+
+
+def _engine_lines(context=CONTEXT_WINDOW, keep_alive="5m", memory_saver=False):
+    lines = [f"Environment=OLLAMA_CONTEXT_LENGTH={int(context)}\n", f"Environment=OLLAMA_KEEP_ALIVE={keep_alive}\n"]
+    if memory_saver:
+        lines += ["Environment=OLLAMA_FLASH_ATTENTION=1\n", "Environment=OLLAMA_KV_CACHE_TYPE=q8_0\n"]
+    return "".join(lines)
+
+
+def _unit_text(port, binary, location, engine=None):
+    def env(name, value):
+        return user_timers.quote_exec(f"{name}={value}").replace("$$", "$")
+
+    return (
+        f"[Unit]\nDescription=Happy Bot local chat\nX-HappyBot=yes\nPartOf={DAEMON_UNIT}\n"
+        f"[Service]\nEnvironment=OLLAMA_HOST=127.0.0.1:{port}\nEnvironment=OLLAMA_NO_CLOUD=1\n"
+        + _engine_lines(**(engine or {})) +
+        "Environment=OLLAMA_NUM_PARALLEL=1\nEnvironment=OLLAMA_MAX_LOADED_MODELS=1\n"
+        f"Environment={env('HOME', location / 'home')}\nEnvironment={env('OLLAMA_MODELS', location / 'models')}\n"
+        f"ExecStart={user_timers.quote_exec(binary)} serve\nRestart=on-failure\nRestartSec=3\nUMask=0077\n"
+        f"[Install]\nWantedBy={DAEMON_UNIT}\n"
+    )
+
+
+def _own_unit(unit_dir):
+    path = unit_dir / UNIT
+    return path if path.exists() and user_timers.read_setting(path, "X-HappyBot") == "yes" else None
+
+
+def engine_settings(unit_dir):
+    """``{"context", "keep_alive", "memory_saver"}`` from the engine's unit, defaults where unset."""
+    found = {}
+    path = _own_unit(unit_dir)
+    for line in (path.read_text().splitlines() if path else []):
+        key, _, value = line.removeprefix("Environment=").partition("=")
+        if line.startswith("Environment=") and key in _ENGINE_KEYS:
+            found[key] = value
+    context = found.get("OLLAMA_CONTEXT_LENGTH", "")
+    keep = found.get("OLLAMA_KEEP_ALIVE", "5m")
+    return {"context": int(context) if context.isdigit() else CONTEXT_WINDOW,
+            "keep_alive": keep if keep in KEEP_ALIVE else "5m",
+            "memory_saver": found.get("OLLAMA_KV_CACHE_TYPE") == "q8_0"}
+
+
+def unit_context(unit_dir):
+    """The engine's context size in tokens, from its unit; ``CONTEXT_WINDOW`` when there is none."""
+    return engine_settings(unit_dir)["context"]
+
+
+def endpoint(unit_dir):
+    """``http://127.0.0.1:<port>`` of Happy Bot's engine, or ``None`` when it was never set up."""
+    path = _own_unit(unit_dir)
+    port = user_timers.read_setting(path, "Environment").removeprefix("OLLAMA_HOST=127.0.0.1:") if path else ""
+    return f"http://127.0.0.1:{port}" if port.isdigit() else None
+
+
+def write_engine(unit_dir, restart, **changes):
+    """Change the engine's settings in its unit (``context``, ``keep_alive``, ``memory_saver``; the rest
+    stay); start it again when asked (local_engine.py ``apply``)."""
+    path = _own_unit(unit_dir)
+    if not path:
+        raise SetupError("Happy Bot's local chat engine is not set up.")
+    engine = {**engine_settings(unit_dir), **{key: value for key, value in changes.items() if value is not None}}
+    if engine["keep_alive"] not in KEEP_ALIVE:
+        raise SetupError("Choose how long the model stays loaded from the list.")
+    lines = [line for line in path.read_text().splitlines(keepends=True)
+             if line.removeprefix("Environment=").partition("=")[0] not in _ENGINE_KEYS or not line.startswith("Environment=")]
+    at = next(index for index, line in enumerate(lines) if line.startswith("Environment=OLLAMA_NO_CLOUD"))
+    lines.insert(at + 1, _engine_lines(**engine))
+    write_private_file(path, "".join(lines))
+    _systemctl("daemon-reload")
+    if restart:
+        _systemctl("start", UNIT)
+
+
+def pause(unit_dir):
+    """Stop Happy Bot's engine for a move; whether it was running (so ``relocate`` can start it again)."""
+    if not _own_unit(unit_dir) or not user_timers.systemctl("is-active", "--quiet", UNIT)[0]:
+        return False
+    _systemctl("stop", UNIT)
+    return True
+
+
+def relocate(unit_dir, location, restart):
+    """Point Happy Bot's engine unit at ``location`` (its engine, models and home), keeping its port."""
+    path = _own_unit(unit_dir)
+    if not path:
+        return
+    port = user_timers.read_setting(path, "Environment").removeprefix("OLLAMA_HOST=127.0.0.1:")
+    if not (port.isdigit() and 1024 <= int(port) <= 65535):
+        raise SetupError("The saved local chat service has an invalid address.")
+    rocm = "-rocm/bin/ollama" in user_timers.read_setting(path, "ExecStart")
+    binary = existing_binary(rocm, location)
+    if not binary:
+        raise SetupError("The local chat engine is not in the new folder. Run local chat setup again.")
+    unit = _unit_text(int(port), binary, location, engine_settings(unit_dir))
+    if path.read_text() != unit:
+        write_private_file(path, unit)
+        _systemctl("daemon-reload")
+    if restart:
+        _systemctl("start", UNIT)
+
+
+def engine_service(unit_dir, binary, location, context=None):
+    """Write and (re)start the engine's unit; ``context`` in tokens, else the size it already has.
+    Its other settings (local_engine.py) stay as they are."""
+    engine = {**engine_settings(unit_dir), **({"context": context} if context else {})}
+    location.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # The generated unit records the port so existing saved models keep working.
+    path = unit_dir / UNIT
+    port = 0
+    if path.exists():
+        if user_timers.read_setting(path, "X-HappyBot") != "yes":
+            raise SetupError("A different service already uses Happy Bot’s local chat unit name.")
+        host = user_timers.read_setting(path, "Environment").removeprefix("OLLAMA_HOST=127.0.0.1:")
+        if host.isdigit() and 1024 <= int(host) <= 65535:
+            port = int(host)
+        else:
+            raise SetupError("The saved local chat service has an invalid address.")
+    if not port:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+    for name in ("home", "models"):
+        (location / name).mkdir(mode=0o700, exist_ok=True)
+
+    unit = _unit_text(port, binary, location, engine)
+    unit_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    changed = not path.exists() or path.read_text() != unit
+    if changed:
+        write_private_file(path, unit)
+        _systemctl("daemon-reload")
+    _systemctl("restart" if changed else "start", UNIT)
+    endpoint = f"http://127.0.0.1:{port}"
+    if answering(endpoint, 15):
+        return endpoint
+    raise SetupError("The local engine did not start. Retry setup or choose an online service.")
+
+
+def answering(endpoint, seconds):
+    """Whether the engine at ``endpoint`` answers (its version) within ``seconds``."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            with urlopen(endpoint + "/api/version", timeout=1) as reply:
+                if json.load(reply).get("version"):
+                    return True
+        except (ValueError, OSError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
+def pull(endpoint, model, progress, cancelled):
+    req = Request(
+        endpoint + "/api/pull",
+        data=json.dumps({"model": model, "stream": True}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(req, timeout=120) as response:
+        while line := response.readline(65537):
+            if cancelled():
+                raise SetupError("Setup stopped. Retry to continue the model download.")
+            if len(line) > 65536:
+                raise SetupError("The model registry returned an unreadable progress message. Retry setup.")
+            item = json.loads(line)
+            if error := item.get("error"):
+                raise SetupError(f"Could not download this model. {str(error)[:250]}")
+            if item.get("status") == "success":
+                return
+            progress("Downloading and verifying the model", item.get("completed", 0), item.get("total", 0))
+    raise SetupError("The model download ended early. Retry setup to resume it.")
+
+
+class StarterJob:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.stop = threading.Event()
+        self.state = {"state": "idle"}
+        self.worker = None
+
+    def status(self):
+        with self.lock:
+            return dict(self.state)
+
+    def start(self, server, model):
+        if server.settings["agent"]["local_only"]:
+            raise SetupError("Allow downloads in Privacy first, or choose an existing local model.")
+        options = setup_options.options(server.runtime_dir, chat_folder=root(server.settings))
+        choice = next((item for item in options["fitting_models"] if item["model"] == model), None)
+        if not choice:
+            raise SetupError(
+                "This model is no longer suggested for the available memory and disk space. Refresh suggestions."
+            )
+        with self.lock:
+            if self.worker and self.worker.is_alive():
+                raise SetupError("Local chat setup is already running.")
+            if not server.manage_units:
+                raise SetupError("Local chat setup needs the desktop session’s user service manager.")
+            self.stop.clear()
+            self.state = {
+                "state": "working",
+                "model": model,
+                "message": "Preparing local chat",
+                "completed": 0,
+                "total": 0,
+            }
+            self.worker = threading.Thread(
+                target=copy_context().run,
+                args=(self._run, server, choice, options),
+                daemon=True,
+                name="local-chat-setup",
+            )
+            self.worker.start()
+            return self.status()
+
+    def _run(self, server, choice, options):
+        def cancelled():
+            return self.stop.is_set() or server.settings["agent"]["local_only"]
+
+        def progress(message, done=0, total=0):
+            if cancelled():
+                raise SetupError("Setup stopped. Retry when downloads are allowed.")
+            with self.lock:
+                self.state.update(message=message, completed=done, total=total)
+
+        model = choice["model"]
+        already_enabled = user_timers.systemctl("is-enabled", UNIT)[0]
+        started = False
+        try:
+            progress("Preparing the local chat engine")
+            location = root(server.settings)
+            binary = prepare_engine(options["amd_engine"], progress, location)
+            progress("Starting the local chat engine")
+            started = True
+            endpoint = engine_service(server.unit_dir, binary, location)
+            pull(endpoint, model, progress, cancelled)
+            # The context size suggested for this model and this computer's memory (local_engine.py);
+            # it is the engine's size for every model it runs, and can be changed in the model's settings.
+            from . import local_engine
+            context = CONTEXT_WINDOW
+            try:
+                context = local_engine.plan(endpoint, model, engine_settings(server.unit_dir))["recommended"]
+            except local_engine.EngineError:
+                pass
+            if context != unit_context(server.unit_dir):
+                progress("Setting the context size")
+                endpoint = engine_service(server.unit_dir, binary, location, context)
+            progress("Testing answers and desktop tools")
+
+            def finish():
+                progress("Saving the tested model")
+                _systemctl("enable", UNIT)
+
+            result = model_setup.use(
+                server, {"model": model, "base_url": endpoint + "/v1", "job": "main"},
+                before_save=finish, runtime_context=context
+            )
+            if not result["ok"]:
+                raise SetupError(result["error"])
+            message = (result["message"] + " " + acceleration(endpoint, model)
+                       + f" Its context size is {context:,} tokens, suggested for this computer's memory;"
+                       " change it in the model's Settings.")
+            with self.lock:
+                self.state.update(state="done", message=message, completed=0, total=0)
+        except Exception as error:
+            if (
+                started
+                and not already_enabled
+                and user_timers.read_setting(server.unit_dir / UNIT, "X-HappyBot") == "yes"
+            ):
+                user_timers.systemctl("disable", "--now", UNIT)
+            with self.lock:
+                self.state.update(
+                    state="failed",
+                    message=str(error) or "Setup failed. Try a smaller model.",
+                    completed=0,
+                    total=0,
+                )

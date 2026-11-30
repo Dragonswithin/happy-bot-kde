@@ -22,7 +22,7 @@ drops the cached tool list.
 ``McpManager`` owns the sessions for the daemon's lifetime: it starts a
 server on first use, replaces a session whose process has died (no more often
 than ``RESTART_INTERVAL_SECONDS``), stops one on ``restart`` so its next use
-starts it afresh (the offline Wikipedia reader, after its archive was
+starts it afresh (the offline library's reader, after an archive was
 replaced), and terminates every child on ``close_all``. Children run in their own process group so a server's own
 subprocesses die with it.
 
@@ -44,6 +44,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import tool_storage
+from .network import is_local_address
+
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "happy-bot", "version": "0.2"}
 STARTUP_TIMEOUT_SECONDS = 30.0
@@ -51,6 +54,7 @@ LIST_TIMEOUT_SECONDS = 15.0
 RESTART_INTERVAL_SECONDS = 5.0
 STDERR_TAIL_LINES = 12
 MAX_TOOL_PAGES = 50
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
 class McpError(RuntimeError):
@@ -70,6 +74,7 @@ class McpServerSpec:
     read_only: bool = False
     url: str = ""
     headers: tuple[tuple[str, str], ...] = ()
+    offline: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,6 +123,11 @@ class ToolCalls:
         return list(tools)
 
     def call_tool(self, name: str, arguments: dict[str, Any], timeout: float) -> ToolResult:
+        hidden = tool_storage.secret_values.get()
+        if not self.spec.offline and not is_local_address(self.spec.url):
+            hidden += tool_storage.local_facts.get()
+        if hidden and tool_storage.hide_json(arguments, hidden) != arguments:
+            raise McpError("The tool arguments contain private Happy Bot data.")
         result = self.request("tools/call", {"name": name, "arguments": arguments}, timeout)
         texts = [
             str(block.get("text", ""))
@@ -144,15 +154,12 @@ class McpSession(ToolCalls):
         self._stderr_tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL_LINES)
         self._closed = False
         try:
-            self._process = subprocess.Popen(
-                [spec.command, *spec.args],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env={**os.environ, **dict(spec.env)},
-                start_new_session=True,
-            )
-        except OSError as exc:
+            with tool_storage.server_command([spec.command, *spec.args], spec.offline, spec.env) as (command, fds):
+                self._process = subprocess.Popen(
+                    command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    pass_fds=fds, start_new_session=True,
+                )
+        except (OSError, tool_storage.PrivateStorageError) as exc:
             raise McpError(f"could not start tool server '{spec.name}': {exc}") from exc
         threading.Thread(target=self._read_stdout, name=f"mcp-{spec.name}-out", daemon=True).start()
         threading.Thread(target=self._read_stderr, name=f"mcp-{spec.name}-err", daemon=True).start()
@@ -163,9 +170,9 @@ class McpSession(ToolCalls):
                 timeout=startup_timeout,
             )
             self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        except McpError:
+        except McpError as error:
             self.close()
-            raise
+            raise McpError(f"could not start tool server '{spec.name}': {error}") from error
 
     @property
     def alive(self) -> bool:
@@ -187,7 +194,15 @@ class McpSession(ToolCalls):
 
     def _read_stdout(self) -> None:
         assert self._process.stdout is not None
-        for raw in self._process.stdout:
+        stream = self._process.stdout
+        for raw in iter(lambda: stream.readline(MAX_RESPONSE_BYTES + 1), b""):
+            if len(raw) > MAX_RESPONSE_BYTES:
+                self._stderr_tail.append("response too large")
+                try:
+                    os.killpg(self._process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                break
             try:
                 message = json.loads(raw.decode("utf-8", errors="replace"))
             except ValueError:
@@ -209,7 +224,7 @@ class McpSession(ToolCalls):
 
     def _read_stderr(self) -> None:
         assert self._process.stderr is not None
-        for raw in self._process.stderr:
+        for raw in iter(lambda: self._process.stderr.readline(2048), b""):
             self._stderr_tail.append(raw.decode("utf-8", errors="replace").strip())
 
     def _handle_incoming(self, message: dict[str, Any]) -> None:
@@ -295,7 +310,7 @@ class McpManager:
         self._start_locks: dict[str, threading.Lock] = {}
         self._last_start: dict[str, float] = {}
 
-    def configure(self, specs: list[McpServerSpec]) -> None:
+    def configure(self, specs: list[McpServerSpec], *, offline: bool = False) -> None:
         """Replace the server set. Sessions of removed or changed servers are stopped."""
         wanted = {spec.name: spec for spec in specs}
         with self._lock:
@@ -305,7 +320,10 @@ class McpManager:
                 self._last_start.pop(name, None)
             self._specs = wanted
         for session in closing:
-            session.close()
+            if offline and session.spec.url:
+                session.close(notify=False)
+            else:
+                session.close()
 
     def restart(self, name: str) -> None:
         """Stop ``name``'s running session, if any; the next call starts it afresh (to reopen changed files)."""

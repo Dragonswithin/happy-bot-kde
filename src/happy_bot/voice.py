@@ -14,8 +14,10 @@ is the daemon's side of that:
                               #   whisper.cpp's server, ...), e.g. "http://127.0.0.1:52625/v1"
         "model": "",          # model name sent with the audio; "" sends none (services that
                               #   serve one speech model ignore it)
-        "language": "en"      # what the user speaks, as a two- or three-letter code; "" lets the
-      }                       #   service guess, which Whisper does poorly on short requests
+        "language": "en",     # what the user speaks, as a two- or three-letter code; "" lets the
+                              #   service guess, which Whisper does poorly on short requests
+        "hands_free": false   # listen for "Hey Happy Bot" and talk back and forth (hands_free.py,
+      }                       #   wake_word.py); also input_engine, whisper_model, speech_engine...
 
 - ``Listener.listen``: records the default microphone through PipeWire (``pw-record``, else
   ``parecord`` or ``arecord``) as 16 kHz mono 16-bit sound, the format Whisper wants, and watches
@@ -56,7 +58,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from .network import urlopen
 
 from . import glib_loop, session_dbus, sounds
 from .redaction import is_local_address
@@ -64,7 +68,11 @@ from .runtime_paths import clear_cache_files
 
 VOICE_DEFAULTS: dict[str, Any] = {"enabled": False, "base_url": "", "model": "", "language": "en",
                                  "input_engine": "service", "whisper_model": "", "api_key": "",
-                                 "speech_engine": "dispatcher", "dispatcher_voice": "", "piper_model": ""}
+                                 "speech_engine": "dispatcher", "dispatcher_voice": "", "piper_model": "",
+                                 # Which speaker of a multi-speaker Piper voice pack reads (0 = the first).
+                                 "piper_speaker": 0,
+                                 # Listen for "Hey Happy Bot" and talk back and forth (hands_free.py).
+                                 "hands_free": False}
 
 RATE = 16000                    # samples per second, mono, 16-bit
 CHUNK_SECONDS = 0.1
@@ -100,8 +108,9 @@ def validate_voice(raw: Any) -> dict[str, Any]:
     if unknown:
         raise VoiceSettingsError(f"'voice': unknown setting '{unknown[0]}'")
     voice = {**VOICE_DEFAULTS, **raw}
-    if not isinstance(voice["enabled"], bool):
-        raise VoiceSettingsError("'voice': 'enabled' must be true or false")
+    for flag in ("enabled", "hands_free"):
+        if not isinstance(voice[flag], bool):
+            raise VoiceSettingsError(f"'voice': '{flag}' must be true or false")
     for key in ("base_url", "model", "language", "dispatcher_voice", "piper_model", "whisper_model", "api_key"):
         if not isinstance(voice[key], str):
             raise VoiceSettingsError(f"'voice': '{key}' must be text")
@@ -110,6 +119,8 @@ def validate_voice(raw: Any) -> dict[str, Any]:
         raise VoiceSettingsError("Choose a supported speech input.")
     if voice["speech_engine"] not in ("dispatcher", "piper"):
         raise VoiceSettingsError("Choose Speech Dispatcher or Piper.")
+    if type(voice["piper_speaker"]) is not int or not 0 <= voice["piper_speaker"] <= 9999:
+        raise VoiceSettingsError("'voice': 'piper_speaker' must be a speaker number from 0")
     voice["base_url"] = voice["base_url"].rstrip("/")
     if voice["base_url"] and not voice["base_url"].startswith(("http://", "https://")):
         raise VoiceSettingsError("'voice': 'base_url' must start with http:// or https://")
@@ -165,6 +176,20 @@ def _multipart(fields: dict[str, str], audio: bytes) -> tuple[bytes, str]:
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
+def whisper_cli() -> str | None:
+    """Also find a user-local build when Plasma's service PATH omits ~/.local/bin."""
+    installed = shutil.which("whisper-cli")
+    return installed or shutil.which(str(Path.home() / ".local/bin/whisper-cli"))
+
+
+def local_speech_engine() -> str | None:
+    from . import dictation_setup, feature_runtime
+    if installed := whisper_cli():
+        return installed
+    python = feature_runtime.managed_python(dictation_setup.PACKAGE)
+    return str(python) if python.is_file() and (python.parent.parent / ".ready").is_file() else None
+
+
 def transcribe(voice: dict[str, Any], audio: bytes, timeout: float = TRANSCRIBE_TIMEOUT) -> str:
     """The text the service hears in ``audio`` (a WAV file's bytes); raises ``VoiceError``."""
     if voice.get("input_engine") == "whisper_cli":
@@ -173,9 +198,14 @@ def transcribe(voice: dict[str, Any], audio: bytes, timeout: float = TRANSCRIBE_
             recording.write(audio)
             recording.flush()
             try:
-                completed = subprocess.run(["whisper-cli", "-m", voice["whisper_model"], "-nt", "-np",
-                                            "-l", voice["language"] or "auto", "-f", recording.name],
-                                           capture_output=True, text=True, timeout=timeout)
+                engine = local_speech_engine()
+                if not engine:
+                    raise VoiceError("not_set_up", "Open voice setup to install the on-device speech engine.")
+                command = ([engine, "-I", str(Path(__file__).with_name("whisper_worker.py")), voice["whisper_model"],
+                            recording.name, voice["language"]] if Path(engine).name == "python" else
+                           [engine, "-m", voice["whisper_model"], "-nt", "-np", "-l", voice["language"] or "auto",
+                            "-f", recording.name])
+                completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
             except (OSError, subprocess.TimeoutExpired) as error:
                 raise VoiceError("service", "whisper-cli could not transcribe the recording. Check the installation and model.") from error
             if completed.returncode:
@@ -212,11 +242,11 @@ def _usable(voice: dict[str, Any], local_only: bool) -> None:
             raise VoiceError("not_set_up", "Start your local live Whisper D-Bus service or choose another speech input.")
         return
     if voice.get("input_engine") == "whisper_cli":
-        if not shutil.which("whisper-cli") or not Path(voice["whisper_model"]).is_file():
-            raise VoiceError("not_set_up", "Install whisper-cli and choose its local Whisper model file.")
+        if not local_speech_engine() or not Path(voice["whisper_model"]).is_file():
+            raise VoiceError("not_set_up", "In the setup wizard's Voice typing step, choose Set up on-device dictation or select an installed Whisper model.")
         return
     if not voice["base_url"]:
-        raise VoiceError("not_set_up", "Speech to text is not set up yet (AI Model settings, Voice).")
+        raise VoiceError("not_set_up", "Speech to text is not set up yet (the setup wizard's Voice typing step).")
     if local_only and not is_local_address(voice["base_url"]):
         raise VoiceError("local_only", "Your speech service is online, and \"Local only\" is on.")
 

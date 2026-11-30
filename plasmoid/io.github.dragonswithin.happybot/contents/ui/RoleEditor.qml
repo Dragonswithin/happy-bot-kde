@@ -12,8 +12,8 @@ import org.kde.kirigami as Kirigami
 
 /**
  * Chooses by hand which tool fills a role (`file_search` or `web_search`),
- * shown under that role's row in SetupTools.qml. It is the manual route next
- * to the scan's "Use for…" suggestions, and covers every field of a
+ * on Settings → Advanced (AdvancedTools.qml). It is the manual route next
+ * to the setup wizard's one-press choices (RoleChooser.qml), and covers every field of a
  * `roles.<role>` entry in src/happy_bot/settings.py: the server, the
  * tool, the argument that receives the typed text (`query_argument`) and,
  * when the tool has one, how many results to ask for (stored in
@@ -95,14 +95,14 @@ GridLayout {
     RowLayout {
         spacing: Kirigami.Units.smallSpacing
 
-        QQC2.ComboBox {
+        AssistantComboBox {
             Layout.minimumWidth: Kirigami.Units.gridUnit * 12
             model: editor.serverNames
             currentIndex: editor.serverNames.indexOf(editor.serverName)
             onActivated: editor.loadTools(currentText)
         }
 
-        QQC2.BusyIndicator {
+        ThemedControls.BusyIndicator {
             running: editor.loading
             visible: running
             Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
@@ -130,7 +130,7 @@ GridLayout {
         text: i18n("Tool:")
     }
 
-    QQC2.ComboBox {
+    AssistantComboBox {
         Layout.minimumWidth: Kirigami.Units.gridUnit * 12
         model: editor.tools.map(item => item.name)
         currentIndex: editor.tools.findIndex(item => item.name === editor.toolName)
@@ -141,7 +141,7 @@ GridLayout {
         text: i18n("Text goes in:")
     }
 
-    QQC2.ComboBox {
+    AssistantComboBox {
         Layout.minimumWidth: Kirigami.Units.gridUnit * 12
         model: editor.textArguments
         currentIndex: editor.textArguments.indexOf(editor.queryArgument)
@@ -153,7 +153,7 @@ GridLayout {
         text: i18n("Results:")
     }
 
-    QQC2.SpinBox {
+    ThemedControls.SpinBox {
         id: limit
         wheelEnabled: false  // scrolling the page must not change it (KDE's style turns the wheel on)
         visible: editor.limitArgument.length > 0
@@ -166,7 +166,7 @@ GridLayout {
         Layout.preferredWidth: 1
     }
 
-    QQC2.Button {
+    ThemedControls.Button {
         text: i18n("Save")
         icon.name: "document-save"
         enabled: editor.tool !== null && editor.queryArgument.length > 0

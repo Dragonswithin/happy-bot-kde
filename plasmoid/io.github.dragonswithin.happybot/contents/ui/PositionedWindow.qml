@@ -6,6 +6,24 @@ import QtQuick
 import QtQuick.Window
 import org.kde.layershell as LayerShell
 
+/**
+ * The window shared by the popup (ResultsPopup.qml) and the floating Happy Bot
+ * (FloatingButton.qml): a frameless Wayland layer-shell surface on the top
+ * layer, placed by margins from the screen's top left (`place`), or a
+ * stay-on-top window under X11. `anchorPopup` and `placeResizedPopup` keep
+ * one edge fixed while the content grows or shrinks; `movePopup` is a drag.
+ * Positions are those of the main content's left edge: the conversation list
+ * slides out on the left (`leftExtra`, its width while shown), so the window
+ * grows and shrinks on its left side and the content the user is looking at
+ * stays where it is (unless the screen's left edge is in the way).
+ *
+ * File and folder choosers (QtQuick.Dialogs) are ordinary windows, which the
+ * top layer would cover. Each chooser opened from this window reports itself
+ * through `chooserVisible` (its `parentWindow` is this window); while any is
+ * open the window drops to the bottom layer, under the chooser, and comes
+ * back on top when the last one closes. Subclasses keep the window open
+ * while `openChoosers` is above zero (their `holdOpen`).
+ */
 Window {
     id: window
 
@@ -17,37 +35,50 @@ Window {
     property int resizeOriginHeight: 0
     property bool popupGrowsUp: false
     signal popupMoved(int x, int y)
+    property int openChoosers: 0  // file and folder choosers open over this window
+    property int leftExtra: 0  // width shown left of the main content (the conversation list), in pixels
+
+    function chooserVisible(shown) {
+        openChoosers = Math.max(0, openChoosers + (shown ? 1 : -1));
+    }
+    // Hidden with a chooser still open: start on top again next time.
+    onVisibleChanged: if (!visible) openChoosers = 0
 
     color: "transparent"
     // Match the Wayland top layer when running under X11.
-    flags: Qt.FramelessWindowHint | (Qt.platform.pluginName === "xcb" ? Qt.WindowStaysOnTopHint : 0)
-    LayerShell.Window.layer: LayerShell.Window.LayerTop
+    flags: Qt.FramelessWindowHint | (Qt.platform.pluginName === "xcb" && openChoosers === 0 ? Qt.WindowStaysOnTopHint : 0)
+    LayerShell.Window.layer: openChoosers > 0 ? LayerShell.Window.LayerBottom : LayerShell.Window.LayerTop
     LayerShell.Window.anchors: LayerShell.Window.AnchorTop | LayerShell.Window.AnchorLeft
     // Coordinates are relative to the screen, including the space reserved by panels.
     LayerShell.Window.exclusionZone: -1
 
     function movePopup(position) {
         place(position.x, position.y);
-        popupPosition = screenPosition;
-        anchorPopup(screenPosition.x, screenPosition.y, height);
+        popupPosition = Qt.point(screenPosition.x + leftExtra, screenPosition.y);
+        anchorPopup(popupPosition.x, popupPosition.y, height);
         popupMoved(popupPosition.x, popupPosition.y);
     }
 
-    // Keep the original edge across the whole resize, including animated frames.
+    // Keep the original edge across the whole resize, including animated frames. `left` is where the main
+    // content starts; the window itself starts `leftExtra` further left.
     function anchorPopup(left, top, openingHeight) {
         resizeOrigin = Qt.point(left, Math.max(0, Math.min(top, screenHeight - openingHeight)));
         resizeOriginHeight = openingHeight;
     }
 
-    function placeResizedPopup(targetHeight, horizontalOffset = 0) {
+    // `extra` and `targetWidth` are the list's width and the window's width once the change in progress has
+    // finished. Callers work them out from their sources at the moment of the call: while the list opens or
+    // closes, `leftExtra` and `width` can still hold the old values, and keeping the window on screen with
+    // the old, wider width would push it left and leave it there.
+    function placeResizedPopup(targetHeight, horizontalOffset = 0, extra = leftExtra, targetWidth = width) {
         const bottom = resizeOrigin.y + resizeOriginHeight;
         popupGrowsUp = targetHeight <= bottom;
-        place(resizeOrigin.x + horizontalOffset, popupGrowsUp ? bottom - height : resizeOrigin.y);
+        place(resizeOrigin.x + horizontalOffset - extra, popupGrowsUp ? bottom - height : resizeOrigin.y, targetWidth);
     }
 
-    function place(left, top) {
+    function place(left, top, targetWidth = width) {
         const next = Qt.point(
-            Math.round(Math.max(0, Math.min(left, screenWidth - width))),
+            Math.round(Math.max(0, Math.min(left, screenWidth - targetWidth))),
             Math.round(Math.max(0, Math.min(top, screenHeight - height))));
         LayerShell.Window.margins = ({ left: next.x, top: next.y, right: 0, bottom: 0 });
         // On Wayland, the compositor positions this surface using the margins.

@@ -22,15 +22,22 @@ were not JSON. Arguments that are not a JSON object are passed on with
 failing the turn.
 
 ``stream_options.include_usage`` is requested for token counts; a server that
-rejects the option with HTTP 400 is retried once without it. Only ``model``,
-``messages``, ``tools``, ``stream`` and that option are sent: several services
-refuse requests that set sampling options such as ``temperature``. The one
-exception is ``no_thinking``, for short tasks where a reasoning model's hidden
-thinking only costs time (``text_rewrite``: about 0.3 s instead of 15 s on a
-local Qwen3.6): it adds ``chat_template_kwargs: {"enable_thinking": false}``
-(llama.cpp's and vLLM's switch) for a service on this computer only, and a
-service that rejects it with HTTP 400 is retried once without it, as for
-``stream_options``. Conversations never set it.
+rejects the option with HTTP 400 is retried once without it. Besides ``model``,
+``messages``, ``tools``, ``stream`` and that option, only what the user chose for
+the model is sent (several services refuse sampling options such as
+``temperature``, so none is set):
+
+- ``thinking`` (the model setting): ``reasoning_effort`` with the chosen level,
+  ``"none"`` for "off" (Ollama's documented value, checked 2026-11-29). For "off"
+  on a private model (this computer or the user's own server) it also adds
+  ``chat_template_kwargs: {"enable_thinking": false}``, llama.cpp's and vLLM's
+  switch. ``thinking_off`` forces "off" for short tasks where a reasoning
+  model's hidden thinking only costs time (``text_rewrite``: about 0.3 s instead
+  of 15 s on a local Qwen3.6), for a private model only.
+- ``max_reply_tokens`` (the model setting): ``max_tokens``.
+
+A service that rejects one of these optional fields (``OPTIONAL_KEYS``) with
+HTTP 400 is asked again without it, as for ``stream_options``.
 
 Some services refuse a follow-up request unless the assistant's earlier
 message comes back exactly: its ``reasoning_content`` (DeepSeek, Kimi) or each
@@ -56,7 +63,9 @@ import json
 import threading
 from typing import Any, Iterator, Sequence
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from ..network import urlopen
 
 from ..conversation import (
     Message,
@@ -73,7 +82,7 @@ from .base import ProviderError, image_data_url
 
 DEFAULT_TIMEOUT_SECONDS = 300.0
 # Request options a service may refuse with HTTP 400; each is dropped in turn and the request retried.
-OPTIONAL_KEYS = ("chat_template_kwargs", "stream_options")
+OPTIONAL_KEYS = ("chat_template_kwargs", "reasoning_effort", "stream_options")
 PROBE_TIMEOUT_SECONDS = 6.0
 CONTEXT_WINDOW_KEYS = ("context_window", "context_length", "n_ctx", "max_context_length", "max_input_tokens")
 
@@ -89,7 +98,8 @@ def _headers(api_key: str, extra: dict[str, str] | None = None) -> dict[str, str
 def _explain_http_error(error: HTTPError, base_url: str) -> str:
     detail = ""
     try:
-        body = json.loads(error.read().decode("utf-8", errors="replace"))
+        with error:
+            body = json.loads(error.read(64 * 1024).decode("utf-8", errors="replace"))
         inner = body.get("error") if isinstance(body, dict) else None
         detail = str(inner.get("message") if isinstance(inner, dict) else inner or "")
     except (ValueError, OSError):
@@ -184,14 +194,19 @@ class OpenAICompatibleProvider:
         api_key: str = "",
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         headers: dict[str, str] | None = None,
-        no_thinking: bool = False,
+        thinking: str = "",
+        max_reply_tokens: int = 0,
+        private: bool = False,
+        thinking_off: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
         self.headers = dict(headers or {})
-        self.no_thinking = no_thinking and is_local_address(self.base_url)
+        self.private = private or is_local_address(self.base_url)
+        self.thinking = "off" if thinking_off and self.private else thinking
+        self.max_reply_tokens = max_reply_tokens
 
     def _open(self, body: dict[str, Any]) -> Any:
         request = Request(
@@ -225,8 +240,12 @@ class OpenAICompatibleProvider:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        if self.no_thinking:
-            body["chat_template_kwargs"] = {"enable_thinking": False}
+        if self.thinking:
+            body["reasoning_effort"] = "none" if self.thinking == "off" else self.thinking
+            if self.thinking == "off" and self.private:
+                body["chat_template_kwargs"] = {"enable_thinking": False}
+        if self.max_reply_tokens:
+            body["max_tokens"] = self.max_reply_tokens
         if tools:
             body["tools"] = [
                 {"type": "function", "function": {

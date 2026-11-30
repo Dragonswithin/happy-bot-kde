@@ -66,7 +66,7 @@ ColumnLayout {
                 elide: Text.ElideMiddle
             }
 
-            Kirigami.PasswordField {
+            ThemedControls.PasswordField {
                 id: replacement
                 Layout.fillWidth: true
                 Layout.preferredWidth: Kirigami.Units.gridUnit * 10
@@ -80,12 +80,14 @@ ColumnLayout {
                 }
             }
 
-            QQC2.ToolButton {
+            ThemedControls.ToolButton {
                 icon.name: "list-remove"
                 text: i18n("Remove %1", row.modelData)
                 display: QQC2.AbstractButton.IconOnly
-                QQC2.ToolTip.text: text
-                QQC2.ToolTip.visible: hovered
+                AssistantToolTip {
+                    text: parent.text
+                    visible: parent.hovered
+                }
                 onClicked: editor.withChange(row.modelData, null, true)
             }
         }
@@ -95,26 +97,28 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Kirigami.Units.smallSpacing
 
-        QQC2.TextField {
+        ThemedControls.TextField {
             id: newName
             Layout.fillWidth: true
             Layout.preferredWidth: Kirigami.Units.gridUnit * 7
             placeholderText: editor.namePlaceholder
         }
 
-        Kirigami.PasswordField {
+        ThemedControls.PasswordField {
             id: newValue
             Layout.fillWidth: true
             Layout.preferredWidth: Kirigami.Units.gridUnit * 10
             placeholderText: editor.valuePlaceholder
         }
 
-        QQC2.ToolButton {
+        ThemedControls.ToolButton {
             icon.name: "list-add"
             text: i18n("Add")
             display: QQC2.AbstractButton.IconOnly
-            QQC2.ToolTip.text: text
-            QQC2.ToolTip.visible: hovered
+            AssistantToolTip {
+                text: parent.text
+                visible: parent.hovered
+            }
             enabled: newName.text.trim().length > 0 && editor.names.indexOf(newName.text.trim()) === -1
             onClicked: {
                 editor.withChange(newName.text.trim(), newValue.text, false);

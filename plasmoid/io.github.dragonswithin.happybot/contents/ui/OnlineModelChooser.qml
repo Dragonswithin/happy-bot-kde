@@ -26,7 +26,7 @@ import org.kde.kirigami as Kirigami
  * transcription, pictures, embeddings), and takes a model name typed by
  * hand for a service that does not list its models. "Add and test" sends
  * `POST /models/use` (src/happy_bot/model_setup.py), which adds the model,
- * makes it the one asked first when "Ask this one first" is ticked, and
+ * makes it the one asked first when "Use as my default model" is ticked, and
  * tests it; on success `added(name, message)` is emitted, on failure the
  * reason is shown here and nothing changed.
  *
@@ -38,10 +38,19 @@ ColumnLayout {
 
     required property var page
 
+    property bool guided: false
+    property int step: 0
+    function goBack() {
+        if (!guided || step === 0) return false;
+        step--;
+        error = "";
+        return true;
+    }
     property var presets: []
     property string selectedId: ""
     readonly property var selected: presets.find(item => item.id === selectedId) || null
     property var offered: []
+    property int probeRevision: 0
     property bool loadingModels: false
     property bool adding: false
     property string error: ""
@@ -66,7 +75,10 @@ ColumnLayout {
     spacing: Kirigami.Units.largeSpacing
 
     function choose(id) {
+        chooser.probeRevision++;
+        chooser.loadingModels = false;
         chooser.selectedId = id;
+        if (guided) step = 1;
         chooser.offered = [];
         chooser.error = "";
         chooser.otherModel = false;
@@ -80,13 +92,16 @@ ColumnLayout {
         if (!chooser.selected || keyField.text.trim().length === 0) {
             return;
         }
+        const revision = ++chooser.probeRevision;
         chooser.loadingModels = true;
         chooser.page.client.request("POST", "/models/probe",
             { base_url: chooser.selected.base_url, api_key: keyField.text.trim() }, function(data) {
+                if (revision !== chooser.probeRevision) return;
                 chooser.loadingModels = false;
                 chooser.error = "";
                 chooser.offered = (data.models || []).map(item => item.id);
             }, function(data) {
+                if (revision !== chooser.probeRevision) return;
                 chooser.loadingModels = false;
                 chooser.offered = [];
                 // A service that does not list models still works with a suggested or typed id;
@@ -102,7 +117,7 @@ ColumnLayout {
         chooser.error = "";
         chooser.page.client.request("POST", "/models/use", {
             preset: chooser.selectedId, api_key: keyField.text.trim(), model: chooser.chosenId.trim(),
-            job: askFirst.checked ? "main" : "none"
+            job: askFirst.visible && askFirst.checked ? "main" : "none"
         }, function(data) {
             chooser.adding = false;
             chooser.page.settings = data.settings;
@@ -120,11 +135,13 @@ ColumnLayout {
     }
 
     QQC2.Label {
-        text: i18n("1. Which service do you use?")
+        visible: !chooser.guided || chooser.step === 0
+        text: chooser.guided ? i18n("Choose your provider") : i18n("1. Which service do you use?")
         font.weight: Font.Bold
     }
 
     Flow {
+        visible: !chooser.guided || chooser.step === 0
         Layout.fillWidth: true
         Layout.maximumWidth: Kirigami.Units.gridUnit * 26
         spacing: Kirigami.Units.smallSpacing
@@ -132,8 +149,9 @@ ColumnLayout {
         Repeater {
             model: chooser.presets
 
-            QQC2.Button {
+            ThemedControls.Button {
                 required property var modelData
+                objectName: "onlineProvider-" + modelData.id
                 text: modelData.title
                 checkable: true
                 checked: chooser.selectedId === modelData.id
@@ -143,7 +161,7 @@ ColumnLayout {
     }
 
     ColumnLayout {
-        visible: chooser.selected !== null
+        visible: chooser.selected !== null && (!chooser.guided || chooser.step > 0)
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         Layout.maximumWidth: Kirigami.Units.gridUnit * 26
@@ -152,172 +170,194 @@ ColumnLayout {
         QQC2.Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
+            visible: !chooser.guided
             text: chooser.selected ? chooser.selected.description : ""
         }
 
-        QQC2.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            font: Kirigami.Theme.smallFont
-            opacity: 0.7
-            text: chooser.selected ? chooser.selected.privacy : ""
-        }
-
-        QQC2.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            Layout.topMargin: Kirigami.Units.largeSpacing
-            text: i18n("2. Get your API key and paste it here")
-            font.weight: Font.Bold
-        }
-
-        QQC2.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            text: chooser.selected ? chooser.selected.key_steps : ""
-        }
-
-        RowLayout {
-            spacing: Kirigami.Units.smallSpacing
-
-            QQC2.Button {
-                text: chooser.selected ? i18n("Open the %1 key page", chooser.selected.title) : ""
-                icon.name: "internet-services"
-                onClicked: Qt.openUrlExternally(chooser.selected.key_url)
-            }
-        }
-
-        Kirigami.PasswordField {
-            id: keyField
-            Layout.fillWidth: true
-            placeholderText: i18n("Paste the key here")
-            onEditingFinished: chooser.loadModels()
-        }
-
-        QQC2.Label {
-            Layout.topMargin: Kirigami.Units.largeSpacing
-            text: i18n("3. Pick a model")
-            font.weight: Font.Bold
-        }
-
-        // The service's suggested models, each one choice; the first is a good start.
-        Repeater {
-            model: chooser.selected ? chooser.selected.models : []
-
-            QQC2.RadioButton {
-                required property var modelData
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                QQC2.ToolTip.text: text
-                QQC2.ToolTip.visible: hovered && width < implicitWidth
-                text: i18n("%1 (%2)", modelData.id, modelData.label)
-                checked: !chooser.otherModel && chooser.chosenId === modelData.id
-                onToggled: if (checked) {
-                    chooser.otherModel = false;
-                    chooser.chosenId = modelData.id;
-                }
-            }
-        }
-
-        RowLayout {
-            spacing: Kirigami.Units.smallSpacing
-
-            QQC2.RadioButton {
-                text: i18n("Another model…")
-                checked: chooser.otherModel
-                onToggled: if (checked) {
-                    chooser.otherModel = true;
-                    chooser.chosenId = otherField.text.trim();
-                }
-            }
-
-            QQC2.BusyIndicator {
-                running: chooser.loadingModels
-                visible: running
-                Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
-                Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
-            }
-        }
-
         ColumnLayout {
-            visible: chooser.otherModel
             Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.gridUnit
-            spacing: Kirigami.Units.smallSpacing
-
-            Kirigami.SearchField {
-                id: otherField
-                Layout.fillWidth: true
-                placeholderText: i18n("Search, or type the model's exact name")
-                onTextChanged: {
-                    chooser.search = text;
-                    chooser.chosenId = text.trim();
-                }
-            }
-
+            visible: !chooser.guided || chooser.step === 1
             QQC2.Label {
-                visible: chooser.offered.length === 0
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 font: Kirigami.Theme.smallFont
                 opacity: 0.7
-                text: i18n("Paste your key above to see the models this service offers, or type a model's name.")
+                text: chooser.selected ? chooser.selected.privacy : ""
             }
 
-            // A short list that scrolls, so a service with hundreds of models stays readable.
-            QQC2.ScrollView {
-                visible: chooser.shownModels.length > 0
+            QQC2.Label {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(chooser.shownModels.length, 8) * Kirigami.Units.gridUnit * 2
-                clip: true
+                wrapMode: Text.Wrap
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                text: chooser.guided ? i18n("Connect to %1", chooser.selected?.title || "") : i18n("2. Get your API key and paste it here")
+                font.weight: Font.Bold
+            }
 
-                ListView {
-                    model: chooser.shownModels
-                    delegate: QQC2.ItemDelegate {
-                        required property string modelData
-                        width: ListView.view.width
-                        height: Kirigami.Units.gridUnit * 2
-                        text: modelData
-                        highlighted: chooser.chosenId === modelData
-                        onClicked: {
-                            otherField.text = modelData;
-                            chooser.chosenId = modelData;
-                        }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: chooser.selected ? chooser.selected.key_steps : ""
+            }
+
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+
+                ThemedControls.Button {
+                    text: chooser.selected ? i18n("Open the %1 key page", chooser.selected.title) : ""
+                    icon.name: "internet-services"
+                    onClicked: Qt.openUrlExternally(chooser.selected.key_url)
+                }
+            }
+
+            ThemedControls.PasswordField {
+                id: keyField
+                objectName: "onlineProviderKey"
+                Layout.fillWidth: true
+                placeholderText: i18n("Paste the key here")
+                onEditingFinished: chooser.loadModels()
+            }
+
+            ThemedControls.Button {
+                visible: chooser.guided
+                enabled: keyField.text.trim().length > 0
+                objectName: "onlineChooseModel"
+                text: i18n("Choose a model")
+                onClicked: chooser.step = 2
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: !chooser.guided || chooser.step === 2
+            QQC2.Label {
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                text: chooser.guided ? i18n("Choose a model to test") : i18n("3. Pick a model")
+                font.weight: Font.Bold
+            }
+
+            // The service's suggested models, each one choice; the first is a good start.
+            Repeater {
+                model: chooser.selected ? chooser.selected.models : []
+
+                ThemedControls.RadioButton {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    AssistantToolTip {
+                        text: parent.text
+                        visible: parent.hovered && parent.width < parent.implicitWidth
+                    }
+                    text: i18n("%1 (%2)", modelData.id, modelData.label)
+                    checked: !chooser.otherModel && chooser.chosenId === modelData.id
+                    onToggled: if (checked) {
+                        chooser.otherModel = false;
+                        chooser.chosenId = modelData.id;
                     }
                 }
             }
 
-            QQC2.Label {
-                visible: chooser.offered.length > 0
-                font: Kirigami.Theme.smallFont
-                opacity: 0.7
-                text: i18np("%1 model that can chat", "%1 models that can chat", chooser.chatModels.length)
-            }
-        }
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
 
-        QQC2.CheckBox {
-            id: askFirst
-            Layout.topMargin: Kirigami.Units.largeSpacing
-            text: i18n("Ask this one first")
-            checked: true
-        }
+                ThemedControls.RadioButton {
+                    text: i18n("Another model…")
+                    checked: chooser.otherModel
+                    onToggled: if (checked) {
+                        chooser.otherModel = true;
+                        chooser.chosenId = otherField.text.trim();
+                    }
+                }
 
-        RowLayout {
-            spacing: Kirigami.Units.smallSpacing
-
-            QQC2.Button {
-                text: chooser.adding ? i18n("Adding and testing…") : i18n("Add and test")
-                icon.name: "dialog-ok-apply"
-                highlighted: true
-                enabled: !chooser.adding && keyField.text.trim().length > 0 && chooser.chosenId.trim().length > 0
-                onClicked: chooser.add()
+                ThemedControls.BusyIndicator {
+                    running: chooser.loadingModels
+                    visible: running
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+                }
             }
 
-            QQC2.BusyIndicator {
-                running: chooser.adding
-                visible: running
-                Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
-                Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+            ColumnLayout {
+                visible: chooser.otherModel
+                Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.gridUnit
+                spacing: Kirigami.Units.smallSpacing
+
+                ThemedControls.SearchField {
+                    id: otherField
+                    Layout.fillWidth: true
+                    placeholderText: i18n("Search, or type the model's exact name")
+                    onTextChanged: {
+                        chooser.search = text;
+                        chooser.chosenId = text.trim();
+                    }
+                }
+
+                QQC2.Label {
+                    visible: chooser.offered.length === 0
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.7
+                    text: i18n("Paste your key above to see the models this service offers, or type a model's name.")
+                }
+
+                // A short list that scrolls, so a service with hundreds of models stays readable.
+                QQC2.ScrollView {
+                    visible: chooser.shownModels.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(chooser.shownModels.length, 8) * Kirigami.Units.gridUnit * 2
+                    clip: true
+
+                    ListView {
+                        model: chooser.shownModels
+                        delegate: ThemedControls.ItemDelegate {
+                            required property string modelData
+                            width: ListView.view.width
+                            height: Kirigami.Units.gridUnit * 2
+                            text: modelData
+                            highlighted: chooser.chosenId === modelData
+                            onClicked: {
+                                otherField.text = modelData;
+                                chooser.chosenId = modelData;
+                            }
+                        }
+                    }
+                }
+
+                QQC2.Label {
+                    visible: chooser.offered.length > 0
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.7
+                    text: i18np("%1 model that can chat", "%1 models that can chat", chooser.chatModels.length)
+                }
+            }
+
+            SetupCheckBox {
+                id: askFirst
+                visible: chooser.page.settings?.auto_rank_models === false
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                text: i18n("Use as my default model")
+                checked: true
+            }
+
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+
+                ThemedControls.Button {
+                    objectName: "onlineAddModel"
+                    text: chooser.adding ? i18n("Adding and testing…") : i18n("Add and test")
+                    icon.name: "dialog-ok-apply"
+                    highlighted: true
+                    enabled: !chooser.adding && keyField.text.trim().length > 0 && chooser.chosenId.trim().length > 0
+                    onClicked: chooser.add()
+                }
+
+                ThemedControls.BusyIndicator {
+                    running: chooser.adding
+                    visible: running
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+                }
             }
         }
     }

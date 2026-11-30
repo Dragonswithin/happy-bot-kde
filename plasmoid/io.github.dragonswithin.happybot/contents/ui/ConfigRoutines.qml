@@ -21,6 +21,7 @@ import org.kde.kirigami as Kirigami
  */
 KCM.SimpleKCM {
     ColumnLayout {
+        readonly property var controlAppearance: store.settings?.ui
         spacing: Kirigami.Units.largeSpacing
 
         DaemonSettings {

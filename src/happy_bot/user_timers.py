@@ -104,6 +104,12 @@ def write_units(
     """Write ``<name>.service`` and its trigger: ``timer`` (``OnCalendar``), ``path`` (``PathChanged``), or
     ``device`` (no trigger file: the service is wanted by the device unit ``trigger_value``, so it starts
     when that device appears)."""
+    if trigger == "path":
+        if not os.path.isabs(trigger_value) or any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in trigger_value):
+            raise ValueError("A watch folder must be an absolute, single-line path")
+        trigger_value = trigger_value.replace("%", "%%")
+        if trigger_value.endswith(("\\", " ")):
+            trigger_value += "/."  # A trailing backslash continues a unit-file line.
     unit_dir.mkdir(parents=True, exist_ok=True)
     one_line = description.replace("\n", " ")[:200].replace("%", "%%")  # % starts a systemd specifier
     after = f"After={trigger_value}\n" if trigger == "device" else ""

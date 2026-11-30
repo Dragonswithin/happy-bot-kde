@@ -22,7 +22,8 @@ mapping is needed here: the compositor finds the key for each symbol.
 Dependency: PyGObject (``Gio``). Portal replies arrive as DBus signals on the
 shared GLib loop (``glib_loop``). One session is kept for the life of the
 daemon and recreated if the portal closes it. Calls are serialised by a lock
-and block while the consent dialog is open (up to ``CONSENT_TIMEOUT_SECONDS``).
+and block while the consent dialog is open (up to ``CONSENT_TIMEOUT_SECONDS``; a request
+left unanswered that long is withdrawn with ``Request.Close``, which closes its dialog).
 """
 
 from __future__ import annotations
@@ -138,6 +139,12 @@ class KeyboardPortal:
                 PORTAL, PORTAL_PATH, INTERFACE, method, self._glib.Variant(signature, (*arguments, options)),
                 None, self._gio.DBusCallFlags.NONE, 10000, None)
             if not done.wait(timeout):
+                # Withdraw the request, so its dialog does not stay open with nobody waiting for the answer.
+                try:
+                    self._connection.call_sync(PORTAL, request_path, "org.freedesktop.portal.Request", "Close", None,
+                                               None, self._gio.DBusCallFlags.NONE, 5000, None)
+                except self._glib.Error:
+                    pass
                 raise InputUnavailable("the desktop did not answer the request to control the keyboard")
         except self._glib.Error as error:
             raise InputUnavailable(f"the desktop refused keyboard control: {error.message}") from error

@@ -17,7 +17,12 @@ Item {
             width: view.width
             page: QtObject {
                 id: dialog
-                readonly property var settings: ({folders: {}, personal: {}, history_days: 30})
+                property var settings: ({folders: {}, personal: {}, history_days: 30})
+                function save(change) {
+                    const updated = Object.assign({}, settings);
+                    change(updated);
+                    settings = updated;
+                }
                 readonly property var effectiveFolders: ({})
                 property var requests: []
                 property string reportText: ""
@@ -28,6 +33,7 @@ Item {
                 }
                 readonly property QtObject client: QtObject {
                     function request(method, path, body, success, failure) {
+                        if (method === "GET" && path === "/storage") return;  // the Large downloads section's own read
                         dialog.requests.push({method, path, body, success, failure});
                     }
                 }
@@ -51,6 +57,27 @@ Item {
             const item = findChild(section, prefix + "-" + kind);
             verify(item !== null, "Missing " + prefix + " button for " + kind);
             return item;
+        }
+
+        function test_retentionAdjustmentSigns() {
+            const spin = findChild(section, "historyRetentionDays");
+            const minus = spin.children.find(item => item.text === "−");
+            const plus = spin.children.find(item => item.text === "+");
+            verify(minus && plus, "Numeric adjustments display arithmetic signs");
+            for (const mascot of [true, false, true]) {
+                section.page.settings = Object.assign({}, section.page.settings, {
+                    ui: {robot_mascot: mascot, robot_style: "orbit"}
+                });
+                compare(minus.visible, mascot);
+                compare(plus.visible, mascot);
+                compare(spin.down.indicator.opacity, mascot ? 0 : 1);
+                compare(spin.up.indicator.opacity, mascot ? 0 : 1);
+                waitForRendering(spin);
+                mouseClick(mascot ? minus : spin.down.indicator);
+                compare(section.page.settings.history_days, 29);
+                mouseClick(mascot ? plus : spin.up.indicator);
+                compare(section.page.settings.history_days, 30);
+            }
         }
 
         function test_confirmAndCancel_data() {

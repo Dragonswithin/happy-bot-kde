@@ -22,6 +22,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from ..network import urlopen
 from .registry import RISK_READ, Tool, ToolFailure, object_schema
 
 GEOCODING = "https://geocoding-api.open-meteo.com/v1/search"
@@ -39,7 +40,7 @@ def _get(url: str, parameters: dict[str, Any]) -> dict[str, Any]:
     request = urllib.request.Request(f"{url}?{urllib.parse.urlencode(parameters)}",
                                      headers={"User-Agent": "happy-bot"})
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             return json.loads(response.read(2_000_000))
     except (OSError, ValueError) as error:
         raise ToolFailure(f"the weather service could not be reached: {error}") from error

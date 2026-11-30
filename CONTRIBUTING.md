@@ -58,12 +58,14 @@ python3 -m compileall -q src/happy_bot
 printf '%s\0' scripts/*.sh launchers/happy-bot-app | xargs -0 -n1 bash -n
 QT_FORCE_STDERR_LOGGING=1 /usr/lib/qt6/bin/qmllint -I /usr/lib/qt6/qml plasmoid/*/contents/ui/*.qml
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software scripts/test_session.sh /usr/lib/qt6/bin/qmltestrunner -input tests
-systemd-analyze --user verify systemd/user/happy-bot-daemon.service
+systemd-analyze --user verify systemd/user/app-io.github.dragonswithin.happybot.service
 ```
 
 For nested KWin tests, launch the compositor and its test command together under
 `scripts/test_session.sh`. It sets the runtime directory before starting the
 private D-Bus session so activated accessibility services use private sockets.
+When the test ends, it stops any service that session started (such as the
+desktop portal or ksecretd), so none keeps running or holds a pipe open.
 
 For a live check after installing, run `happy-bot doctor` and open the
 widget in its own window. To see load errors in the terminal, use
@@ -101,3 +103,9 @@ token themselves.
   generate the gettext template. Translations go in `po/<language>.po`.
   Run `scripts/translations.sh merge` to refresh them after a string
   changes. Both installers compile the translations.
+
+## Reviewing starter models
+
+Run `python3 scripts/check_starter_catalog.py` to check the bundled downloads and see which tool-capable families changed in Ollama’s official library since the last review. The **Review starter model catalog** workflow runs weekly and also calls for a review after 30 days. Failed runs list the models to investigate. The check reads metadata and never downloads weights.
+
+For a candidate, verify the exact local tag, its minimum Ollama version against the managed engine, input types, tool support, download size, and memory budget. Compare reply speed, tool results, and screenshot understanding on representative hardware before claiming a performance advantage. Keep viable choices for low-memory and CPU-only systems. The wizard recommends the first fitting entry in `src/happy_bot/starter_models.json`. Record the UTC review date in `reviewed_on`, increment `revision` when changing recommendations, and publish that file on main. A newer bundled revision also replaces older cached recommendations on upgrade.

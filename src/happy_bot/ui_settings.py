@@ -3,7 +3,7 @@
 Happy Bot runs as an app (the floating Happy Bot, ``app_control``) and, optionally, as a panel
 widget: two copies of the same widget, which Plasma would give separate settings. Its settings
 belong to the app: these live in the daemon's settings (``settings.py`` stores them, under ``ui``),
-the app's Appearance and Search & Tools pages change them (``POST /ui``) and both copies read them (``GET /health``),
+the app's Appearance page and the setup wizard's Web search step change them (``POST /ui``) and both copies read them (``GET /health``),
 so the panel's popup looks and behaves like the app's. Only what concerns the panel widget alone
 (search bar or icon, the bar's width) and the daemon's address stay with each copy in Plasma.
 
@@ -32,7 +32,9 @@ so the panel's popup looks and behaves like the app's. Only what concerns the pa
       "floating_y": -1,           #   -1 = near the bottom right
       "start_screen": ["files", "web", "help"],  # the start screen's buttons, in order (START_BUTTONS:
                                   #   "files" Find a file, "web" Search the web, "help" Help with the app
-                                  #   in use, "system" System info, off unless added); [] shows none
+                                  #   in use, "system" System info, "tasks" Tasks, "pictures" Make a
+                                  #   picture (added when picture making is set up), off unless added);
+                                  #   [] shows none
       "imported": []              # which copies ("panel", "app") have handed over their old Plasma
     }                             #   settings, so each does that only once (widget main.qml)
 
@@ -55,10 +57,11 @@ from typing import Any
 from . import web_preferences
 
 SOUND_EVENTS = ("open", "error", "complete", "alarm", "reminder", "attention", "mic_ready", "mic_done", "background", "nudge")
+DEFAULT_ENABLED_SOUNDS = ("alarm", "reminder", "attention", "mic_ready")
 
 
-def _default_sounds(theme: str, greeting: bool = False) -> dict[str, dict[str, Any]]:
-    return {event: {"enabled": event == "open" and greeting, "theme": theme} for event in SOUND_EVENTS}
+def _default_sounds(theme: str, enabled: tuple[str, ...] = DEFAULT_ENABLED_SOUNDS) -> dict[str, dict[str, Any]]:
+    return {event: {"enabled": event in enabled, "theme": theme} for event in SOUND_EVENTS}
 
 
 UI_DEFAULTS: dict[str, Any] = {
@@ -69,9 +72,9 @@ UI_DEFAULTS: dict[str, Any] = {
     "floating_popup_x": -1, "floating_popup_y": -1,
     "web_pins": [], "web_hidden": [],
     "floating_docked": False, "floating_size": 100, "floating_opacity": 40, "floating_x": -1, "floating_y": -1,
-    "imported": [], "start_screen": ["files", "web", "help"],
+    "first_run_skipped": False, "imported": [], "start_screen": ["files", "web", "help"],
 }
-START_BUTTONS = ("files", "web", "help", "system", "tasks")
+START_BUTTONS = ("files", "web", "help", "system", "tasks", "pictures")
 ROBOT_STYLES = ("pip", "rivet", "orbit", "watt", "pixel", "sprig", "nixie", "sprocket", "sonar", "dotty")
 UI_RANGES: dict[str, tuple[int, int]] = {
     "popup_width": (20, 70), "popup_height": (12, 50), "floating_opacity": (15, 100), "floating_size": (50, 200),
@@ -138,7 +141,13 @@ def validate_ui(raw: Any) -> dict[str, Any]:
     if ui["robot_style"] not in ROBOT_STYLES:
         raise UiSettingsError(f"'ui': 'robot_style' must be one of {', '.join(ROBOT_STYLES)}")
     # Older installations had a greeting switch and a robot, but no per-event preferences.
-    sounds = _sound_edits(_default_sounds(_appearance_sound_theme(ui), ui["robot_sounds"]), raw.get("event_sounds", {}))
+    enabled = DEFAULT_ENABLED_SOUNDS
+    if "robot_sounds" in raw:
+        if "event_sounds" not in raw:
+            enabled = ()
+        if ui["robot_sounds"]:
+            enabled = (*enabled, "open")
+    sounds = _sound_edits(_default_sounds(_appearance_sound_theme(ui), enabled), raw.get("event_sounds", {}))
     if not isinstance(sounds, dict) or sounds.keys() != set(SOUND_EVENTS):
         raise UiSettingsError("'ui': 'event_sounds' must map known sound events to their settings")
     for event, fields in sounds.items():

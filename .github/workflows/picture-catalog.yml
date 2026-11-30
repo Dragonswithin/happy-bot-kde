@@ -1,0 +1,22 @@
+name: Review picture model list
+on:
+  schedule:
+    - cron: "41 9 * * 1"
+  workflow_dispatch:
+  push:
+    paths:
+      - src/happy_bot/picture_models.json
+      - scripts/check_picture_catalog.py
+      - .github/workflows/picture-catalog.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for a newer generator and changed model files
+        run: python3 scripts/check_picture_catalog.py

@@ -35,8 +35,10 @@ from typing import Any
 from urllib.parse import unquote
 
 from .. import undo_journal
+from ..file_transfer import new_output
 from ..shell_risk import SYSTEM_PATHS
 from .power import run_checked
+from .. import tool_storage
 from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
 
 MAX_WALK = 200_000
@@ -48,7 +50,7 @@ IMAGES = {"png", "jpg", "jpeg", "webp", "avif", "tiff", "bmp", "heic", "pdf", "i
 def _path(value: Any, name: str) -> Path:
     if not isinstance(value, str) or not value.strip():
         raise ToolFailure(f"'{name}' is required and must be a path")
-    return Path(os.path.abspath(os.path.expanduser(value.strip())))
+    return tool_storage.checked_path(Path(os.path.abspath(os.path.expanduser(value.strip()))))
 
 
 def _existing(value: Any, name: str) -> Path:
@@ -77,19 +79,24 @@ def create_archive(arguments: dict[str, Any]) -> str:
     sources = [_existing(item, "paths") for item in arguments.get("paths") or []]
     if not sources:
         raise ToolFailure("'paths' must list at least one file or folder")
+    for source in sources:
+        tool_storage.checked_path(source, tree=source.is_dir())
     target = _new_output(_path(arguments.get("archive"), "archive"))
     name = target.name.lower()
     if name.endswith(".zip"):
-        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED) as archive:
             for source in sources:
                 for path in [source, *sorted(source.rglob("*"))] if source.is_dir() else [source]:
-                    archive.write(path, path.relative_to(source.parent))
+                    archive.write(tool_storage.checked_path(path), path.relative_to(source.parent))
     elif name.endswith((".tar.gz", ".tgz", ".tar.xz", ".tar.zst", ".tar")):
         mode = "w:gz" if name.endswith(("gz", "tgz")) else "w:xz" if name.endswith("xz") else \
             "w:zst" if name.endswith("zst") else "w"
-        with tarfile.open(target, mode) as archive:
+        with tarfile.open(target, mode.replace("w", "x", 1)) as archive:
             for source in sources:
-                archive.add(source, source.name)
+                def check_member(member):
+                    tool_storage.checked_path(source.parent / member.name)
+                    return member
+                archive.add(source, source.name, filter=check_member)
     else:
         raise ToolFailure("the archive name must end in .zip, .tar.gz, .tgz, .tar.xz, .tar.zst or .tar")
     return _created(target, f"Packed {len(sources)} item(s) into")
@@ -99,25 +106,22 @@ def extract_archive(arguments: dict[str, Any]) -> str:
     archive = _existing(arguments.get("archive"), "archive")
     destination = _path(arguments.get("destination") or str(archive.parent / archive.name.split(".")[0]), "destination")
     destination = _new_output(destination)
-    destination.mkdir()
     try:
-        if zipfile.is_zipfile(archive):
-            with zipfile.ZipFile(archive) as opened:
-                for member in opened.namelist():
-                    if not (destination / member).resolve().is_relative_to(destination.resolve()):
-                        raise ToolFailure(f"the archive contains an unsafe path ({member}); not extracted")
-                opened.extractall(destination)
-        elif tarfile.is_tarfile(archive):
-            with tarfile.open(archive) as opened:
-                opened.extractall(destination, filter="data")
-        else:
-            raise ToolFailure(f"{archive} is not a zip or tar archive")
+        with new_output(destination) as pending:
+            pending.mkdir()
+            if zipfile.is_zipfile(archive):
+                with zipfile.ZipFile(archive) as opened:
+                    for member in opened.namelist():
+                        if not (pending / member).resolve().is_relative_to(pending):
+                            raise ToolFailure(f"the archive contains an unsafe path ({member}); not extracted")
+                    opened.extractall(pending)
+            elif tarfile.is_tarfile(archive):
+                with tarfile.open(archive) as opened:
+                    opened.extractall(pending, filter="data")
+            else:
+                raise ToolFailure(f"{archive} is not a zip or tar archive")
     except (tarfile.TarError, zipfile.BadZipFile, OSError) as error:
-        shutil.rmtree(destination, ignore_errors=True)
         raise ToolFailure(f"could not extract {archive}: {error}") from error
-    except ToolFailure:
-        shutil.rmtree(destination, ignore_errors=True)
-        raise
     return _created(destination, f"Extracted {archive.name} into")
 
 
@@ -143,11 +147,12 @@ def convert_file(arguments: dict[str, Any]) -> str:
     if to not in AUDIO_VIDEO | IMAGES:
         raise ToolFailure(f"'to' must be one of {', '.join(sorted(AUDIO_VIDEO | IMAGES))}")
     target = _new_output(_path(arguments.get("output") or str(source.with_suffix("." + to)), "output"))
-    if to in IMAGES and source.suffix.lower().lstrip(".") not in AUDIO_VIDEO - {"gif"}:
-        run_checked(["magick", str(source), str(target)], timeout=300)
-    else:
-        run_checked(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(source), str(target)],
-                    timeout=1800)
+    with new_output(target) as pending:
+        if to in IMAGES and source.suffix.lower().lstrip(".") not in AUDIO_VIDEO - {"gif"}:
+            run_checked(["magick", str(source), str(pending)], timeout=300)
+        else:
+            run_checked(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(source), str(pending)],
+                        timeout=1800)
     return _created(target, f"Converted {source.name} to")
 
 
@@ -173,7 +178,8 @@ def edit_images(arguments: dict[str, Any]) -> str:
     made = []
     for source in sources:
         target = _new_output(source.with_name(f"{source.stem}-edited{source.suffix}"))
-        run_checked(["magick", str(source), *operations, str(target)], timeout=120)
+        with new_output(target) as pending:
+            run_checked(["magick", str(source), *operations, str(pending)], timeout=120)
         undo_journal.record("file_created", f"Created {target}", {"path": str(target)})
         made.append(str(target))
     return "Edited copies (the originals are untouched):\n" + "\n".join(made)
@@ -196,7 +202,8 @@ def pdf_pages(arguments: dict[str, Any]) -> str:
         sources = [_existing(item, "paths") for item in arguments.get("paths") or []]
         if len(sources) < 2:
             raise ToolFailure("'paths' must list at least two PDFs to merge")
-        run_checked(["pdfunite", *map(str, sources), str(output)], timeout=300)
+        with new_output(output) as pending:
+            run_checked(["pdfunite", *map(str, sources), str(pending)], timeout=300)
         return _created(output, f"Merged {len(sources)} PDFs into")
     if action == "extract":
         source = _existing(arguments.get("path"), "path")
@@ -207,10 +214,11 @@ def pdf_pages(arguments: dict[str, Any]) -> str:
                 part = Path(tmp) / f"{page:05d}.pdf"
                 run_checked(["pdfseparate", "-f", str(page), "-l", str(page), str(source), str(part)], timeout=120)
                 parts.append(str(part))
-            if len(parts) == 1:
-                shutil.copyfile(parts[0], output)
-            else:
-                run_checked(["pdfunite", *parts, str(output)], timeout=300)
+            with new_output(output) as pending:
+                if len(parts) == 1:
+                    shutil.copyfile(parts[0], pending)
+                else:
+                    run_checked(["pdfunite", *parts, str(pending)], timeout=300)
         return _created(output, f"Saved pages {arguments.get('pages')} of {source.name} as")
     raise ToolFailure("'action' must be merge or extract")
 
@@ -223,7 +231,10 @@ def _walk(folder: Path):
             count += 1
             if count > MAX_WALK:
                 return
-            yield Path(root) / name
+            try:
+                yield tool_storage.checked_path(Path(root) / name)
+            except tool_storage.PrivateStorageError:
+                continue
 
 
 def find_duplicates(arguments: dict[str, Any]) -> str:
@@ -412,8 +423,12 @@ def text_from_image(arguments: dict[str, Any]) -> str:
     language = str(arguments.get("language") or "eng")
     if not language.replace("+", "").isalpha():
         raise ToolFailure("'language' must be a tesseract language code such as eng or deu")
-    text = run_checked(["tesseract", str(source), "-", "-l", language], timeout=120)
-    return text or "No text was found in the picture."
+    return recognize_text(source, language) or "No text was found in the picture."
+
+
+def recognize_text(source: Path, language: str = "eng") -> str:
+    """Recognize an image already authorized by the tool or resolved from a Help capture ID."""
+    return run_checked(["tesseract", str(source), "-", "-l", language], timeout=120)
 
 
 def classify_permissions(arguments: dict[str, Any]) -> tuple[str, str]:

@@ -70,7 +70,9 @@ class PictureDetectionTests(unittest.TestCase):
 
     def test_ollama_style_show(self) -> None:
         base = self.serve({"/v1/models": {"data": [{"id": "qwen"}]}, "/api/show": {"capabilities": ["chat", "vision"]}})
-        self.assertIs(sees_pictures(base, "qwen"), True)
+        for path in ("/v1", "/engines/v1", "/api"):
+            with self.subTest(path=path):
+                self.assertIs(sees_pictures(base.removesuffix("/v1") + path, "qwen"), True)
 
     def test_a_service_that_says_nothing(self) -> None:
         self.assertIsNone(sees_pictures(self.serve({"/v1/models": {"data": [{"id": "m"}]}}), "m"))

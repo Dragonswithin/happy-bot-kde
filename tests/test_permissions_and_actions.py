@@ -325,7 +325,7 @@ class ShellToolTests(unittest.TestCase):
             self.assertIn(tmp, result)
             self.assertIn("note.txt", result)
             self.assertIn("err", result)
-            self.assertEqual(shell.classify({"command": "ls", "working_directory": tmp}), (RISK_CHANGE, ""))
+            self.assertEqual(shell.classify({"command": "ls", "working_directory": tmp}), (RISK_READ, ""))
             self.assertEqual(shell.classify({"command": "rm note.txt", "working_directory": tmp})[0], RISK_DANGER)
             self.assertEqual(shell.classify({"command": "echo y > note.txt", "working_directory": tmp})[0], RISK_DANGER)
 
@@ -405,7 +405,7 @@ class ShellProgressAndTerminalTests(unittest.TestCase):
         program.chmod(0o755)
         return str(program)
 
-    def run_terminal(self, command: str, cancel_after: float | None = None, reboot: str = "") -> tuple[str, list[str]]:
+    def run_terminal(self, command: str, cancel_after: float | None = None, reboot: str = "", close_window=False) -> tuple[str, list[str]]:
         """Run ``command`` through ``run_in_terminal``; the result text either way, and ``self.last_ok``."""
         from unittest import mock
 
@@ -416,7 +416,7 @@ class ShellProgressAndTerminalTests(unittest.TestCase):
         if cancel_after is not None:
             threading.Timer(cancel_after, cancel.set).start()
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(shell, "terminal_program", return_value=self.fake_terminal(Path(tmp))), \
+                mock.patch.object(shell, "terminal_program", return_value="/bin/false" if close_window else self.fake_terminal(Path(tmp))), \
                 mock.patch.object(shell, "ensure_runtime_root", return_value=Path(tmp)), \
                 mock.patch.object(shell, "pending_reboot", return_value=reboot):
             token = call_context.set(CallContext(lines.append, cancel))
@@ -458,9 +458,34 @@ class ShellProgressAndTerminalTests(unittest.TestCase):
         self.assertTrue(result.rstrip().endswith(
             "[A reboot is needed: the running kernel (7.3.5) was replaced by an update. Tell the user.]"), result)
 
+    def test_an_approved_administrator_command_runs_outside_the_sandbox(self) -> None:
+        from unittest import mock
+        shown = []
+
+        def capture(program, command, directory, log, status_file):
+            shown.append(command)
+            return ["/bin/sh", "-c", f"echo 0 > {status_file}"]
+
+        for command in ("sudo pacman -S --needed foo", "pkexec true", "ls ~"):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(shell, "terminal_program", return_value="/usr/bin/konsole"), \
+                    mock.patch.object(shell, "terminal_command", side_effect=capture), \
+                    mock.patch.object(shell, "ensure_runtime_root", return_value=Path(tmp)), \
+                    mock.patch.object(shell, "pending_reboot", return_value=""):
+                shell.run_in_terminal({"command": command, "working_directory": tmp})
+        self.assertEqual(shown[:2], ["sudo pacman -S --needed foo", "pkexec true"])  # as typed: sudo works
+        self.assertIn("bwrap", shown[2])  # everything else stays in the sandbox
+
+    def test_sudo_that_cannot_work_is_refused_before_approval(self) -> None:
+        from unittest import mock
+        with mock.patch.object(shell, "privilege_blocked", return_value="privilege raising is blocked"):
+            with self.assertRaisesRegex(ToolFailure, "privilege raising is blocked"):
+                shell.terminal_precheck({"command": "sudo pacman -S foo"})
+            shell.terminal_precheck({"command": "make -j8"})  # not an administrator command: fine
+        self.assertEqual(shell.privilege_blocked(), "")  # the test process can raise privileges
+
     def test_closing_the_window_early_and_stop_are_reported_without_killing(self) -> None:
-        # The command's parent is `script`; its parent is the window's shell.
-        closed, _ = self.run_terminal("kill -9 $(ps -o ppid= -p $PPID | tr -d ' '); sleep 5")
+        closed, _ = self.run_terminal("true", close_window=True)
         self.assertIn("closed before the command finished", closed)
         self.assertFalse(self.last_ok)
         stopped, _ = self.run_terminal("sleep 3", cancel_after=0.5)
@@ -525,10 +550,10 @@ class SystemToolClassifierTests(unittest.TestCase):
         self.assertEqual(system.classify_session({"action": "suspend"})[0], RISK_CHANGE)
         for action in ("logout", "restart", "shutdown"):
             self.assertEqual(system.classify_session({"action": action})[0], RISK_DANGER)
-        self.assertEqual(system.classify_dbus({"bus": "session", "method": "org.kde.KWin.showDesktop"})[0], RISK_CHANGE)
+        self.assertEqual(system.classify_dbus({"bus": "session", "service": "org.kde.KWin", "method": "org.kde.KWin.showDesktop"})[0], RISK_CHANGE)
         self.assertEqual(system.classify_dbus({"bus": "system", "method": "org.freedesktop.login1.Manager.PowerOff"})[0],
                          RISK_DANGER)
-        self.assertEqual(system.classify_dbus({"bus": "system", "method": "org.freedesktop.login1.Manager.ListSessions"})[0],
+        self.assertEqual(system.classify_dbus({"bus": "system", "service": "org.freedesktop.login1", "method": "org.freedesktop.login1.Manager.ListSessions"})[0],
                          RISK_CHANGE)
         self.assertEqual(system.classify_kde_setting({"file": "kdeglobals"})[0], RISK_CHANGE)
         self.assertEqual(system.classify_kde_setting({"file": "/etc/xdg/kdeglobals"})[0], RISK_DANGER)
@@ -617,7 +642,7 @@ class ApprovalOverHttpTests(unittest.TestCase):
                     return events
 
                 denied = turn("deny")
-                self.assertTrue(target.exists())
+                self.assertEqual(target.read_text(), "precious")
                 self.assertFalse(next(e for e in denied if e["type"] == "tool_result")["ok"])
                 allowed = turn("allow")
                 self.assertFalse(target.exists())
