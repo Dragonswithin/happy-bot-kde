@@ -34,7 +34,11 @@ under one lock. Unreadable settings at start do not stop the daemon;
 it runs with defaults and reports ``settings_error`` in ``/health``.
 
 Requests are served on one thread each (``ThreadingHTTPServer``). What each
-endpoint does lives in ``daemon_routes`` (the offline library's in
+endpoint does lives in ``daemon_routes`` (search in ``search_routes``, the
+bar's quick results in ``quick_routes``, models in ``model_routes``, tool
+servers in ``tool_server_routes``, saved conversations in
+``conversation_routes``, voice typing and Read aloud in ``speech_routes``,
+the offline library's in
 ``offline_routes``, System info's in ``system_routes``, the
 large-downloads folder's in ``storage_routes``, photo search's in
 ``photo_routes``, making pictures in ``picture_routes``, the office suite in ``office_routes`` and calendar, contacts and
@@ -90,6 +94,12 @@ from .ask_stream import ClientGone, stream_ask
 from .conversation_archive import ConversationArchive
 from .conversations import ConversationStore
 from .daemon_routes import ROUTES as CORE_ROUTES
+from .conversation_routes import ROUTES as CONVERSATION_ROUTES
+from .model_routes import ROUTES as MODEL_ROUTES
+from .quick_routes import ROUTES as QUICK_ROUTES
+from .search_routes import ROUTES as SEARCH_ROUTES
+from .speech_routes import ROUTES as SPEECH_ROUTES
+from .tool_server_routes import ROUTES as TOOL_SERVER_ROUTES
 from .offline_routes import ROUTES as LIBRARY_ROUTES
 from .system_routes import ROUTES as SYSTEM_ROUTES
 from .storage_routes import ROUTES as STORAGE_ROUTES
@@ -121,7 +131,8 @@ from .runtime_paths import (
 )
 
 SCHEMA = "happy_bot_daemon.v1"
-ROUTES = {**CORE_ROUTES, **LIBRARY_ROUTES, **SYSTEM_ROUTES, **STORAGE_ROUTES, **PHOTO_ROUTES,
+ROUTES = {**CORE_ROUTES, **SEARCH_ROUTES, **QUICK_ROUTES, **MODEL_ROUTES, **TOOL_SERVER_ROUTES,
+          **CONVERSATION_ROUTES, **SPEECH_ROUTES, **LIBRARY_ROUTES, **SYSTEM_ROUTES, **STORAGE_ROUTES, **PHOTO_ROUTES,
           **PICTURE_ROUTES, **OFFICE_ROUTES, **PIM_ROUTES, **ROUTINE_ROUTES, **HOME_ROUTES,
           **HANDS_FREE_ROUTES, **WALLPAPER_ROUTES, **CHAT_VIEW_ROUTES,
           **TUNING_ROUTES, **CALENDAR_ROUTES, **QUICK_SETTINGS_ROUTES}

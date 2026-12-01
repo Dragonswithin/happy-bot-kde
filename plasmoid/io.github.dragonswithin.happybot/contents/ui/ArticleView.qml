@@ -12,7 +12,7 @@ import org.kde.plasma.components as PlasmaComponents3
 
 /**
  * An offline library page in Happy Bot (ResultsView.qml shows it while
- * `session.article` is set): its title and "Ask about this", then the
+ * `session.reader.article` is set): its title and "Ask about this", then the
  * article itself.
  *
  * Normally that is the archive's own page, as its site shows it, in
@@ -20,9 +20,9 @@ import org.kde.plasma.components as PlasmaComponents3
  * follows links in place; `back()` steps back through the pages followed.
  * The page view is loaded through a Loader because it needs QtWebEngine:
  * where that is missing or fails, the article is fetched as light Markdown
- * instead (`session.loadArticleText`, src/happy_bot/offline_reader.py, no
+ * instead (`session.reader.loadText`, src/happy_bot/offline_reader.py, no
  * infoboxes or pictures) and drawn by AnswerBody.qml, where a link to
- * another article opens it here (`session.openArticle`) and a web address
+ * another article opens it here (`session.reader.open`) and a web address
  * goes out through `linkActivated`, and a very long article ends with a
  * note that the rest is not shown. "Ask about this" emits
  * `askRequested(title)`, and ResultsView.qml starts a request about the
@@ -35,7 +35,7 @@ ColumnLayout {
     id: view
 
     required property var session
-    readonly property var article: session.article || ({})
+    readonly property var article: session.reader.article || ({})
     readonly property real naturalHeight: implicitHeight
     property bool webFailed: false  // QtWebEngine is missing or could not start: the text view is used
     readonly property bool webMode: !webFailed && (article.url || "").length > 0
@@ -102,7 +102,7 @@ ColumnLayout {
         onStatusChanged: {
             if (status === Loader.Error) {
                 view.webFailed = true;
-                view.session.loadArticleText();
+                view.session.reader.loadText();
             }
         }
     }
@@ -121,7 +121,7 @@ ColumnLayout {
             view.linkActivated(url);
         }
         function onShown(title, path) {
-            view.session.articleShown(title, path);
+            view.session.reader.shown(title, path);
         }
     }
 
@@ -133,7 +133,7 @@ ColumnLayout {
             if (/^[a-z][a-z0-9+.-]*:/i.test(link)) {
                 view.linkActivated(link);
             } else {
-                view.session.openArticle(link, "");
+                view.session.reader.open(link, "");
             }
         }
     }

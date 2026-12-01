@@ -549,107 +549,37 @@ PlasmoidItem {
         }
     ]
 
-    // The applet's own right-click menu, with the entries a user needs from
-    // Plasma's standard widget menu.
-    AssistantMenu {
+    // The right-click menus (HappyBotMenu.qml): the panel icon's and bar's, and the floating button's,
+    // which has no "Remove from panel" (it is not in a panel) and whose Quit ends the app.
+    HappyBotMenu {
         id: contextMenu
-        popupType: QQC2.Popup.Window
         nativeLook: !session.ui.robot_mascot
         accent: root.assistantAccent
-
-        ThemedControls.MenuItem {
-            text: configureHappyBot.text
-            icon.name: configureHappyBot.icon.name
-            onTriggered: configureHappyBot.trigger()
-        }
-
-        ThemedControls.MenuItem {
-            text: setupWizard.text
-            icon.name: setupWizard.icon.name
-            onTriggered: setupWizard.trigger()
-        }
-
-        ThemedControls.MenuItem {
-            text: i18n("Tasks")
-            icon.name: "view-task"
-            onTriggered: {
-                if (root.standalone) root.openForApplication();
-                else root.openPopup();
-                session.showTasks();
-                root.clearInput();
-            }
-        }
-
-        ThemedControls.MenuItem {
-            text: newConversation.text
-            icon.name: newConversation.icon.name
-            onTriggered: newConversation.trigger()
-        }
-
-        ThemedControls.MenuItem {
-            text: sendFeedback.text
-            icon.name: sendFeedback.icon.name
-            visible: sendFeedback.visible
-            onTriggered: sendFeedback.trigger()
-        }
-
-        QQC2.MenuSeparator {}
-
-        ThemedControls.MenuItem {
-            text: i18n("Remove from panel")
-            icon.name: "edit-delete"
-            onTriggered: Plasmoid.internalAction("remove").trigger()
-        }
+        configureAction: configureHappyBot
+        wizardAction: setupWizard
+        newChatAction: newConversation
+        feedbackAction: sendFeedback
+        onTasksRequested: root.openTasks()
+        onRemoveRequested: Plasmoid.internalAction("remove").trigger()
+    }
+    HappyBotMenu {
+        id: floatingMenu
+        standalone: true
+        nativeLook: !session.ui.robot_mascot
+        accent: root.assistantAccent
+        configureAction: configureHappyBot
+        wizardAction: setupWizard
+        newChatAction: newConversation
+        feedbackAction: sendFeedback
+        onTasksRequested: root.openTasks()
+        onQuitRequested: root.quitStandalone()
     }
 
-    // The floating button's own menu: no "Remove from panel" (it is not in a panel), and Quit ends the app.
-    AssistantMenu {
-        id: floatingMenu
-        popupType: QQC2.Popup.Window
-        nativeLook: !session.ui.robot_mascot
-        accent: root.assistantAccent
-
-        ThemedControls.MenuItem {
-            text: configureHappyBot.text
-            icon.name: configureHappyBot.icon.name
-            onTriggered: configureHappyBot.trigger()
-        }
-
-        ThemedControls.MenuItem {
-            text: setupWizard.text
-            icon.name: setupWizard.icon.name
-            onTriggered: setupWizard.trigger()
-        }
-
-        ThemedControls.MenuItem {
-            text: i18n("Tasks")
-            icon.name: "view-task"
-            onTriggered: {
-                if (root.standalone) root.openForApplication();
-                else root.openPopup();
-                session.showTasks();
-                root.clearInput();
-            }
-        }
-
-        ThemedControls.MenuItem {
-            text: newConversation.text
-            icon.name: newConversation.icon.name
-            onTriggered: newConversation.trigger()
-        }
-
-        ThemedControls.MenuItem {
-            text: sendFeedback.text
-            icon.name: sendFeedback.icon.name
-            visible: sendFeedback.visible
-            onTriggered: sendFeedback.trigger()
-        }
-
-        ThemedControls.MenuItem {
-            text: i18n("Quit Happy Bot")
-            icon.name: "application-exit"
-            onTriggered: root.quitStandalone()
-        }
+    function openTasks() {
+        if (root.standalone) root.openForApplication();
+        else root.openPopup();
+        session.showTasks();
+        root.clearInput();
     }
 
     P5Support.DataSource {
@@ -931,7 +861,7 @@ PlasmoidItem {
         searchDelay.stop();
         root.pendingQuery = "";
         // Keep drafts in the field. Editing or submitting one starts the next lookup.
-        if (root.assistantOpen ? session.finding && !session.article && !root.surface.inputText.trim()
+        if (root.assistantOpen ? session.finding && !session.reader.article && !root.surface.inputText.trim()
                                : root.barFocused && !root.barText)
             session.showRecent();
     }
@@ -1057,8 +987,8 @@ PlasmoidItem {
             commandDelay.stop();
             session.startMatch = null;
         }
-        if (session.article && root.pendingQuery.length > 0) {
-            session.closeArticle();  // typing while reading an article searches again
+        if (session.reader.article && root.pendingQuery.length > 0) {
+            session.reader.close();  // typing while reading an article searches again
         }
         root.acceptAfterSearch = "";
         if (root.pendingQuery.length > 0 && root.searchable(root.pendingQuery)) {
@@ -1129,7 +1059,7 @@ PlasmoidItem {
             return;
         }  // a photo from Happy Bot's own photo search is a file, opened below
         if (hit.source === "library") {
-            session.openArticle(hit.location, hit.title, hit.archive);  // shown in Happy Bot itself, which stays open
+            session.reader.open(hit.location, hit.title, hit.archive);  // shown in Happy Bot itself, which stays open
             return;
         }
         if (hit.kind === "quick") {
@@ -1187,9 +1117,9 @@ PlasmoidItem {
             return;
         }
         // Fixing selected text: what is typed is an instruction for that text, not a request.
-        if (session.fixing !== null) {
+        if (session.selectionFix.fixing !== null) {
             if (text.length > 0) {
-                session.fixSelection("", text);
+                session.selectionFix.rewrite("", text);
                 root.clearInput();
             }
             return;
@@ -1296,28 +1226,31 @@ PlasmoidItem {
 
     // An action that needs approval brings the conversation forward if the
     // popup is open, and the icon's ring asks for attention if it is not.
-    // Fixing selected text: Happy Bot closes so the application can take the
-    // paste, and comes back to show why if the paste failed.
     Connections {
         target: session
         function onRecoverDraft(message) {
             if (!root.surface.inputText) root.setInput(message);
-        }
-        function onSelectionReplacing() {
-            root.closePopup();
-        }
-        function onSelectionReplaceFailed() {
-            if (root.floating) {
-                root.floating.open();
-            } else {
-                root.openPopup();
-            }
         }
         function onPendingApprovalsChanged() {
             if (session.pendingApprovals > 0 && (popup.visible || root.floatingOpen)) {
                 searchDelay.stop();
                 session.stopFinding();
                 if (session.chatParked) root.surface.resumeChat(session.conversationId);
+            }
+        }
+    }
+    // Fixing selected text: Happy Bot closes so the application can take the
+    // paste, and comes back to show why if the paste failed.
+    Connections {
+        target: session.selectionFix
+        function onReplaceStarted() {
+            root.closePopup();
+        }
+        function onReplaceFailed() {
+            if (root.floating) {
+                root.floating.open();
+            } else {
+                root.openPopup();
             }
         }
     }

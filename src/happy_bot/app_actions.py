@@ -30,7 +30,7 @@ off with a user entry saying ``Hidden=true``, the standard way to override it.
 
 Commands are built with ``shlex.quote`` from names read from the system, not
 typed by the user. Every action is written to the action log by the caller
-(``daemon_routes.quick_app_action``).
+(``quick_routes.quick_app_action``).
 """
 
 from __future__ import annotations

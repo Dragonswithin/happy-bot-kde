@@ -660,16 +660,16 @@ class SessionTest(FakeCase):
         self.assertIsNone(picture_sessions.load("../../x"))
 
     def test_sessions_show_under_conversations_and_go_from_there(self):
-        from happy_bot import daemon_routes
+        from happy_bot import conversation_routes
         made = pictures.generate(self.settings(), "a kite")[0]
         session = picture_sessions.add("", "a kite", [made])
         chats = SimpleNamespace(list=lambda: [{"id": "chat1", "title": "hi", "updated": 1.0}],
                                 delete=lambda chosen: False, set_pinned=lambda chosen, pinned: False)
         server = SimpleNamespace(conversations=chats)
-        listed = daemon_routes.list_conversations(server, {}, {})[1]["conversations"]
+        listed = conversation_routes.list_conversations(server, {}, {})[1]["conversations"]
         self.assertEqual([item["id"] for item in listed], [session["id"], "chat1"])  # newest first
-        self.assertEqual(daemon_routes.pin_conversation(server, {}, {"id": session["id"], "pinned": True})[0], 200)
-        self.assertEqual(daemon_routes.delete_conversations(server, {}, {"id": session["id"]})[0], 200)
+        self.assertEqual(conversation_routes.pin_conversation(server, {}, {"id": session["id"], "pinned": True})[0], 200)
+        self.assertEqual(conversation_routes.delete_conversations(server, {}, {"id": session["id"]})[0], 200)
         self.assertEqual(picture_sessions.summaries(), [])
 
     def test_the_job_writes_the_description_then_draws_and_keeps_the_session(self):

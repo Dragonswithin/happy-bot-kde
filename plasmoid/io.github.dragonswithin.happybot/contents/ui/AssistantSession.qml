@@ -125,12 +125,8 @@ import QtQuick
  * `source: "library"`, their `location` the page's path in the archive
  * `archive`, named for the user by `shelf`), and its pages are listed under
  * their own heading before the web's pages.
- * `openArticle(path, title, archive)` gets the address of its own page (`/library/page`)
- * into `article` (`{title, path, archive, shelf, url}` with `loading` and `error`; `text`
- * and `cut` once `loadArticleText` fetched the text view, where web pages
- * cannot be shown; `articleShown` follows links taken in the page), which
- * the view shows instead of the matches until `closeArticle`; leaving the finder
- * closes it too. `searching` is true until
+ * A library hit opens in `reader` (LibraryReader.qml), which the view shows instead of the
+ * matches until it is closed; leaving the finder closes it too. `searching` is true until
  * both replies are in and `searchedText` is the text they are for, so Enter
  * typed before the results can wait for them. A quick hit has `kind`
  * "quick" and an `action`; `activateQuick` carries it out (an instant
@@ -150,21 +146,9 @@ import QtQuick
  * finder's last file search failed (outside the finder a failed file search
  * just shows no files).
  *
- * Fixing selected text: `startFixing` (the "Fix selected text" shortcut)
- * fetches the text the daemon noted when the shortcut was pressed
- * (`/selection`) into `fixing` (`{text, window, app, title, terminal}`;
- * `{loading: true}` until it arrives), which makes the open view show
- * SelectionFixCard.qml. `fixSelection(style, instruction)` asks for the
- * rewrite (`/selection/rewrite`: "fix", "shorter", "translate", "explain",
- * or the user's own instruction) into `fixResult`, with `fixReplaces`
- * (whether it can replace the selection), `fixModel`, `fixBusy` and
- * `fixProblem`. `replaceSelection` emits `selectionReplacing` (main.qml
- * closes Happy Bot so the application can take the paste) and asks the
- * daemon to paste the result over the selection (`/selection/replace`);
- * when that fails `fixing` is kept, `fixProblem` says why and
- * `selectionReplaceFailed` lets main.qml show it again. `stopFixing` ends
- * it, as do a new or reopened chat; replies that arrive after that are
- * ignored (`fixSequence`).
+ * Fixing selected text: `startFixing` (the "Fix selected text" shortcut) leaves any finder and has
+ * `selectionFix` (SelectionFix.qml) read the noted text; while its `fixing` is set the open view shows
+ * SelectionFixCard.qml. A new or reopened chat ends it (`selectionFix.stop`).
  *
  * System info: `showSystemInfo` (the start screen's optional button) sets
  * `showingSystem`, which makes the view show SystemInfoView.qml, until
@@ -314,17 +298,8 @@ Item {
     readonly property bool hasTranscript: entries.count > 0
     property int pendingApprovals: 0
 
-    // "Fix selected text" (see the header): null when not fixing.
-    property var fixing: null
-    property string fixResult: ""
-    property bool fixReplaces: false
-    property string fixModel: ""
-    property bool fixBusy: false
-    property string fixProblem: ""
-    property bool replacing: false
-    property int fixSequence: 0
-    signal selectionReplacing()
-    signal selectionReplaceFailed()
+    // "Fix selected text" (SelectionFix.qml): its noted text, rewrite and replacing.
+    readonly property SelectionFix selectionFix: SelectionFix { client: session }
 
     property int searchLimit: 20
     property string finder: ""  // the open finder: "files", "web", "calculate", or "" for none
@@ -333,7 +308,7 @@ Item {
     // answer shows as the user types (`matchStart`).
     readonly property bool onStartScreen: finder === "" && !showingTasks && !showingPictures && !showingSystem
         && !showingCalendar && !showingQuickSettings
-        && article === null && fixing === null && helpDraft === null && (chatParked || entries.count === 0)
+        && reader.article === null && selectionFix.fixing === null && helpDraft === null && (chatParked || entries.count === 0)
     property var startMatch: null  // what the start screen's text is ({text, command, answers, apps}), or null
     readonly property int startAnswerCount: 4
     readonly property int recentAnswerCount: 6
@@ -341,7 +316,8 @@ Item {
     property bool libraryReady: false  // the offline library is set up (from /health)
     property bool photosReady: false  // photo search (Immich or Happy Bot's own) is set up (from /health)
     property var photoHits: []  // Find a file's photos (`/photos/search`), their own group after the files
-    property var article: null  // the offline library page shown (see the header), or null
+    // The offline library page shown instead of the matches (LibraryReader.qml `article`), or none.
+    readonly property LibraryReader reader: LibraryReader { client: session }
     readonly property bool finding: finder.length > 0
     readonly property int webMinChars: 3  // WEB_MIN_CHARS: shorter text is not sent to the web search
     property var quickHits: []
@@ -625,84 +601,10 @@ Item {
         });
     }
 
-    /** Shows the text noted by the "Fix selected text" shortcut, with its rewrite buttons. */
+    /** Leaves any finder and shows the text noted by the "Fix selected text" shortcut (`selectionFix`). */
     function startFixing() {
         stopFinding();
-        session.fixSequence += 1;
-        const sequence = session.fixSequence;
-        session.fixing = { loading: true, text: "" };
-        session.fixResult = "";
-        session.fixProblem = "";
-        session.fixBusy = false;
-        request("GET", "/selection", null, function(data) {
-            if (sequence === session.fixSequence) {
-                session.fixing = data;
-            }
-        }, function(data) {
-            if (sequence === session.fixSequence) {
-                session.fixing = { text: "" };
-                session.fixProblem = data.error || i18n("The selected text could not be read.");
-            }
-        });
-    }
-
-    /** Asks an AI to rewrite the noted text: `style` is "fix", "shorter", "translate" or "explain", or
-     *  `instruction` is what the user typed. */
-    function fixSelection(style, instruction) {
-        if (!session.fixing || !session.fixing.text || session.fixBusy) {
-            return;
-        }
-        const sequence = session.fixSequence;
-        session.fixBusy = true;
-        session.fixProblem = "";
-        request("POST", "/selection/rewrite", { text: session.fixing.text, style: style || "",
-                                                instruction: instruction || "" }, function(data) {
-            if (sequence === session.fixSequence) {
-                session.fixBusy = false;
-                session.fixResult = data.text || "";
-                session.fixReplaces = data.replaces === true;
-                session.fixModel = data.model || "";
-            }
-        }, function(data) {
-            if (sequence === session.fixSequence) {
-                session.fixBusy = false;
-                session.fixProblem = data.error || i18n("No AI could do it.");
-            }
-        });
-    }
-
-    /** Pastes `fixResult` over the selection in its application (see the header). */
-    function replaceSelection() {
-        if (!session.fixing || !session.fixResult || session.replacing) {
-            return;
-        }
-        const sequence = session.fixSequence;
-        session.replacing = true;
-        session.fixProblem = "";
-        session.selectionReplacing();
-        request("POST", "/selection/replace", { window: session.fixing.window || "", text: session.fixResult },
-            function(data) {
-                session.replacing = false;
-                if (sequence === session.fixSequence) {
-                    stopFixing();
-                }
-            }, function(data) {
-                session.replacing = false;
-                if (sequence === session.fixSequence) {
-                    session.fixProblem = data.error || i18n("The text could not be put back.");
-                    session.selectionReplaceFailed();
-                }
-            });
-    }
-
-    function stopFixing() {
-        session.fixSequence += 1;
-        session.fixing = null;
-        session.fixResult = "";
-        session.fixReplaces = false;
-        session.fixModel = "";
-        session.fixBusy = false;
-        session.fixProblem = "";
+        selectionFix.start();
     }
 
     /** Opens a finder ("files" or "web"): typing now searches there, until `stopFinding`; until then,
@@ -782,63 +684,8 @@ Item {
         session.showingPictures = false;
         session.showingSystem = false;
         session.finder = "";
-        session.article = null;
+        reader.close();
         clearSearch();
-    }
-
-    /** Shows the offline library page at `path` in the archive `archive` (a hit's location and archive; a
-     *  link in another article gives no archive and stays in that article's): the address of its own page
-     *  (`/library/page`), which ArticleWebView.qml loads. */
-    function openArticle(path, title, archive) {
-        const wanted = decodeURIComponent(String(path || "")).replace(/ /g, "_");
-        const from = session.article || ({});
-        const book = archive || from.archive || "";
-        session.article = { loading: true, title: title || wanted.replace(/_/g, " "), path: wanted, archive: book,
-                            shelf: from.archive === book ? (from.shelf || "") : "", url: "", text: "",
-                            cut: false, error: "" };
-        request("GET", "/library/page?path=" + encodeURIComponent(wanted) + "&archive=" + encodeURIComponent(book), null, function(data) {
-            if (session.article && session.article.path === wanted) {
-                session.article = Object.assign({}, session.article, { loading: false, url: data.url,
-                                                 archive: data.archive, shelf: data.shelf });
-            }
-        }, function(data) {
-            if (session.article && session.article.path === wanted) {
-                session.article = Object.assign({}, session.article, { loading: false,
-                                                 error: data.error || i18n("The article could not be read.") });
-            }
-        });
-    }
-
-    /** The article's page followed a link: the header shows the article now in view. */
-    function articleShown(title, path) {
-        if (session.article && (session.article.title !== title || session.article.path !== path)) {
-            session.article = Object.assign({}, session.article, { title: title, path: path });
-        }
-    }
-
-    /** Where web pages cannot be shown: the article as light Markdown (`/library/article`). */
-    function loadArticleText() {
-        if (!session.article) {
-            return;
-        }
-        const wanted = session.article.path;
-        session.article = Object.assign({}, session.article, { loading: true });
-        request("GET", "/library/article?path=" + encodeURIComponent(wanted)
-                + "&archive=" + encodeURIComponent(session.article.archive || ""), null, function(data) {
-            if (session.article && session.article.path === wanted) {
-                session.article = Object.assign({}, session.article, { loading: false, title: data.title,
-                                                 text: data.text, cut: data.cut, error: "" });
-            }
-        }, function(data) {
-            if (session.article && session.article.path === wanted) {
-                session.article = Object.assign({}, session.article, { loading: false,
-                                                 error: data.error || i18n("The article could not be read.") });
-            }
-        });
-    }
-
-    function closeArticle() {
-        session.article = null;
     }
 
     /** Whether a hit belongs in the web finder: a bookmark, a visited website or a web page. */
@@ -1050,7 +897,7 @@ Item {
         const load = ++session.conversationLoad;
         session.chatParked = false;
         dismissHelpDraft();
-        stopFixing();
+        selectionFix.stop();
         stopFinding();
         if (session.busy || conversationId === session.conversationId) {
             if (loaded) loaded();
@@ -1190,7 +1037,7 @@ Item {
     }
 
     function newChat() {
-        stopFixing();
+        selectionFix.stop();
         session.showingSystem = false;
         session.showingCalendar = false;
         session.showingQuickSettings = false;

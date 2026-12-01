@@ -181,7 +181,7 @@ class ReadAloudTest(unittest.TestCase):
 
     def test_the_setup_route_switches_read_aloud_to_the_new_voice(self):
         from types import SimpleNamespace
-        from happy_bot import daemon_routes, settings as settings_store
+        from happy_bot import settings as settings_store, speech_routes
         settings = settings_store.default_settings()
 
         def mutate(change):
@@ -190,9 +190,9 @@ class ReadAloudTest(unittest.TestCase):
 
         server = SimpleNamespace(settings=settings, mutate_settings=mutate, runtime_dir=tempfile.gettempdir())
         with patch.object(read_aloud, "set_up_voice", return_value={"path": "/voices/v.onnx", "voice": "v"}):
-            code, reply = daemon_routes.set_up_speech(server, {}, {"locale": "en_US"})
+            code, reply = speech_routes.set_up_speech(server, {}, {"locale": "en_US"})
         self.assertEqual((code, reply["voice"]), (200, "v"))
         self.assertEqual((settings["voice"]["speech_engine"], settings["voice"]["piper_model"]), ("piper", "/voices/v.onnx"))
         settings["agent"]["local_only"] = True
-        code, reply = daemon_routes.set_up_speech(server, {}, {"locale": "en_US"})
+        code, reply = speech_routes.set_up_speech(server, {}, {"locale": "en_US"})
         self.assertEqual(code, 403)

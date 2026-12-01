@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import isolation  # noqa: E402,F401  (must come before the package: private runtime dir)
 
-from happy_bot import (app_actions, characters, daemon_routes, instant_search, quick_commands,  # noqa: E402
+from happy_bot import (app_actions, characters, quick_routes, search_routes, instant_search, quick_commands,  # noqa: E402
                        quick_results, usage_history)
 from happy_bot.tools.registry import RISK_CHANGE, RISK_DANGER, Tool, ToolFailure, object_schema  # noqa: E402
 
@@ -347,13 +347,13 @@ class AppActionTests(unittest.TestCase):
             runtime_dir = self.folder
 
         with self.pacman("kate", False), mock.patch.object(app_actions, "open_terminal"):
-            status, reply = daemon_routes.quick_app_action(Server(), {}, {"path": str(self.entry), "action": "uninstall"})
+            status, reply = quick_routes.quick_app_action(Server(), {}, {"path": str(self.entry), "action": "uninstall"})
             self.assertEqual(status, 200)
-            status, info = daemon_routes.quick_app(Server(), {"path": [str(self.entry)]}, {})
+            status, info = quick_routes.quick_app(Server(), {"path": [str(self.entry)]}, {})
         self.assertEqual((status, info["package"], info["autostart"]), (200, "kate", False))
         logged = json.loads((self.folder / "actions.jsonl").read_text().splitlines()[0])
         self.assertEqual((logged["tool"], logged["risk"]), ("app_uninstall", "danger"))
-        self.assertEqual(daemon_routes.quick_app(Server(), {"path": ["/nowhere.desktop"]}, {})[0], 404)
+        self.assertEqual(quick_routes.quick_app(Server(), {"path": ["/nowhere.desktop"]}, {})[0], 404)
 
 
 class WebFinderTests(unittest.TestCase):
@@ -384,9 +384,9 @@ class WebFinderTests(unittest.TestCase):
             mcp, settings = None, {}
 
         with mock.patch.object(instant_search, "call_role", side_effect=RoleNotConfigured("web_search")):
-            status, reply = daemon_routes.search_web(Server(), {"q": ["kwi"]}, {})
+            status, reply = search_routes.search_web(Server(), {"q": ["kwi"]}, {})
         self.assertEqual((status, reply["code"]), (409, "not_configured"))
-        self.assertEqual(daemon_routes.search_web(Server(), {"q": [""]}, {})[1]["hits"], [])
+        self.assertEqual(search_routes.search_web(Server(), {"q": [""]}, {})[1]["hits"], [])
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import org.kde.kirigami as Kirigami
 import "../plasmoid/io.github.dragonswithin.happybot/contents/ui" as HappyBot
 
 Item {
+    id: page
     width: 800
     height: 1000
     function i18n(text, ...values) {
@@ -33,6 +34,15 @@ Item {
         }
     }
 
+    Component {
+        id: freshView
+        HappyBot.ResultsView {
+            session: HappyBot.AssistantSession {
+                function request(method, path, body, success, failure) {}
+            }
+        }
+    }
+
     TestCase {
         name: "FitToContent"
         when: windowShown
@@ -42,6 +52,15 @@ Item {
             session.ui = Object.assign({}, session.ui, {
                 start_screen: ["files", "web", "calculate", "help", "calendar", "quick", "tasks", "system", "pictures"],
                 start_screen_places: {}, start_field: true, start_model_picker: true, start_greeting: true});
+        }
+
+        // A listener for a signal its target does not have (one moved to another object) only warns: fail on it.
+        function test_every_listener_matches_a_signal() {
+            failOnWarning(/no signal of the target matches/);
+            const fresh = createTemporaryObject(freshView, page);
+            verify(fresh);
+            fresh.session.reader.open("Moon", "Moon", "wiki");
+            wait(50);
         }
 
         function test_the_start_screen_and_its_pages_fit_their_content_data() {

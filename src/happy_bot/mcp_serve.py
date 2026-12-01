@@ -3,7 +3,7 @@
 Another agent (a coding assistant, a chat app) lists this command as a stdio
 MCP server. It then sees the assistant's built-in tools (windows, settings,
 files, ...) and can call them, while the assistant's own rules still apply:
-the daemon (``GET /tools/catalog``, ``POST /tools/run`` in ``daemon_routes``)
+the daemon (``GET /tools/catalog``, ``POST /tools/run`` in ``tool_server_routes``)
 refuses everything unless the user switched on "Let other AI programs use
 these tools" in the settings, refuses any call the approval policy would put
 to the user, and writes every change to the action log.

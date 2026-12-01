@@ -226,19 +226,19 @@ class ListeningTests(unittest.TestCase):
         self.assertEqual(voice.find_service([dead]), "")
 
     def test_a_silent_or_missing_microphone_is_unavailable_not_a_bad_gateway(self) -> None:
-        from happy_bot import daemon_routes
-        status, reply = daemon_routes._voice_error(voice.VoiceError("no_microphone", "No sound came from the microphone."))
+        from happy_bot import speech_routes
+        status, reply = speech_routes._voice_error(voice.VoiceError("no_microphone", "No sound came from the microphone."))
         self.assertEqual((status, reply["code"]), (503, "no_microphone"))
-        self.assertEqual(daemon_routes._voice_error(voice.VoiceError("service", "down"))[0], 502)
+        self.assertEqual(speech_routes._voice_error(voice.VoiceError("service", "down"))[0], 502)
 
     def test_final_listening_errors_sound_once_and_busy_capture_stays_quiet(self) -> None:
-        from happy_bot import daemon_routes
+        from happy_bot import speech_routes
         server = mock.Mock(settings={"ui": {}, "voice": self.voice})
         with mock.patch.object(voice.sounds, "play") as play:
             server.voice.listen.side_effect = voice.VoiceError("service", "Service unavailable")
-            self.assertEqual(daemon_routes.voice_listen(server, {}, {})[0], 502)
+            self.assertEqual(speech_routes.voice_listen(server, {}, {})[0], 502)
             server.voice.listen.side_effect = voice.VoiceError("busy", "Already listening")
-            self.assertEqual(daemon_routes.voice_listen(server, {}, {})[0], 409)
+            self.assertEqual(speech_routes.voice_listen(server, {}, {})[0], 409)
         play.assert_called_once_with({}, "error")
 
     def test_check_sends_silence_and_accepts_text(self) -> None:

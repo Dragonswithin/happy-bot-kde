@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401
 
-from happy_bot import daemon_routes, mcp_discovery, network, search_choices, settings
+from happy_bot import mcp_discovery, model_routes, network, search_choices, search_routes, settings, tool_server_routes
 from happy_bot.mcp_client import McpError, McpServerSpec
 from happy_bot.mcp_http import McpHttpSession
 from happy_bot.tools import finding
@@ -193,7 +193,7 @@ class SecurityBoundaries(unittest.TestCase):
             self.assertEqual(changed["models"]["main"]["headers"], {})
             self.assertEqual(changed["tool_servers"]["remote"]["headers"], {})
             self.assertEqual(changed["tool_servers"]["local"]["env"], {})
-            status, _ = daemon_routes.probe_models(SimpleNamespace(settings=saved), {}, {"base_url": new, "name": "main"})
+            status, _ = model_routes.probe_models(SimpleNamespace(settings=saved), {}, {"base_url": new, "name": "main"})
             self.assertEqual(status, 200)
             self.assertEqual(len(new_seen), 1)
             self.assertIsNone(new_seen[0][1].get("Authorization"))
@@ -209,10 +209,10 @@ class SecurityBoundaries(unittest.TestCase):
             # The choice names the server in plain words; its command and config stay in the scan's metadata.
             self.assertEqual(choice["title"], "test")
             self.assertEqual(choice["detail"], "Found a search connection set up by another application.")
-            _, scan = daemon_routes.scan_tool_servers(server, {}, {})
+            _, scan = tool_server_routes.scan_tool_servers(server, {}, {})
             self.assertEqual(scan["servers"][0]["args"], ["docs"])
             for body in ({"name": "test"}, {"name": "test", "launch_id": "outdated"}):
-                self.assertEqual(daemon_routes.import_tool_server(server, {}, body)[0], 409)
+                self.assertEqual(tool_server_routes.import_tool_server(server, {}, body)[0], 409)
             launch.assert_not_called()
 
     def test_invalid_watch_path_preserves_settings_and_units(self):
@@ -259,14 +259,14 @@ class SecurityBoundaries(unittest.TestCase):
                 return original("127.0.0.1" if host == "test.invalid" else host, *args, **kwargs)
             with mock.patch.object(socket, "getaddrinfo", side_effect=resolve), mock.patch.dict(
                     "os.environ", {"no_proxy": "*"}):
-                status, _ = daemon_routes.search_web(server, {"q": ["private query"]}, {})
+                status, _ = search_routes.search_web(server, {"q": ["private query"]}, {})
                 self.assertEqual(status, 403)
                 with self.assertRaisesRegex(McpError, "Local only"):
                     call_role(server.mcp, server.settings, "web_search", "private query", 1)
                 with mock.patch.object(server.mcp, "list_tools", wraps=server.mcp.list_tools) as listed:
                     build_registry(server.mcp, server.settings)
                     listed.assert_not_called()
-                daemon_routes.list_tool_servers(server, {}, {})
+                tool_server_routes.list_tool_servers(server, {}, {})
                 server.replace_settings({**server.settings, "models": {"hosted": {
                     "provider": "openai_compatible", "base_url": remote, "model": "test"}}, "active_model": "hosted"})
                 from happy_bot.ask_stream import stream_ask

@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import isolation  # noqa: E402,F401  (must come before the package: private runtime dir)
 
-from happy_bot import daemon_routes, mcp_serve  # noqa: E402
+from happy_bot import daemon_http, mcp_serve  # noqa: E402
 from happy_bot.daemon_http import AssistantServer  # noqa: E402
 from happy_bot.mcp_client import McpManager  # noqa: E402
 from happy_bot.settings import validate_settings  # noqa: E402
@@ -72,7 +72,7 @@ class ServingTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
 
     def call(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-        return daemon_routes.ROUTES[(method, path)](self.server, {}, body or {})
+        return daemon_http.ROUTES[(method, path)](self.server, {}, body or {})
 
     def test_lending_is_off_until_switched_on_and_approval_calls_are_refused(self) -> None:
         self.assertEqual(self.call("GET", "/tools/catalog")[0], 403)

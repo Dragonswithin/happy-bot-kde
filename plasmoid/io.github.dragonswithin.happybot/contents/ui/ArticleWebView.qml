@@ -14,7 +14,7 @@ import QtWebEngine
  * A video in the page plays in place, and a scanned book (a PDF) opens in the view's own PDF reader;
  * the page server sends such files in the pieces the player asks for.
  *
- * `pageUrl` is the article's address (`session.article.url`, set by ArticleView.qml). Links between
+ * `pageUrl` is the article's address (`session.reader.article.url`, set by ArticleView.qml). Links between
  * articles stay in their archive on the page server (`base`, the part of the address up to and
  * including the secret and the archive's name)
  * and open here, also when the page asks for a new window for them (a document library's books);

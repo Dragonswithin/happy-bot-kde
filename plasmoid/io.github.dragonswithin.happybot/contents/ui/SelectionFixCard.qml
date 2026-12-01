@@ -12,20 +12,20 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents3
 
 /**
- * "Fix selected text": what ResultsView.qml shows while `session.fixing` is
+ * "Fix selected text": what ResultsView.qml shows while `session.selectionFix.fixing` is
  * set (the "Fix selected text" shortcut, `AssistantSession.startFixing`).
  *
  * From top to bottom: the selected text and the application it is in (a
  * few lines, the rest elided); one button per way to change it (Fix
- * grammar, Shorter, Translate, Explain: `session.fixSelection(style)`), with
+ * grammar, Shorter, Translate, Explain: `session.selectionFix.rewrite(style)`), with
  * a hint that the field below takes an instruction of the user's own, which
  * main.qml sends the same way; while the AI works, which AI it is; any
- * problem (`session.fixProblem`); and the result, selectable, with
+ * problem (`session.selectionFix.problem`); and the result, selectable, with
  * "Replace" (pastes it over the selection in that application,
- * `session.replaceSelection`; not for an explanation or a terminal) and
+ * `session.selectionFix.replace`; not for an explanation or a terminal) and
  * "Copy". With nothing selected it says how to select text instead.
  *
- * All state lives in the session; this component only draws it and calls
+ * All state lives in the session (SelectionFix.qml); this component only draws it and calls
  * the session, so the panel popup and the floating Happy Bot show the same
  * thing. `naturalHeight` is its exact unscrolled height, for the window to
  * size to.
@@ -35,7 +35,7 @@ ColumnLayout {
     property color accent: Kirigami.Theme.highlightColor
 
     required property var session
-    readonly property var fixing: session.fixing || ({})
+    readonly property var fixing: session.selectionFix.fixing || ({})
     readonly property bool hasText: (fixing.text || "").length > 0
     readonly property real naturalHeight: implicitHeight
 
@@ -94,15 +94,15 @@ ColumnLayout {
                 required property var modelData
                 text: modelData.label
                 icon.name: modelData.icon
-                enabled: !card.session.fixBusy
-                onClicked: card.session.fixSelection(modelData.style, "")
+                enabled: !card.session.selectionFix.busy
+                onClicked: card.session.selectionFix.rewrite(modelData.style, "")
             }
         }
     }
 
     PlasmaComponents3.Label {
         Layout.fillWidth: true
-        visible: card.hasText && card.session.fixResult.length === 0 && !card.session.fixBusy
+        visible: card.hasText && card.session.selectionFix.result.length === 0 && !card.session.selectionFix.busy
         wrapMode: Text.Wrap
         font: Kirigami.Theme.smallFont
         opacity: 0.7
@@ -111,13 +111,13 @@ ColumnLayout {
 
     RowLayout {
         Layout.fillWidth: true
-        visible: card.session.fixBusy
+        visible: card.session.selectionFix.busy
         spacing: Kirigami.Units.largeSpacing
 
         ThemedControls.BusyIndicator {
             Layout.preferredWidth: Kirigami.Units.iconSizes.medium
             Layout.preferredHeight: Kirigami.Units.iconSizes.medium
-            running: card.session.fixBusy
+            running: card.session.selectionFix.busy
         }
 
         PlasmaComponents3.Label {
@@ -129,7 +129,7 @@ ColumnLayout {
 
     RowLayout {
         Layout.fillWidth: true
-        visible: card.session.fixProblem.length > 0
+        visible: card.session.selectionFix.problem.length > 0
         spacing: Kirigami.Units.largeSpacing
 
         Kirigami.Icon {
@@ -142,21 +142,21 @@ ColumnLayout {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: card.session.fixProblem
+            text: card.session.selectionFix.problem
         }
     }
 
     // The result, selectable, with what can be done with it.
     ColumnLayout {
         Layout.fillWidth: true
-        visible: card.session.fixResult.length > 0 && !card.session.fixBusy
+        visible: card.session.selectionFix.result.length > 0 && !card.session.selectionFix.busy
         spacing: Kirigami.Units.smallSpacing
 
         PlasmaComponents3.Label {
             Layout.fillWidth: true
             font: Kirigami.Theme.smallFont
             opacity: 0.7
-            text: card.session.fixModel ? i18n("From %1", card.session.fixModel) : ""
+            text: card.session.selectionFix.model ? i18n("From %1", card.session.selectionFix.model) : ""
         }
 
         Rectangle {
@@ -175,7 +175,7 @@ ColumnLayout {
                 selectByMouse: true
                 wrapMode: TextEdit.Wrap
                 textFormat: TextEdit.PlainText
-                text: card.session.fixResult
+                text: card.session.selectionFix.result
                 background: null
                 Accessible.name: i18n("Result")
             }
@@ -188,24 +188,24 @@ ColumnLayout {
             ThemedControls.Button {
                 text: i18n("Replace")
                 icon.name: "edit-paste"
-                visible: card.session.fixReplaces && !card.fixing.terminal && (card.fixing.window || "").length > 0
+                visible: card.session.selectionFix.replaces && !card.fixing.terminal && (card.fixing.window || "").length > 0
                 AssistantToolTip {
                     accent: card.accent
                     text: i18n("Put this in place of the selected text in %1", card.fixing.app || "")
                     visible: parent.hovered
                 }
-                onClicked: card.session.replaceSelection()
+                onClicked: card.session.selectionFix.replace()
             }
 
             ThemedControls.Button {
                 text: i18n("Copy")
                 icon.name: "edit-copy"
-                onClicked: card.session.activateQuick({ kind: "quick", title: "", action: { type: "copy", target: card.session.fixResult } })
+                onClicked: card.session.activateQuick({ kind: "quick", title: "", action: { type: "copy", target: card.session.selectionFix.result } })
             }
 
             PlasmaComponents3.Label {
                 Layout.fillWidth: true
-                visible: card.session.fixReplaces && card.fixing.terminal === true
+                visible: card.session.selectionFix.replaces && card.fixing.terminal === true
                 wrapMode: Text.Wrap
                 font: Kirigami.Theme.smallFont
                 opacity: 0.7

@@ -5,7 +5,7 @@ the words the user typed (``asked``) and the description the picture model was g
 is one private file, ``<pictures folder>/sessions/<id>.json`` (pictures.py ``store_dir``; 0600), holding
 ``{"id", "kind": "pictures", "title", "created", "updated", "pinned", "pictures": [...]}``; the title is
 the first thing asked for. Sessions are listed beside chats in the Conversations list (``summaries``, merged
-by daemon_routes.py), pinned and deleted from there, and expire with chats: unused for ``history_days``
+by conversation_routes.py), pinned and deleted from there, and expire with chats: unused for ``history_days``
 unless pinned (``prune``). Deleting a session deletes its pictures (copies saved to the Pictures folder
 stay). ``kept_pictures`` is every picture id a session or a saved chat still shows, so pictures.py never
 prunes a picture something still shows. Ids use the conversations' alphabet, so one can never name another

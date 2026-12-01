@@ -28,7 +28,7 @@ import "barInput.js" as BarInput
  *   matches, scrolling, with an "Ask Happy Bot to find" row pinned below
  *   them). The panel bar's own results show above the bar instead
  *   (PanelResults.qml), never here.
- * - ARTICLE while `session.article` is set (an offline library page
+ * - ARTICLE while `session.reader.article` is set (an offline library page
  *   opened from "Search the web"'s offline results): ArticleView.qml. Back returns to the
  *   matches; "Ask about this" starts a request about the article.
  * - SYSTEM while `session.showingSystem` is true (the start screen's
@@ -44,7 +44,7 @@ import "barInput.js" as BarInput
  *   "Make a picture" button): MakePicture.qml, whose "Set up picture
  *   making…" opens the wizard's Image generation step. Back or Escape
  *   returns to the start screen.
- * - FIX while `session.fixing` is set (the "Fix selected text" shortcut):
+ * - FIX while `session.selectionFix.fixing` is set (the "Fix selected text" shortcut):
  *   SelectionFixCard.qml, the selected text with its rewrite buttons and
  *   the result. The field then takes an instruction for the text (main.qml),
  *   and Back or Escape ends it.
@@ -58,7 +58,7 @@ import "barInput.js" as BarInput
  *   after `openSetup` (`revisitingSetup`); its "Start setup" opens
  *   FirstRunSetup.qml in its place (`firstRunWizardOpen`).
  *
- * The conversations drawer slides out to the left of the chat when the user
+ * The conversations drawer (ConversationDrawer.qml) slides out to the left of the chat when the user
  * presses its handle, a small arrow tab centred on the chat's left edge
  * (`drawerHandle`); the handle, or Escape, slides it back (`toggleDrawer`;
  * `drawerStandIn` catches a second click made without moving the mouse,
@@ -114,8 +114,8 @@ AssistantSurface {
     readonly property bool hasHits: session.hits.length > 0
     readonly property bool helpVisible: !!session.helpDraft
     readonly property bool hasSearchError: session.searchError.length > 0
-    readonly property bool fixVisible: session.fixing !== null
-    readonly property bool articleVisible: !fixVisible && session.article !== null
+    readonly property bool fixVisible: session.selectionFix.fixing !== null
+    readonly property bool articleVisible: !fixVisible && session.reader.article !== null
     readonly property bool tasksVisible: !fixVisible && !articleVisible && session.showingTasks
     readonly property bool picturesVisible: !fixVisible && !articleVisible && session.showingPictures
     readonly property bool systemVisible: !fixVisible && !articleVisible && session.showingSystem
@@ -205,7 +205,7 @@ AssistantSurface {
         session.chatParked = true;
         session.dismissHelpDraft();
         session.stopFinding();
-        if (!session.replacing) session.stopFixing();
+        if (!session.selectionFix.replacing) session.selectionFix.stop();
         clearInput();
     }
     /** "Setup wizard…" (the right-click menus, `happy-bot app setup`): park the chat so the welcome
@@ -228,7 +228,7 @@ AssistantSurface {
         if (!id && !session.busy && session.conversationId) {
             session.chatParked = true;
             session.stopFinding();
-            session.stopFixing();
+            session.selectionFix.stop();
             setInput(session.chatDrafts[""] || "");
             session.saveChatDraft("", "");
         } else {
@@ -309,7 +309,7 @@ AssistantSurface {
             ? welcomeArea.contentHeight
             : transcriptColumn.implicitHeight + view.inset * 2
     readonly property real bodyHeight: sidebarVisible
-        ? Math.max(contentHeight, Math.min(historyHeader.height + historyColumn.implicitHeight, Kirigami.Units.gridUnit * 16))
+        ? Math.max(contentHeight, Math.min(sidebar.naturalHeight, Kirigami.Units.gridUnit * 16))
         : contentHeight
 
     property var windowPosition: null
@@ -445,7 +445,7 @@ AssistantSurface {
             if (view.fixVisible)
                 return { text: i18n("Fix selected text"), icon: "document-edit" };
             if (view.articleVisible)
-                return { text: view.session.article?.shelf || i18n("Offline library"), icon: "documentation" };
+                return { text: view.session.reader.article?.shelf || i18n("Offline library"), icon: "documentation" };
             if (view.tasksVisible)
                 return { text: i18n("Tasks"), icon: "view-task" };
             if (view.picturesVisible)
@@ -612,7 +612,7 @@ AssistantSurface {
                 view.clearInput();
                 view.focusInput();
             } else if (view.fixVisible) {
-                view.session.stopFixing();
+                view.session.selectionFix.stop();
             } else if (view.tasksVisible) {
                 if (!tasksPage.back()) view.session.stopFinding();
             } else if (view.picturesVisible) {
@@ -623,7 +623,7 @@ AssistantSurface {
                 view.session.stopFinding();
             } else if (view.articleVisible) {
                 if (!articleView.back()) {  // back through the pages followed, then to the matches
-                    view.session.closeArticle();
+                    view.session.reader.close();
                 }
             } else if (view.session.finding) {
                 view.session.stopFinding();
@@ -680,9 +680,17 @@ AssistantSurface {
                 session: view.session
             }
 
-            PlasmaExtras.SearchField {
+            AssistantField {
                 id: field
                 objectName: "assistantSearchField"
+                session: view.session
+                accent: view.accent
+                nativeLook: view.nativeLook
+                attachShown: view.conversationVisible
+                resultSelected: view.selectedIndex >= 0
+                onAttachRequested: attachmentPicker.open()
+                onSendRequested: view.accepted(text.trim())
+                onTalkRequested: view.talkRequested()
                 visible: !view.firstRunVisible && !view.firstRunWizardOpen
                 readOnly: !!view.session.loadingChatId
                 Layout.row: 0
@@ -690,80 +698,6 @@ AssistantSurface {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 Layout.preferredHeight: Math.max(implicitHeight, Kirigami.Units.gridUnit * 2)
-                background: Rectangle {
-                    readonly property bool buttonsOnLeft: field.effectiveHorizontalAlignment === TextInput.AlignRight
-                    readonly property var margins: ({
-                        left: Kirigami.Units.smallSpacing + (buttonsOnLeft ? fieldButtons.width : 0),
-                        right: Kirigami.Units.smallSpacing + (buttonsOnLeft ? 0 : fieldButtons.width),
-                        top: 0, bottom: 0
-                    })
-                    color: Kirigami.Theme.backgroundColor
-                    radius: Kirigami.Units.cornerRadius * 2
-                    border.color: field.activeFocus ? view.accent : Qt.alpha(Kirigami.Theme.textColor, 0.25)
-                }
-                rightActions: []
-                // Draw the microphone as full-colour artwork in the field. Plasma's
-                // action delegate can render a themed, monochrome microphone.
-                Row {
-                    id: fieldButtons
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    anchors.margins: 1
-                    spacing: Kirigami.Units.smallSpacing
-                    LayoutMirroring.enabled: field.effectiveHorizontalAlignment === TextInput.AlignRight
-
-                    component FieldButton: ThemedControls.ToolButton {
-                        height: fieldButtons.height
-                        width: implicitHeight
-                        focusPolicy: Qt.TabFocus
-                        AssistantToolTip {
-                            nativeLook: view.nativeLook
-                            accent: view.accent
-                            text: parent.text
-                            visible: parent.hovered || parent.activeFocus
-                        }
-                    }
-                    FieldButton {
-                        visible: view.conversationVisible
-                        enabled: !view.session.busy && !view.session.checkingFiles
-                        icon.name: "mail-attachment"
-                        objectName: "attachFiles"
-                        text: i18n("Attach files")
-                        display: QQC2.AbstractButton.IconOnly
-                        onClicked: attachmentPicker.open()
-                    }
-                    FieldButton {
-                        display: QQC2.AbstractButton.IconOnly
-                        icon.name: "go-next"
-                        icon.width: Kirigami.Units.iconSizes.sizeForLabels
-                        icon.height: Kirigami.Units.iconSizes.sizeForLabels
-                        text: view.selectedIndex >= 0 ? i18n("Open selected result") : i18n("Send request")
-                        enabled: field.text.trim().length > 0 && !view.session.helpPending
-                        onClicked: view.accepted(field.text.trim())
-                    }
-                    FieldButton {
-                        visible: view.session.voiceEnabled
-                        enabled: !view.session.helpPending
-                        text: view.session.listening ? i18n("Stop listening") : i18n("Talk to Happy Bot")
-                        Accessible.name: text
-                        Accessible.checkable: true
-                        Accessible.checked: view.session.listening
-                        onClicked: view.talkRequested()
-                        contentItem: Item {
-                            implicitWidth: Kirigami.Units.iconSizes.sizeForLabels
-                            implicitHeight: implicitWidth
-                            MicrophoneIcon {
-                                anchors.centerIn: parent
-                                width: parent.implicitWidth
-                                height: width
-                                accent: view.accent
-                                nativeLook: view.nativeLook
-                                recording: view.session.listening
-                            }
-                        }
-                    }
-                }
                 placeholderText: view.session.listening ? i18n("Listening… talk, then pause")
                     : view.session.voiceProblem.length > 0 ? view.session.voiceProblem
                     : view.helpVisible ? i18n("Ask your question…")
@@ -800,10 +734,10 @@ AssistantSurface {
                     } else if (view.helpVisible) {
                         view.session.dismissHelpDraft();
                     } else if (view.fixVisible) {
-                        view.session.stopFixing();
+                        view.session.selectionFix.stop();
                         view.closeRequested();
                     } else if (view.articleVisible) {
-                        view.session.closeArticle();
+                        view.session.reader.close();
                     } else if (view.tasksVisible) {
                         if (!tasksPage.back()) view.session.stopFinding();
                     } else if (view.picturesVisible) {
@@ -886,182 +820,24 @@ AssistantSurface {
         clip: true
         visible: view.sidebarVisible
 
-        Rectangle {
+        ConversationDrawer {
             id: sidebar
-            objectName: "conversationDrawer"
             z: 2
-            clip: true
-            color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.alpha(view.accent, 0.065))
+            session: view.session
+            popup: view
+            chats: view.drawerChats
+            accent: view.accent
+            nativeLook: view.nativeLook
+            picturesVisible: view.picturesVisible
+            inset: view.inset
+            gap: view.drawerGap
             radius: view.drawerRadius
-            property real reveal: 0
-            // `drawerGap` in from the window's border (`drawerArea` starts inside it); slides in from the left.
-            x: view.drawerGap + (reveal - 1) * width
-            NumberAnimation on reveal {
-                running: sidebar.visible
-                from: 0; to: 1
-                duration: Kirigami.Units.shortDuration
-                easing.type: Easing.OutCubic
-            }
-            enabled: view.sidebarVisible
-
-            anchors.top: parent.top
-            anchors.topMargin: view.drawerGap
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: view.drawerGap
             // Its right edge stays where the window keeps the chat still (`sidebarShownWidth`).
             width: Math.max(0, view.sidebarShownWidth - view.border.width - view.drawerGap)
             visible: view.sidebarVisible
-
-            PlasmaComponents3.Label {
-                id: historyHeader
-                anchors.left: parent.left
-                anchors.right: parent.right
-                leftPadding: view.inset
-                topPadding: view.inset
-                bottomPadding: Kirigami.Units.smallSpacing
-                text: view.drawerChats.length ? i18n("Conversations") : i18n("No previous chats")
-                font: Kirigami.Theme.smallFont
-                opacity: 0.78
-                elide: Text.ElideRight
-            }
-
-            PopupScrollView {
-                popup: view
-                anchors.top: historyHeader.bottom
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.rightMargin: 1
-
-                Flickable {
-
-                    acceptedButtons: Qt.NoButton
-                    contentWidth: width
-                    contentHeight: historyColumn.implicitHeight
-                    clip: true
-
-                    Column {
-                        id: historyColumn
-
-                        width: parent.width
-                        topPadding: Kirigami.Units.smallSpacing
-                        bottomPadding: Kirigami.Units.smallSpacing
-
-                        Repeater {
-                            model: view.drawerChats
-
-                            PlasmaComponents3.ItemDelegate {
-                                id: saved
-                                objectName: "conversation-" + modelData.id
-
-                                required property var modelData
-
-                                x: Kirigami.Units.smallSpacing
-                                width: historyColumn.width - x * 2
-                                padding: Kirigami.Units.largeSpacing
-                                background: Rectangle {
-                                    radius: Kirigami.Units.cornerRadius * 2
-                                    color: saved.highlighted ? Qt.alpha(view.accent, 0.14)
-                                        : saved.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.07) : "transparent"
-                                    border.color: saved.visualFocus ? view.accent : "transparent"
-                                }
-                                // A picture session (Make a picture) opens there; a chat opens here.
-                                readonly property bool pictures: modelData.kind === "pictures"
-                                Accessible.name: pictures ? i18n("Pictures: %1", modelData.title) : i18n("Conversation: %1", modelData.title)
-                                highlighted: pictures ? view.picturesVisible && modelData.id === view.session.pictureSession
-                                                      : !view.picturesVisible && modelData.id === view.session.conversationId
-                                enabled: pictures || !view.session.busy || modelData.id === view.session.conversationId
-                                onClicked: {
-                                    if (pictures) {
-                                        view.session.showPictures(modelData.id);  // the drawer stays as it is
-                                    } else {
-                                        view.resumeChat(modelData.id);
-                                    }
-                                }
-                                AssistantToolTip {
-                                    nativeLook: view.nativeLook
-                                    accent: view.accent
-                                    text: saved.modelData.title
-                                    visible: parent.hovered && titleLabel.truncated
-                                }
-
-                                contentItem: RowLayout {
-                                    spacing: Kirigami.Units.smallSpacing
-
-                                    Kirigami.Icon {
-                                        source: saved.pictures ? "draw-brush" : "dialog-messages"
-                                        Layout.alignment: Qt.AlignTop
-                                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                                        opacity: 0.65
-                                    }
-
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        spacing: Kirigami.Units.smallSpacing / 2
-
-                                        PlasmaComponents3.Label {
-                                            id: titleLabel
-                                            Layout.fillWidth: true
-                                            text: saved.modelData.title || i18n("Untitled")
-                                            font.weight: saved.highlighted ? Font.DemiBold : Font.Normal
-                                            elide: Text.ElideRight
-                                            textFormat: Text.PlainText
-                                        }
-
-                                        PlasmaComponents3.Label {
-                                            Layout.fillWidth: true
-                                            text: view.session.busy && saved.highlighted ? i18n("Reply in progress")
-                                                : view.session.chatDrafts[saved.modelData.id] ? i18n("Draft")
-                                                : saved.modelData.updated ? Look.when(saved.modelData.updated) : ""
-                                            elide: Text.ElideRight
-                                            font: Kirigami.Theme.smallFont
-                                            opacity: 0.6
-                                        }
-                                    }
-
-                                    ThemedControls.ToolButton {
-                                        icon.name: "pin"
-                                        text: saved.modelData.pinned ? i18n("Unpin") : i18n("Pin: keep it at the top and never expire it")
-                                        display: QQC2.AbstractButton.IconOnly
-                                        checkable: true
-                                        checked: saved.modelData.pinned === true
-                                        visible: !!saved.modelData.updated && (saved.hovered || saved.highlighted || checked)
-                                        Layout.preferredWidth: Kirigami.Units.iconSizes.medium
-                                        Layout.preferredHeight: Kirigami.Units.iconSizes.medium
-                                        AssistantToolTip {
-                                            nativeLook: view.nativeLook
-                                            accent: view.accent
-                                            text: parent.text
-                                            visible: parent.hovered
-                                        }
-                                        onToggled: view.session.pinConversation(saved.modelData.id, checked)
-                                    }
-
-                                    ThemedControls.ToolButton {
-                                        icon.name: "edit-delete"
-                                        text: saved.pictures ? i18n("Delete these pictures") : i18n("Delete this conversation")
-                                        display: QQC2.AbstractButton.IconOnly
-                                        visible: !!saved.modelData.updated && (saved.hovered || saved.highlighted)
-                                        Layout.preferredWidth: Kirigami.Units.iconSizes.medium
-                                        Layout.preferredHeight: Kirigami.Units.iconSizes.medium
-                                        AssistantToolTip {
-                                            nativeLook: view.nativeLook
-                                            accent: view.accent
-                                            text: parent.text
-                                            visible: parent.hovered
-                                        }
-                                        onClicked: view.session.deleteConversation(saved.modelData.id)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            onChatChosen: id => view.resumeChat(id)
         }
-}
+    }
 
     // --- what the text typed on Home is ----------------------------------------
     // Attached to the input box wherever it is (its card on Home's grid, or the band at an edge): below it, or
@@ -1470,9 +1246,9 @@ AssistantSurface {
 
                     // Each article opens at its top.
                     Connections {
-                        target: view.session
+                        target: view.session.reader
                         function onArticleChanged() {
-                            if (view.session.article && view.session.article.loading) {
+                            if (view.session.reader.article && view.session.reader.article.loading) {
                                 articleFlick.contentY = 0;
                             }
                         }
@@ -1488,7 +1264,7 @@ AssistantSurface {
                         onLinkActivated: link => view.hitActivated(link)
                         onAskRequested: title => {
                             view.session.stopFinding();
-                            view.setInput(i18n("About the %1 article “%2”: ", view.session.article?.shelf || i18n("offline library"), title));
+                            view.setInput(i18n("About the %1 article “%2”: ", view.session.reader.article?.shelf || i18n("offline library"), title));
                             view.focusInput();
                         }
                     }

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import isolation  # noqa: E402,F401  (must come before the package: private runtime dir)
-from happy_bot import daemon_routes, semantic_search as meaning, settings  # noqa: E402
+from happy_bot import search_routes, semantic_search as meaning, settings  # noqa: E402
 from happy_bot.mcp_client import ToolResult
 
 
@@ -135,8 +135,8 @@ class MeaningTests(unittest.TestCase):
     def test_missing_index_falls_back_to_keyword_with_source_disclosure(self):
         server = SimpleNamespace(settings=settings.default_settings(), mcp=None)
         hit = {"title": "note.txt", "kind": "file", "location": "/docs/note.txt"}
-        with patch.object(daemon_routes.instant_search, "search_files", return_value=[hit]):
-            code, data = daemon_routes.meaning_search(server, {}, {"query": "meeting notes"})
+        with patch.object(search_routes.instant_search, "search_files", return_value=[hit]):
+            code, data = search_routes.meaning_search(server, {}, {"query": "meeting notes"})
             self.assertEqual((code, data["semantic_used"], data["hits"]), (200, False, [hit]))
             self.assertIn("keyword", data["message"])
 
@@ -211,8 +211,8 @@ class IndexPipelineTests(unittest.TestCase):
             self.assertIn("mode", {row[1] for row in db.execute("PRAGMA table_info(happy_bot_unreadable)")})
 
     def test_find_a_file_gets_documents_by_their_contents_and_never_an_error(self):
-        from happy_bot import daemon_routes
-        route = daemon_routes.search_documents
+        from happy_bot import search_routes
+        route = search_routes.search_documents
         self.settings["semantic_search"] = {**self.settings["semantic_search"], "folders": []}
         self.assertEqual(route(self.server, {"q": ["fence quote"]}, {})[1]["available"], False)  # no index chosen
         self.settings["semantic_search"] = {**self.settings["semantic_search"], "folders": [str(self.docs)]}

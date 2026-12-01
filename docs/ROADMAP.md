@@ -332,7 +332,9 @@ src/happy_bot/
     providers/          base contract, openai_compatible
     tools/              registry, catalog, observe, windows, gui, apps,
                         system, files, shell, mcp_bridge
-    daemon_routes.py    what each endpoint does
+    daemon_routes.py    what the core endpoints do; feature areas in
+                        search_, quick_, model_, tool_server_,
+                        conversation_ and speech_routes.py
     mcp_client.py       stdio MCP sessions, child-process supervision
     mcp_discovery.py    finds tool servers in other programs' configs
     tool_roles.py       file_search / web_search role mapping and proposals

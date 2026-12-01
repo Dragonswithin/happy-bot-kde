@@ -1,0 +1,83 @@
+/*
+    SPDX-License-Identifier: MIT
+*/
+
+import QtQuick
+import QtQuick.Controls as QQC2
+
+/**
+ * Happy Bot's right-click menu (main.qml): on the panel icon and panel bar, the entries a user needs
+ * from Plasma's standard widget menu, and on the floating Happy Bot the same entries with Quit.
+ *
+ * Settings, the setup wizard, a new conversation and Send feedback are the widget's own actions
+ * (main.qml's `Plasmoid.contextualActions`, passed as `configureAction`, `wizardAction`,
+ * `newChatAction` and `feedbackAction`, each with `text`, `icon.name`, `visible` and `trigger()`), so
+ * the menu and Plasma's widget menu always say and do the same. Tasks, and the last entry, are reported for main.qml to carry out:
+ * `tasksRequested`, then `quitRequested` ("Quit Happy Bot") when `standalone`, else
+ * `removeRequested` ("Remove from panel", after a separator). It is drawn in the window's look
+ * through AssistantMenu.qml (`nativeLook`, `accent`).
+ */
+AssistantMenu {
+    id: menu
+
+    required property var configureAction
+    required property var wizardAction
+    required property var newChatAction
+    required property var feedbackAction
+    property bool standalone: false
+
+    signal tasksRequested()
+    signal removeRequested()
+    signal quitRequested()
+
+    popupType: QQC2.Popup.Window
+
+    ThemedControls.MenuItem {
+        text: menu.configureAction.text
+        icon.name: menu.configureAction.icon.name
+        onTriggered: menu.configureAction.trigger()
+    }
+
+    ThemedControls.MenuItem {
+        text: menu.wizardAction.text
+        icon.name: menu.wizardAction.icon.name
+        onTriggered: menu.wizardAction.trigger()
+    }
+
+    ThemedControls.MenuItem {
+        text: i18n("Tasks")
+        icon.name: "view-task"
+        onTriggered: menu.tasksRequested()
+    }
+
+    ThemedControls.MenuItem {
+        text: menu.newChatAction.text
+        icon.name: menu.newChatAction.icon.name
+        onTriggered: menu.newChatAction.trigger()
+    }
+
+    ThemedControls.MenuItem {
+        text: menu.feedbackAction.text
+        icon.name: menu.feedbackAction.icon.name
+        visible: menu.feedbackAction.visible
+        onTriggered: menu.feedbackAction.trigger()
+    }
+
+    QQC2.MenuSeparator {
+        visible: !menu.standalone
+    }
+
+    ThemedControls.MenuItem {
+        visible: !menu.standalone
+        text: i18n("Remove from panel")
+        icon.name: "edit-delete"
+        onTriggered: menu.removeRequested()
+    }
+
+    ThemedControls.MenuItem {
+        visible: menu.standalone
+        text: i18n("Quit Happy Bot")
+        icon.name: "application-exit"
+        onTriggered: menu.quitRequested()
+    }
+}

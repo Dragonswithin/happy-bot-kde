@@ -101,7 +101,7 @@ Item {
             view.windowPosition = null;
             view.fieldAtBottom = false;
             session.stopFinding();
-            session.stopFixing();
+            session.selectionFix.stop();
             session.resetTranscript();
             view.startOnNextOpen = false;
             view.historyOpen = false;
@@ -371,13 +371,13 @@ Item {
             view.historyOpen = true;
             session.startFinding("web");
             verify(!view.historyOpen && !view.chatNavigationVisible);
-            session.openArticle("Robots", "Robots");
+            session.reader.open("Robots", "Robots");
             verify(!view.chatNavigationVisible);
             compare(heading.text, "Offline library");  // the archive's own title once the daemon names it
-            session.closeArticle();
+            session.reader.close();
             compare(heading.text, "Search the web");
             session.stopFinding();
-            session.fixing = { text: "hello", app: "Kate" };
+            session.selectionFix.fixing = { text: "hello", app: "Kate" };
             compare(heading.text, "Fix selected text");
             verify(!view.chatNavigationVisible);
         }
