@@ -1,19 +1,19 @@
 {
  "schema": 1,
- "revision": 2,
- "reviewed_on": "2026-11-29",
+ "revision": 3,
+ "reviewed_on": "2026-12-01",
  "server": {
-  "release": "master-1156-7cf6887",
+  "release": "master-1171-f93d45b",
   "builds": {
    "vulkan": {
-    "file": "sd-master-7cf6887-bin-Linux-Ubuntu-26.04-x86_64-vulkan.zip",
-    "bytes": 44138335,
-    "sha256": "8d7b5c38a8155e6e7cbc7e66d8dfbc83677f439e2019b5f9b2ca2fb0e1783acc"
+    "file": "sd-master-f93d45b-bin-Linux-Ubuntu-26.04-x86_64-vulkan.zip",
+    "bytes": 44876731,
+    "sha256": "93a40f8e638057b05787ac55120dff6202ca22a0c939197c1d820edf7c268446"
    },
    "cpu": {
-    "file": "sd-master-7cf6887-bin-Linux-Ubuntu-26.04-x86_64.zip",
-    "bytes": 30975743,
-    "sha256": "92ef70b10dcfd7472e05f3cd776f7d9ec7185fa33c7fad2b7868dde9c9631c10"
+    "file": "sd-master-f93d45b-bin-Linux-Ubuntu-26.04-x86_64.zip",
+    "bytes": 31668020,
+    "sha256": "5de9be3cd6375f122d72890110d848db69757d798b20b75c9c1c80c6d5910ab4"
    }
   }
  },

@@ -1447,6 +1447,9 @@ would be an optional thing users can setup in the wizard").** Built the same day
     computer: 4, 6 and 8 steps of FLUX.2 [klein] 4B on one seed looked almost the same, so standard
     stays recommended; adding "with no text, letters, watermark or signature anywhere" removed the
     made-up lettering a "children's book illustration" prompt caused, so it is on by default.
+  - Revision 3 (2026-12-01): the generator is pinned at `master-1171-f93d45b`, flagged by the weekly
+    check. Happy Bot's own updater (picture_updates.py) moved the maintainer's install to it from
+    `master-1156-7cf6887` and its test picture passed; the models are unchanged.
 
 **Putting the NPU to work (2026-11-29, the maintainer: "Many systems mine included come with an NPU
 now that Happy Bot should put to work"; chose AMD and Intel together, voice typing and meaning-index
