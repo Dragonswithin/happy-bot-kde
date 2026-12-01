@@ -295,6 +295,8 @@ class RouteTests(unittest.TestCase):
 
         reply = self.call("GET", "/quick?q=6*7")[1]
         self.assertEqual(reply["results"][0]["action"], {"type": "copy", "target": "42"})
+        self.assertEqual(self.call("GET", "/quick?q=6*7&scope=files")[1]["results"], [])  # Find a file: no answers
+        self.assertEqual(self.call("GET", "/quick?q=6*7&scope=wrong")[0], 400)
         self.assertEqual(self.call("POST", "/quick/activate", {"action": {"type": "settings", "target": "x;y"}})[0], 400)
         units = Path(self._tmp.name) / "units"
         with mock.patch.object(reminders, "_location", return_value=(units, False)):

@@ -87,3 +87,57 @@ class LocalChatTests(unittest.TestCase):
                 job._run(srv, {"model": "example"}, {"amd_engine": False})
                 self.assertEqual(job.status()["state"], "failed")
                 enable.assert_not_called()
+
+
+class SetupSequenceTests(unittest.TestCase):
+    """What a setup writes for the engine: on a new engine the suggested context and keep-loaded time, on an
+    existing one the user's own keep-loaded choice; and the engine is tuned last (engine_tuning.py)."""
+
+    def run_setup(self, existing_unit: bool) -> tuple[list, SimpleNamespace, dict]:
+        job = local_chat.StarterJob()
+        calls: list = []
+        with TemporaryDirectory() as tmp:
+            units = Path(tmp)
+            if existing_unit:
+                (units / local_chat.UNIT).write_text("[Unit]\nX-HappyBot=yes\n")
+            tuning = SimpleNamespace(run=lambda server: calls.append("tuned") or {
+                "backend": "vulkan", "threads": 1, "cpu_threads": 32,
+                "results": [{"backend": "", "threads": 16, "read_per_second": 400, "write_per_second": 11.5, "cpu_percent": 700},
+                            {"backend": "vulkan", "threads": 1, "read_per_second": 405, "write_per_second": 12.2, "cpu_percent": 25}]})
+            srv = SimpleNamespace(unit_dir=units, settings={"agent": {"local_only": False}}, engine_tuning=tuning)
+            planned = {"recommended": 65536, "suggested_keep_alive": "1h"}
+
+            def service(unit_dir, binary, location, context=None, keep_alive=None):
+                calls.append(("service", context, keep_alive))
+                return "http://127.0.0.1:80"
+
+            def use(server, body, before_save, runtime_context):
+                calls.append("tested")
+                before_save()
+                return {"ok": True, "message": "Ready."}
+
+            with (
+                patch.object(local_chat.user_timers, "systemctl", return_value=(False, "")),
+                patch.object(local_chat, "prepare_engine", return_value="/ollama"),
+                patch.object(local_chat, "engine_service", side_effect=service),
+                patch.object(local_chat, "pull"),
+                patch.object(local_chat, "acceleration", return_value=""),
+                patch.object(local_chat, "engine_settings", return_value={"context": 24576, "keep_alive": "5m"}),
+                patch.object(local_chat, "unit_context", return_value=24576),
+                patch("happy_bot.local_engine.plan", return_value=planned),
+                patch.object(local_chat.model_setup, "use", side_effect=use),
+                patch.object(local_chat, "_systemctl"),
+            ):
+                job._run(srv, {"model": "qwen3.8:27b"}, {"amd_engine": True})
+        return calls, srv, job.status()
+
+    def test_a_new_engine_gets_the_suggestions_and_is_tuned_last(self):
+        calls, _, status = self.run_setup(existing_unit=False)
+        self.assertEqual(calls[1], ("service", 65536, "1h"))
+        self.assertEqual(calls[-2:], ["tested", "tuned"])
+        self.assertEqual(status["state"], "done")
+        self.assertIn("Vulkan with 1 of this computer's 32 CPU threads", status["message"])
+
+    def test_an_existing_engine_keeps_the_users_keep_loaded_choice(self):
+        calls, _, _ = self.run_setup(existing_unit=True)
+        self.assertEqual(calls[1], ("service", 65536, None))

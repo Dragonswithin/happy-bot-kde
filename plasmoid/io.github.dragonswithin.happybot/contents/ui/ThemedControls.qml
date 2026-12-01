@@ -12,7 +12,8 @@ QtObject {
         id: plate
         required property var control
         property var themeOwner: control.parent
-        readonly property var theme: Look.controlTheme(themeOwner, themeOwner ? themeOwner.Kirigami.Theme.highlightColor : Look.Kirigami.Theme.highlightColor)
+        // The owner's desktop accent; a control being torn down (no parent left) falls back to its own.
+        readonly property var theme: Look.controlTheme(themeOwner, themeOwner?.Kirigami?.Theme?.highlightColor ?? Kirigami.Theme.highlightColor)
         nativeLook: theme.nativeLook
         accent: theme.accent
         anchors.fill: parent

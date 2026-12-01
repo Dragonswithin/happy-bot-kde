@@ -20,7 +20,7 @@ Searching (``passages``, ``matches``): the worker returns the nearest passages; 
 its file is still inside a chosen folder, a regular single-link file, and unchanged since it was
 indexed. ``passages`` serves the chat's ``search_documents`` tool (``tools/document_search.py``)
 with the passage text; ``matches`` serves Find a file's documents found by their contents
-(``GET /search/documents``), one hit per file.
+(``GET /search/documents``), one hit per file, its snippet cleaned by ``instant_search.readable_snippet``.
 Without a local index, ``matches`` uses a connected LocalContext's hybrid search instead.
 
 Threading: one indexing thread at a time (``Index.lock`` guards its state); searches run the worker
@@ -41,7 +41,7 @@ from contextvars import copy_context
 from pathlib import Path
 
 from . import document_text, feature_runtime, semantic_model, system_monitor, tool_storage
-from .instant_search import extract_hits
+from .instant_search import extract_hits, readable_snippet
 from .network import is_local_address
 from .tool_roles import call_role
 from .runtime_paths import ensure_runtime_root
@@ -67,7 +67,6 @@ REFRESH_SECONDS = 6 * 3600
 RETRY_SECONDS = 10 * 60  # after a failed run, the next try (refresh_loop)
 ATTEMPTS = 3  # worker restarts in one run, and quick retries after failed runs
 ETA_AFTER_SECONDS = 20  # the time left is estimated once the pace has settled a little
-SNIPPET_CHARS = 160
 
 
 def validated(raw):
@@ -603,9 +602,7 @@ def matches(server, query, limit):
     hits = {}
     for item in passages(server.settings, query, limit * 4):
         if item["path"] not in hits:
-            snippet = " ".join(item["text"].split())
             hits[item["path"]] = {"location": item["path"], "title": item["title"], "kind": "file",
-                                  "source": "semantic", "snippet": snippet[:SNIPPET_CHARS]
-                                  + ("…" if len(snippet) > SNIPPET_CHARS else "")}
+                                  "source": "semantic", "snippet": readable_snippet(item["text"])}
     found = list(hits.values())[:limit]
     return found, bool(found)

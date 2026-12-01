@@ -12,7 +12,7 @@ import QtQuick
  * assistant (`assistantIcon`: the wand, or the robot mascot `robotIcon`
  * when the `useRobotMascot` setting is on), which icon stands for a search
  * hit, which kind of result it is and its heading (`hitGroup`,
- * `hitGroupTitle`, `groupHits`), which folder tells two same-named recent
+ * `hitGroupTitle`, `groupHits`), whether a search asks for photos (`asksForPhotos`), which folder tells two same-named recent
  * chips apart (`chipFolder`), how to show a path compactly, and the tint
  * used for cards. Pure
  * functions and constants only; no state and no requests. Registered as a
@@ -155,6 +155,13 @@ QtObject {
         return groups[hit.action ? hit.action.type : ""] || "applications";
     }
 
+    /** Whether a "Find a file" search asks for photos ("photos of the dog", "pictures from 2019", "videos last summer"):
+     *  only then are photos searched, since photo search always returns its nearest matches. English words, as
+     *  the photo search itself reads. */
+    function asksForPhotos(text) {
+        return /\b(photo|photos|picture|pictures|pic|pics|image|images|selfie|selfies|snapshot|snapshots|video|videos)\b/i.test(String(text || ""));
+    }
+
     /** The heading over a kind of result; `recent` for the empty bar's suggestions (`session.showingRecent`). */
     function hitGroupTitle(group, recent) {
         if (recent) {
@@ -163,6 +170,8 @@ QtObject {
             case "settings": return i18n("Recent settings");
             case "websites": return i18n("Recent websites");
             case "chats": return i18n("Recent chats");
+            case "answer": return i18n("Recent answers");
+            case "characters": return i18n("Recent characters");
             default: return i18n("Recent files");
             }
         }
@@ -206,7 +215,7 @@ QtObject {
             return [hit.shelf, hit.snippet].filter(part => !!part).join(" · ");
         }
         if (hit.kind === "photo") {  // when, where and who, from Immich
-            const taken = hit.taken ? Qt.formatDate(new Date(hit.taken.substring(0, 10) + "T12:00:00"), Locale.ShortFormat) : "";
+            const taken = hit.taken ? new Date(hit.taken.substring(0, 10) + "T12:00:00").toLocaleDateString(Qt.locale(), Locale.ShortFormat) : "";
             return [taken, hit.place, (hit.people || []).join(", ")].filter(part => !!part).join(" · ");
         }
         if (hit.kind === "link") {

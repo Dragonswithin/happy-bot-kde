@@ -193,6 +193,9 @@ def system_prompt(
         "open its page with open_settings_page and operate it with ui_snapshot and ui_press, or let the user "
         "finish there. Do not write configuration keys you are not sure exist. Never end or start plasmashell or KWin yourself; if the desktop shell "
         "really must be restarted, run: systemctl --user restart plasma-plasmashell.service",
+        "- When the user wants to see, browse or choose a wallpaper, call wallpaper_choices: they pick from "
+        "thumbnails with a click. Do not list wallpaper files or paths. For KDE's own picker or other wallpaper "
+        "kinds, open_settings_page kcm_wallpaper; call set_wallpaper yourself only for a picture they named.",
         "- A change is done only when you have seen that it took: the tool's result says so, or you read it back. "
         "If it did not take, say so plainly; never report success you have not checked.",
         "- Before installing anything for a desktop feature, check what this computer already has: KDE ships many "

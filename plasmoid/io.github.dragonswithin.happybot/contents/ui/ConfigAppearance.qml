@@ -19,8 +19,8 @@ import org.kde.plasma.plasmoid
  *
  * - Look and feel (the daemon's `ui` settings, src/happy_bot/ui_settings.py):
  *   the mascot or the wand, the floating Happy Bot's look (shortcut size, how faded while
- *   not in use, back to its corner), the popup's size, the start screen's
- *   buttons and their order (StartScreenButtons.qml), mascot motion and sounds.
+ *   not in use, back to its corner), the popup's size, resetting the start screen (its buttons
+ *   are chosen, moved and resized in its own edit mode, StartTiles.qml), mascot motion and sounds.
  *   They are read from `GET /health` and each change is saved
  *   at once with `POST /ui`, so the panel widget, which reads the same
  *   values, always matches the app.
@@ -162,13 +162,17 @@ KCM.SimpleKCM {
         SettingsSection {
             Layout.fillWidth: true
             enabled: page.ui !== null
-            title: i18n("Start screen")
+            title: i18n("Home")
             iconName: "view-grid"
-            description: i18n("Choose which buttons appear when Happy Bot opens. Use the arrows to change their order.")
+            description: i18n("Hold any button on Home to edit it: add or hide buttons and the greeting, drag them into place and drag a corner to resize.")
 
-            StartScreenButtons {
-                Layout.fillWidth: true
-                settingsPage: page
+            ThemedControls.Button {
+                objectName: "resetStartScreen"
+                text: i18n("Reset Home")
+                icon.name: "edit-reset"
+                onClicked: page.save({ start_screen: ["files", "web", "calculate", "help", "calendar"],
+                                       start_screen_places: {}, start_greeting: true, start_field: true,
+                                       start_model_picker: true, start_grid: [4, 4] })
             }
         }
 

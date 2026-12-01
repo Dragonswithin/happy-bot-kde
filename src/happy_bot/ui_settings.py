@@ -19,7 +19,7 @@ so the panel's popup looks and behaves like the app's. Only what concerns the pa
       "event_sounds": {...},       # independent enabled flag and robot theme per event
       "popup_width": 30,          # the popup's size, in grid units: width 20 to 70,
       "popup_height": 26,         #   height 12 to 50
-      "floating_docked": false,   # tuck the shortcut into a tab on the nearest side of the screen
+      "floating_docked": false,   # tuck the shortcut into a tab on the nearest edge of the screen (top and bottom too)
       "floating_size": 100,       # size of the floating shortcut as a percent of its theme size, 50 to 200
       "floating_opacity": 40,     # how visible the floating Happy Bot is while not in use, 15 to 100 percent
       "search_bookmarks": false,  # search results include browser bookmarks (browsers.py)
@@ -30,11 +30,31 @@ so the panel's popup looks and behaves like the app's. Only what concerns the pa
       "web_hidden": [],           # homepages excluded from its frequent sites
       "floating_x": -1,           # its place, logical pixels from the screen's top left;
       "floating_y": -1,           #   -1 = near the bottom right
-      "start_screen": ["files", "web", "help"],  # the start screen's buttons, in order (START_BUTTONS:
-                                  #   "files" Find a file, "web" Search the web, "help" Help with the app
-                                  #   in use, "system" System info, "tasks" Tasks, "pictures" Make a
-                                  #   picture (added when picture making is set up), off unless added);
+      "start_screen": ["files", "web", "calculate", "help", "calendar"],  # Home's buttons, in order (START_BUTTONS:
+                                  #   "files" Find a file, "web" Search the web, "calculate" Calculate
+                                  #   (sums, conversions, dates, characters), "help" Help with the app
+                                  #   in use, "calendar" the date and time (the calendar page), "quick"
+                                  #   Quick settings (volume, Wi-Fi, Bluetooth... and the power buttons),
+                                  #   "system" System info, "tasks" Tasks, "pictures" Make a
+                                  #   picture (added when picture making is set up), off unless added;
+                                  #   "mascot" an extra card with Happy Bot's picture, which does nothing
+                                  #   yet, off unless added);
                                   #   [] shows none
+      "start_grid": [4, 4],       # Home's grid, [columns, rows], each 1-MAX_GRID (cards keep one size:
+                                  #   a smaller grid makes Home narrower or shorter)
+      "start_field": True,        # Home's input box as a card on its grid (place in start_screen_places
+                                  #   as "field"); False hides it until the user types
+      "start_model_picker": True, # the model choice beside the input box on Home (chats always show it)
+      "start_greeting": True,     # the start screen's greeting (Happy Bot's picture and "How can I
+                                  #   help?"); hidden or shown again in edit mode
+      "start_screen_places": {},  # where each Home button sits: its id to
+                                  #   [column, row, columns, rows], wholly inside "start_grid" plus one
+                                  #   row for the input box, which does not count against it, gaps
+                                  #   allowed ({"calendar": [0, 0, 2, 2]}; "field" is the input box);
+                                  #   a button without one goes to the first free spot. Set in Home's
+                                  #   edit mode (hold a button down, StartTiles.qml)
+      "clock_zones": [],          # the calendar page's world clocks: up to MAX_CLOCK_ZONES time zone names
+                                  #   ("Asia/Tokyo"), added by city name there (calendar_routes.py)
       "imported": []              # which copies ("panel", "app") have handed over their old Plasma
     }                             #   settings, so each does that only once (widget main.qml)
 
@@ -52,6 +72,7 @@ Appearance page), so it is not kept here.
 
 from __future__ import annotations
 
+import zoneinfo
 from typing import Any
 
 from . import web_preferences
@@ -72,9 +93,15 @@ UI_DEFAULTS: dict[str, Any] = {
     "floating_popup_x": -1, "floating_popup_y": -1,
     "web_pins": [], "web_hidden": [],
     "floating_docked": False, "floating_size": 100, "floating_opacity": 40, "floating_x": -1, "floating_y": -1,
-    "first_run_skipped": False, "imported": [], "start_screen": ["files", "web", "help"],
+    "first_run_skipped": False, "imported": [], "start_screen": ["files", "web", "calculate", "help", "calendar"],
+    "start_screen_places": {}, "start_greeting": True, "start_field": True, "start_model_picker": True,
+    "start_grid": [4, 4], "clock_zones": [],
 }
-START_BUTTONS = ("files", "web", "help", "system", "tasks", "pictures")
+START_BUTTONS = ("files", "web", "calculate", "help", "calendar", "quick", "system", "tasks", "pictures", "mascot")
+# Home's input box has a place on the grid too, shown by "start_field" rather than listed in "start_screen".
+HOME_CARDS = (*START_BUTTONS, "field")
+MAX_CLOCK_ZONES = 4
+MAX_GRID = 4  # Home's grid is at most 4 × 4 cells (StartTiles.qml `largestGrid`); a button fits inside it
 ROBOT_STYLES = ("pip", "rivet", "orbit", "watt", "pixel", "sprig", "nixie", "sprocket", "sonar", "dotty")
 UI_RANGES: dict[str, tuple[int, int]] = {
     "popup_width": (20, 70), "popup_height": (12, 50), "floating_opacity": (15, 100), "floating_size": (50, 200),
@@ -85,7 +112,8 @@ UI_RANGES: dict[str, tuple[int, int]] = {
 SOUND_THEMES = (*ROBOT_STYLES, "wand")
 WAND_ICON = "tools-wizard"
 MASCOT_ICON = "io.github.dragonswithin.happybot"
-RETIRED_UI_KEYS = ("instant_search", "instant_min_chars", "instant_delay_ms", "instant_results")
+# "start_screen_sizes" lived briefly on 2026-11-30, before buttons had places ("start_screen_places").
+RETIRED_UI_KEYS = ("instant_search", "instant_min_chars", "instant_delay_ms", "instant_results", "start_screen_sizes")
 COPIES = ("panel", "app")
 
 
@@ -160,6 +188,26 @@ def validate_ui(raw: Any) -> dict[str, Any]:
     if (not isinstance(buttons, list) or any(item not in START_BUTTONS for item in buttons)
             or len(set(buttons)) != len(buttons)):
         raise UiSettingsError(f"'ui': 'start_screen' must list some of {', '.join(START_BUTTONS)}, each once")
+    grid = ui["start_grid"]
+    if (not isinstance(grid, list) or len(grid) != 2
+            or any(isinstance(cells, bool) or not isinstance(cells, int) or not 1 <= cells <= MAX_GRID for cells in grid)):
+        raise UiSettingsError(f"'ui': 'start_grid' must be [columns, rows], each 1-{MAX_GRID}")
+    columns, rows = grid
+    places = ui["start_screen_places"]
+    if not isinstance(places, dict) or any(
+            button not in HOME_CARDS or not isinstance(place, list) or len(place) != 4
+            or any(isinstance(cells, bool) or not isinstance(cells, int) for cells in place)
+            or not 1 <= place[2] <= columns or not 1 <= place[3] <= rows
+            # The input box does not count against the grid: while it shows there is one row more.
+            or not 0 <= place[0] <= columns - place[2] or not 0 <= place[1] <= rows + 1 - place[3]
+            or (button == "field" and place[3] != 1)
+            for button, place in places.items()):
+        raise UiSettingsError(f"'ui': 'start_screen_places' must map Home's buttons to [column, row, columns, rows] "
+                              f"inside its {columns} × {rows} grid (and the input box's row), the input box one row tall")
+    zones = ui["clock_zones"]
+    if (not isinstance(zones, list) or len(zones) > MAX_CLOCK_ZONES or len(set(zones)) != len(zones)
+            or any(not isinstance(zone, str) or zone not in zoneinfo.available_timezones() for zone in zones)):
+        raise UiSettingsError(f"'ui': 'clock_zones' must list up to {MAX_CLOCK_ZONES} time zone names, each once")
     imported = ui["imported"]
     if not isinstance(imported, list) or any(item not in COPIES for item in imported):
         raise UiSettingsError(f"'ui': 'imported' may only list {', '.join(COPIES)}")
@@ -170,6 +218,7 @@ def validate_ui(raw: Any) -> dict[str, Any]:
     if pins.keys() & hidden.keys():
         raise UiSettingsError("'ui': a site cannot be both pinned and hidden")
     return {**ui, "imported": sorted(set(imported)), "start_screen": list(buttons),
+            "start_screen_places": {button: list(place) for button, place in places.items()}, "start_grid": list(grid),
             "web_pins": list(pins.values()), "web_hidden": list(hidden.values())}
 
 

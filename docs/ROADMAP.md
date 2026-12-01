@@ -512,8 +512,9 @@ dismissal for both surfaces until the condition clears or the daemon restarts.
 The floating shortcut has its own size control under Appearance. At 100%
 it uses the desktop theme's usual size. The range is 50% to 200%.
 With **Dock to screen edge** on, a small tab marks its position on the
-nearest left or right edge. Hover reveals the shortcut. Clicking it opens
-the assistant, and dragging it changes the side or height. Dragging the open
+nearest left or right edge, or on the top or bottom edge when it is dragged
+close to one (since 2026-11-30). Hover reveals the shortcut. Clicking it opens
+the assistant, and dragging it changes the edge or its place along it. Dragging the open
 assistant by an empty area saves its position separately for the panel and
 floating shortcut.
 
@@ -995,7 +996,14 @@ services over), so the desktop's permission dialog and "Remote Control
 Started" notice name Happy Bot instead of "an unidentifiable application"
 (the maintainer's choice, 2026-11-30). And a consent request left unanswered
 for two minutes is now withdrawn, closing its dialog, where it used to stay
-open with nothing waiting for the answer.
+open with nothing waiting for the answer. A second round of checks the same
+day (the finder, its calculator, instant commands) dropped garbled previews
+of PDFs whose bytes an index stored as text, and led to the maintainer's
+reshaping of the app's finder: maths, characters and instant commands left
+"Find a file" for a new start-screen "Calculate" page and, for commands, the
+start screen itself (Enter runs one at once, after a line saying so); photos
+show there only when the text asks for them. The panel bar keeps everything,
+as the launcher does (`quick_results.SCOPES`).
 
 **Later.** Native providers, broker-backed privileged actions, packaging
 (AUR, KDE Store), non-stdio MCP transports. The full feature backlog and
@@ -2152,8 +2160,9 @@ Findings:
   programs (not full System Monitor parity), buttons that can be switched
   on and off and reordered, and one row of smaller squares for four or more.
   The setting is `ui.start_screen` (`ui_settings`, default the three
-  buttons before, so System info is opt-in), edited by
-  StartScreenButtons.qml on the Appearance page. The start screen uses
+  buttons before, so System info is opt-in), edited since 2026-11-30 in
+  the start screen's own edit mode (StartTiles.qml, which also sets
+  `ui.start_screen_places` and `ui.start_greeting`). The start screen uses
   three columns, four once there are four or more buttons, so fewer buttons
   leave room rather than stretching wide.
 - System info (`system_monitor`, `system_routes`, SystemInfoView.qml):

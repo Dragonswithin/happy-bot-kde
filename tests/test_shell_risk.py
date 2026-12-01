@@ -165,6 +165,16 @@ class ShellRiskTests(unittest.TestCase):
         self.assertEqual(classify_command("echo x > definitely-not-an-existing-file-xyz.txt")[0], "change")
         self.assertEqual(os.path.isabs(os.path.expanduser("~")), True)
 
+    def test_find_with_escaped_brackets_is_a_read(self) -> None:
+        # A local model's wallpaper search, 2026-11-30: stripping a subshell's brackets cut "\\)" to a lone
+        # backslash, and the command was refused as unreadable ("danger") instead of read.
+        command = ("find /usr/share/wallpapers ~/Pictures/Wallpapers 2>/dev/null -maxdepth 2 "
+                   "\\( -iname '*.jpg' -o -iname '*.png' \\) | head -n 60")
+        self.assertEqual(classify_command(command, "/home/u"), ("read", ""))
+        self.assertEqual(classify_command("find . \\( -name a \\) -delete", "/home/u")[0], "danger")
+        self.assertEqual(classify_command("(rm -rf /tmp/x)", "/home/u")[0], "danger")  # a subshell still counts
+        self.assertEqual(classify_command("{ ls; }", "/home/u"), ("read", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

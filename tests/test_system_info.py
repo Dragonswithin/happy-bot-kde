@@ -158,7 +158,7 @@ class RouteTests(unittest.TestCase):
 
 class StartScreenSettingTests(unittest.TestCase):
     def test_buttons_default_to_the_three_and_system_info_is_opt_in(self) -> None:
-        self.assertEqual(ui_settings.validate_ui({})["start_screen"], ["files", "web", "help"])
+        self.assertEqual(ui_settings.validate_ui({})["start_screen"], ["files", "web", "calculate", "help", "calendar"])
         self.assertEqual(ui_settings.validate_ui({"start_screen": ["system", "files"]})["start_screen"], ["system", "files"])
         self.assertEqual(ui_settings.validate_ui({"start_screen": []})["start_screen"], [])
         for bad in (["weather"], ["files", "files"], "files", None):

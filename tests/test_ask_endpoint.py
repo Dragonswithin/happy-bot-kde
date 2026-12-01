@@ -408,6 +408,21 @@ class AskEndpointTests(unittest.TestCase):
                 response.read()
             self.assertEqual([call.args[1] for call in play.call_args_list], ["background"])
 
+    def test_a_long_turn_notifies_only_when_its_chat_is_not_on_screen(self) -> None:
+        # The maintainer, 2026-11-30: the notification covered the answer they were reading in the app.
+        self.configure()
+        clock = iter(range(0, 10_000, 1000))  # every reading is 1000 s later: every turn is "long"
+        with mock.patch("happy_bot.ask_stream.time.monotonic", side_effect=lambda: next(clock)), \
+                mock.patch("happy_bot.ask_stream.notify_finished") as notify, mock.patch("happy_bot.sounds.play") as play:
+            self.model.replies.append(chunks_for("First"))
+            conversation = self.ask("hello")[0]["conversation_id"]
+            self.assertEqual(notify.call_count, 1)  # nobody was watching
+            self.assertEqual(self.call("POST", "/chat/viewing", {"client": "app", "conversation": conversation})["ok"], True)
+            self.model.replies.append(chunks_for("Second"))
+            self.ask("again", conversation)
+            self.assertEqual(notify.call_count, 1)  # the chat was on screen: the sound only
+            self.assertIn("complete", [call.args[1] for call in play.call_args_list])
+
     def test_broken_tool_server_is_a_warning_and_the_turn_still_runs(self) -> None:
         self.configure()
         settings = self.call("GET", "/settings")["settings"]

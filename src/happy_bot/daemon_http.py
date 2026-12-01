@@ -38,7 +38,7 @@ endpoint does lives in ``daemon_routes`` (the offline library's in
 ``offline_routes``, System info's in ``system_routes``, the
 large-downloads folder's in ``storage_routes``, photo search's in
 ``photo_routes``, making pictures in ``picture_routes``, the office suite in ``office_routes`` and calendar, contacts and
-mail in ``pim_routes``, merged into
+mail in ``pim_routes``, the chat's wallpaper picker in ``wallpaper_routes``, which chat is on screen in ``chat_view``, the local engine's tuning in ``engine_tuning``, the date and time page's in ``calendar_routes``, the quick settings and power buttons in ``quick_settings``, merged into
 ``ROUTES``; the picture store is pruned to ``history_days`` at start); this module only authenticates,
 parses and dispatches. The one exception in shape is ``POST /ask``, which
 answers with a server-sent event stream (``text/event-stream``, one
@@ -100,6 +100,11 @@ from .pim_routes import ROUTES as PIM_ROUTES, RadicaleJob
 from .routine_routes import ROUTES as ROUTINE_ROUTES
 from .home_routes import ROUTES as HOME_ROUTES, HomeAssistantJob
 from .hands_free_routes import ROUTES as HANDS_FREE_ROUTES, HandsFreeJob
+from .wallpaper_routes import ROUTES as WALLPAPER_ROUTES
+from .chat_view import ROUTES as CHAT_VIEW_ROUTES, ChatView
+from .engine_tuning import ROUTES as TUNING_ROUTES, TuneJob
+from .calendar_routes import ROUTES as CALENDAR_ROUTES
+from .quick_settings import ROUTES as QUICK_SETTINGS_ROUTES
 from .mcp_client import McpManager
 from .krunner_bridge import KRunnerBridge
 from .permissions import ApprovalBroker
@@ -118,7 +123,8 @@ from .runtime_paths import (
 SCHEMA = "happy_bot_daemon.v1"
 ROUTES = {**CORE_ROUTES, **LIBRARY_ROUTES, **SYSTEM_ROUTES, **STORAGE_ROUTES, **PHOTO_ROUTES,
           **PICTURE_ROUTES, **OFFICE_ROUTES, **PIM_ROUTES, **ROUTINE_ROUTES, **HOME_ROUTES,
-          **HANDS_FREE_ROUTES}
+          **HANDS_FREE_ROUTES, **WALLPAPER_ROUTES, **CHAT_VIEW_ROUTES,
+          **TUNING_ROUTES, **CALENDAR_ROUTES, **QUICK_SETTINGS_ROUTES}
 MAX_BODY_BYTES = 2_000_000
 
 
@@ -226,6 +232,8 @@ class AssistantServer(ThreadingHTTPServer):
         self.approvals = ApprovalBroker()
         self.reader = read_aloud.Reader(self.runtime_dir)
         self.voice = voice.Listener(self.runtime_dir, self.activity.set_recording)
+        self.engine_tuning = TuneJob()  # the local engine's CPU threads, measured (engine_tuning.py)
+        self.chat_view = ChatView()  # which chat a Happy Bot window shows (chat_view.py), for notify_finished
         self.selection = selection_fix.SelectionNote()  # "Fix selected text": noted when its shortcut is pressed
         from .local_chat import StarterJob
         from .semantic_search import Index

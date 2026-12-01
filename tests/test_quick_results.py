@@ -88,6 +88,24 @@ class QuickResultTests(unittest.TestCase):
         self.assertEqual([item["action"]["type"] for item in quick_results.gather("6*7")], ["copy"])
         self.assertEqual(quick_results.gather("k"), [])
 
+    def test_each_scope_keeps_only_its_own_kinds(self) -> None:
+        kinds = lambda text, scope: [item["action"]["type"] for item in quick_results.gather(text, scope=scope)]
+        self.assertEqual(kinds("6*7", "files"), [])  # Find a file: no answers
+        self.assertEqual(kinds("timer 5m", "files"), [])  # nor commands
+        self.assertEqual(kinds("kate", "files"), ["launch"])
+        self.assertEqual(kinds("6*7", "calculate"), ["copy"])
+        self.assertEqual(kinds("kate", "calculate"), [])  # the Calculate page starts no programs
+        self.assertIn("character", kinds("euro sign", "calculate"))
+        self.assertEqual(kinds("timer 5m", "commands"), ["command"])
+        self.assertEqual(kinds("6*7", "commands"), [])
+        self.assertEqual(kinds("kate", "commands"), [])
+        self.assertEqual(kinds("6*7", "start"), ["copy"])  # the start screen: answers, characters and commands
+        self.assertEqual(kinds("timer 5m", "start"), ["command"])
+        self.assertIn("character", kinds("euro sign", "start"))
+        self.assertEqual(kinds("kate", "start"), ["launch"])  # applications too, but no settings, chats or files
+        with self.assertRaises(ValueError):
+            quick_results.gather("kate", scope="everything")
+
     def test_activation_starts_the_right_program_and_refuses_odd_targets(self) -> None:
         started = []
         with mock.patch.object(quick_results, "_start", side_effect=started.append), \

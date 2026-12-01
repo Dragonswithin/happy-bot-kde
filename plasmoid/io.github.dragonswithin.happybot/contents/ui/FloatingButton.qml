@@ -16,8 +16,13 @@ import org.kde.layershell as LayerShell
  * is. main.qml creates it when Happy Bot runs as its own app; it needs
  * neither the panel icon nor the panel bar.
  *
- * In edge-docked mode it rests as a narrow tab on the nearer side of the
- * screen. Hover reveals the shortcut and dragging it chooses its new side.
+ * In edge-docked mode it rests as a narrow tab on an edge of the screen
+ * (`dockEdge`): the nearer side, or the top or bottom when the button sits
+ * within `edgeZone` of that edge and nearer to it than to a side (`edgeFor`),
+ * so a shortcut saved away from the top and bottom keeps docking on a side.
+ * On the top or bottom the tab lies along the edge and the shortcut slides
+ * down or up out of it. Hover reveals the shortcut and dragging it chooses its
+ * new edge.
  *
  * It is a layer-shell surface (LayerShellQt, the protocol Plasma's own
  * panels use) on the "top" layer: above ordinary windows, below full-screen
@@ -42,6 +47,12 @@ import org.kde.layershell as LayerShell
  * main.qml answers with `close`). The view's signals are re-emitted
  * unchanged, like ResultsPopup.qml's, so main.qml treats either the same;
  * `dismissed` is emitted whenever it closes.
+ *
+ * It is the app's whole interface, so it never stays hidden: the compositor
+ * closes a layer-shell surface whose screen goes away or is re-created (a
+ * remote session changing the resolution, a monitor unplugged), and Qt then
+ * hides the window. `reshow` shows it again shortly after, which gives it a
+ * new surface on a screen that remains.
  */
 PositionedWindow {
     id: floating
@@ -71,7 +82,11 @@ PositionedWindow {
     readonly property bool growLeft: placedX + size / 2 > screenWidth / 2
     readonly property bool growUp: placedY + size / 2 > screenHeight / 2
     readonly property bool docked: session.ui.floating_docked === true
-    readonly property int shortcutX: docked ? (growLeft ? screenWidth - size : 0) : placedX
+    readonly property int edgeZone: Kirigami.Units.gridUnit * 2  // how near the top or bottom docks there
+    readonly property string dockEdge: edgeFor(placedX, placedY)
+    readonly property bool horizontalDock: docked && (dockEdge === "top" || dockEdge === "bottom")
+    readonly property int shortcutX: docked && !horizontalDock ? (dockEdge === "right" ? screenWidth - size : 0) : placedX
+    readonly property int shortcutY: horizontalDock ? (dockEdge === "bottom" ? screenHeight - size : 0) : placedY
     readonly property int tabWidth: Math.min(size, 8)
     readonly property int tabHeight: Math.min(48, Math.round(size * 2 / 3))
     property bool dockHovered: false
@@ -83,8 +98,8 @@ PositionedWindow {
     // Grow the input surface once on entry, then slide the face within it. At rest
     // the native surface is only the tab, so nearby application controls receive clicks.
     readonly property bool tabOnly: docked && dockSlide === 0 && !dockHovered && !expanded
-    readonly property int closedWidth: tabOnly ? tabWidth : size
-    readonly property int closedHeight: tabOnly ? tabHeight : size
+    readonly property int closedWidth: tabOnly ? (horizontalDock ? tabHeight : tabWidth) : size
+    readonly property int closedHeight: tabOnly ? (horizontalDock ? tabWidth : tabHeight) : size
 
     // 0 closed, 1 open; animated, so the field slides out of the button.
     property real reveal: expanded ? 1 : 0
@@ -119,6 +134,17 @@ PositionedWindow {
         return Math.max(0, Math.min(screenHeight - size, value));
     }
 
+    /** The edge a docked button at `x`, `y` rests on: "top" or "bottom" when it is within `edgeZone` of that
+     *  edge and nearer to it than to a side, else "left" or "right", whichever is nearer. The zone is a fixed
+     *  distance, not the button's size, so a large shortcut saved below the top keeps its side. */
+    function edgeFor(x, y) {
+        const left = x, right = screenWidth - size - x, top = y, bottom = screenHeight - size - y;
+        const vertical = Math.min(top, bottom);
+        if (vertical < Math.min(left, right) && vertical <= edgeZone)
+            return top <= bottom ? "top" : "bottom";
+        return left <= right ? "left" : "right";
+    }
+
     /** Where the window goes for its current size: the button's corner stays put. */
     function layout() {
         if (mouse.dragging || view.windowMoveInProgress) {
@@ -134,7 +160,12 @@ PositionedWindow {
             placeResizedPopup(openHeight, growLeft ? fullWidth - target : 0, extra, target);
             return;
         }
-        const top = placedY + Math.round((size - closedHeight) / 2);
+        if (horizontalDock) {
+            // Along the top or bottom edge, centred on the button.
+            place(shortcutX + Math.round((size - closedWidth) / 2), dockEdge === "bottom" ? screenHeight - height : 0);
+            return;
+        }
+        const top = shortcutY + Math.round((size - closedHeight) / 2);
         place(growLeft ? shortcutX + size - width : shortcutX, growUp ? top + closedHeight - height : top);
     }
 
@@ -143,7 +174,7 @@ PositionedWindow {
         // extending to its left, whether the list is open now or opens later.
         const contentWidth = Math.min(screenWidth, view.mainWidth);
         const left = growLeft ? shortcutX + size - contentWidth : shortcutX;
-        const top = growUp ? placedY + size - openHeight : placedY;
+        const top = growUp ? shortcutY + size - openHeight : shortcutY;
         anchorPopup(popupPosition.x >= 0 ? popupPosition.x : left,
                     popupPosition.y >= 0 ? popupPosition.y : top, openHeight);
     }
@@ -217,13 +248,51 @@ PositionedWindow {
                                                       : LayerShell.Window.KeyboardInteractivityNone
 
     Component.onCompleted: layout()
+    onVisibleChanged: if (!visible) reshow.restart()
     onSizeChanged: layout()
+
+    // Waits for Qt to finish moving the window off a removed screen before asking for a new surface.
+    Timer {
+        id: reshow
+        interval: 250
+        onTriggered: if (!floating.visible) {
+            floating.visible = true;
+            floating.layout();
+        }
+    }
     onWidthChanged: layout()
+    // Home's width follows the columns its cards use (ResultsView.qml `mainWidth`); opened towards the left
+    // from the button, the window keeps its edge by the button when that changes, as it does when it opens.
+    property int lastMainWidth: view.mainWidth
+    Connections {
+        target: view
+        function onMainWidthChanged() {
+            const change = view.mainWidth - floating.lastMainWidth;
+            floating.lastMainWidth = view.mainWidth;
+            // Only beside the button: a window the user dragged somewhere keeps its left edge there.
+            if (!floating.expanded || !floating.growLeft || floating.popupPosition.x >= 0 || change === 0)
+                return;
+            floating.resizeOrigin = Qt.point(floating.resizeOrigin.x - change, floating.resizeOrigin.y);
+            floating.layout();
+        }
+    }
     // The conversation list grows the window on its left, so the chat itself stays put.
     leftExtra: expanded ? view.sidebarShownWidth : 0
+    // Its right edge stays put while it opens towards the left and once open (the list only grows it on the
+    // left), so anchor it there and the list sliding out does not flicker (PositionedWindow.qml).
+    keepRightEdge: expanded && (growLeft || reveal >= 1)
     onLeftExtraChanged: layout()
     onHeightChanged: layout()
     onOpenHeightChanged: {
+        if (!expanded)
+            return;
+        layout();
+        // Which edge stays put is decided once the change is complete: a page opening can change the height
+        // (Home's input box band reappearing) before `fullSizeTool` has caught up, and anchoring on that
+        // in-between height grew the window from the wrong edge.
+        Qt.callLater(floating.settleOpenHeight);
+    }
+    function settleOpenHeight() {
         if (!expanded)
             return;
         if (view.fullSizeTool)
@@ -236,6 +305,8 @@ PositionedWindow {
     onGrowLeftChanged: layout()
     onGrowUpChanged: layout()
     onPlacedYChanged: layout()
+    onShortcutYChanged: layout()
+    onDockEdgeChanged: layout()
     // A click anywhere else takes focus away: close, as the panel popup does; not while `holdOpen`
     // (the application is briefly made active for a "Help with …" screenshot).
     readonly property bool holdOpen: session.capturing || view.windowPinned || openChoosers > 0
@@ -265,7 +336,6 @@ PositionedWindow {
             height: Math.min(implicitHeight, floating.screenHeight)
             useRobotMascot: floating.useRobotMascot
             fieldAtBottom: floating.growUp
-            backAtTop: view.fullSizeTool && !floating.popupGrowsUp
             selectedIndex: floating.selectedIndex
             widthInGridUnits: floating.widthInGridUnits
             heightInGridUnits: floating.heightInGridUnits
@@ -300,8 +370,11 @@ PositionedWindow {
         Item {
             width: floating.size
             height: width
-            x: Math.round((floating.growLeft ? 1 : -1) * (1 - floating.dockSlide) * width)
-            y: Math.round((parent.height - height) / 2)
+            // Slides out of its edge: sideways from a side, down from the top, up from the bottom.
+            x: floating.horizontalDock ? Math.round((parent.width - width) / 2)
+                : Math.round((floating.growLeft ? 1 : -1) * (1 - floating.dockSlide) * width)
+            y: Math.round((parent.height - height) / 2 + (floating.horizontalDock
+                ? (floating.dockEdge === "top" ? -1 : 1) * (1 - floating.dockSlide) * height : 0))
             visible: floating.dockSlide > 0
             opacity: mouse.containsMouse || mouse.pressed || floating.busy || floating.activity.recording ? 1 : floating.idleOpacity
 
@@ -349,10 +422,13 @@ PositionedWindow {
         }
 
         Rectangle {
-            width: floating.tabWidth * 2
-            height: floating.tabHeight
-            x: floating.growLeft ? parent.width - floating.tabWidth : -floating.tabWidth
-            anchors.verticalCenter: parent.verticalCenter
+            objectName: "dockTab"
+            width: floating.horizontalDock ? floating.tabHeight : floating.tabWidth * 2
+            height: floating.horizontalDock ? floating.tabWidth * 2 : floating.tabHeight
+            x: floating.horizontalDock ? Math.round((parent.width - width) / 2)
+                : floating.growLeft ? parent.width - floating.tabWidth : -floating.tabWidth
+            y: !floating.horizontalDock ? Math.round((parent.height - height) / 2)
+                : floating.dockEdge === "bottom" ? parent.height - floating.tabWidth : -floating.tabWidth
             radius: floating.tabWidth
             visible: floating.docked && floating.dockSlide < 1
             opacity: (1 - floating.dockSlide) * (mouse.containsMouse || floating.activity.recording ? 1 : floating.idleOpacity)
@@ -404,7 +480,7 @@ PositionedWindow {
 
             onPressed: event => {
                 pressedAt = screenPoint(event);
-                dragOrigin = Qt.point(floating.shortcutX, floating.placedY);
+                dragOrigin = Qt.point(floating.shortcutX, floating.shortcutY);
                 dragging = false;
             }
             onPositionChanged: event => {
@@ -426,9 +502,13 @@ PositionedWindow {
                 if (!containsMouse) tuckDelay.restart();
                 if (dragging) {
                     dragging = false;
-                    const right = currentX + floating.size / 2 > floating.screenWidth / 2;
-                    const snapX = right ? floating.screenWidth - floating.size : 0;
-                    floating.place(floating.docked ? snapX : currentX, currentY);
+                    if (floating.docked) {  // onto the edge it was dropped nearest (see `edgeFor`)
+                        const edge = floating.edgeFor(currentX, currentY);
+                        floating.place(edge === "left" ? 0 : edge === "right" ? floating.screenWidth - floating.size : currentX,
+                                       edge === "top" ? 0 : edge === "bottom" ? floating.screenHeight - floating.size : currentY);
+                    } else {
+                        floating.place(currentX, currentY);
+                    }
                     floating.moved(currentX, currentY);
                 } else if (event.button === Qt.RightButton) {
                     floating.menuRequested();

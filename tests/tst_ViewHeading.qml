@@ -135,7 +135,7 @@ Item {
             view.fieldAtBottom = data.saved;
             session.history = data.saved ? [{ id: "a", title: "Saved chat", updated: 0 }] : [];
             const width = view.width;
-            compare(heading.text, "Start screen");
+            compare(heading.text, "Home");
             const surface = view.gradient;
             verify(surface !== null);
             tryVerify(() => !!button(view, data.text));
@@ -153,7 +153,7 @@ Item {
             verify(position.x < Kirigami.Units.gridUnit * 2);
             verify(position.y + back.height >= view.height - Kirigami.Units.gridUnit * 1.5);
             mouseClick(back);
-            tryCompare(heading, "text", "Start screen");
+            tryCompare(heading, "text", "Home");
         }
 
         function test_backgroundDragsButControlsStayClickable() {
@@ -234,6 +234,7 @@ Item {
             session.applyEvent({type: "context_usage", model: "Local", used: 3700, estimated: false});
             verify(meter.nearLimit);
             verify(meter.detail.includes("Provider reported"));
+            wait(0);  // the input box, just moved into Home's card, takes its focus back first
             meter.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);
             verify(meter.checked);
@@ -270,7 +271,7 @@ Item {
             compare(session.taskPayload.text.toLowerCase(), "e");
             tryVerify(() => button(view, "Back").visible);
             mouseClick(button(view, "Back"));
-            tryCompare(heading, "text", "Start screen");
+            tryCompare(heading, "text", "Home");
         }
 
         function test_systemInfoOpensCardsThenDetails() {
@@ -363,7 +364,7 @@ Item {
             mouseClick(button(view, "Back"));
             tryCompare(hardware, "visible", true);
             mouseClick(button(view, "Back"));
-            tryCompare(heading, "text", "Start screen");
+            tryCompare(heading, "text", "Home");
         }
 
         function test_articleAndSelection() {
@@ -394,7 +395,7 @@ Item {
             view.popupHidden();
             view.prepareOpen(Date.now());
             verify(!pin.checked);
-            compare(heading.text, "Start screen");
+            compare(heading.text, "Home");
         }
 
         function test_closeButtonThenImmediateReopenStartsFresh() {
@@ -406,7 +407,7 @@ Item {
             view.closingPopup();
             view.popupHidden();
             view.prepareOpen(view.hiddenAt + 1);
-            compare(heading.text, "Start screen");
+            compare(heading.text, "Home");
             verify(!view.sidebarVisible);
             compare(view.inputText, "");
             view.resumeChat("last");
@@ -423,10 +424,10 @@ Item {
             wait(250);
             const drawer = findChild(view, "conversationDrawer");
             tryCompare(drawer, "reveal", 1, 2000);
-            // The drawer stays inside the window's 1-pixel border, and ends where the chat starts.
+            // The drawer stays inside the window's 1-pixel border and a small gap, and ends where the chat starts.
             verify(view.border.width >= 1);
-            compare(drawer.x, view.border.width);
-            compare(drawer.x + drawer.width, view.sidebarShownWidth);
+            compare(drawer.mapToItem(view, 0, 0).x, view.border.width + view.drawerGap);
+            compare(drawer.mapToItem(view, drawer.width, 0).x, view.sidebarShownWidth);
             const row = findChild(view, "conversation-pics");
             verify(row.pictures);
             compare(row.Accessible.name, "Pictures: a fox in snow");
@@ -459,7 +460,7 @@ Item {
             compare(view.inputText, "And the second disk?");
             view.hiddenAt = 5000;
             view.prepareOpen(36000);
-            compare(heading.text, "Start screen");
+            compare(heading.text, "Home");
             compare(view.inputText, "");
             waitForRendering(view);
             mouseClick(button(view, "Show conversations"));
@@ -472,7 +473,7 @@ Item {
             const back = findChild(view, "assistantBack");
             verify(back.visible);
             mouseClick(back);
-            compare(heading.text, "Start screen");
+            compare(heading.text, "Home");
             verify(!back.visible);
             verify(!view.sidebarVisible);
             compare(session.entries.count, 1);
@@ -556,7 +557,7 @@ Item {
             compare(heading.text, "Storage check");
             mouseClick(button(view, "Show conversations"));
             mouseClick(findChild(view, "assistantBack"));
-            compare(heading.text, "Start screen");
+            compare(heading.text, "Home");
             verify(!view.sidebarVisible);
             compare(view.width, compactWidth);
         }

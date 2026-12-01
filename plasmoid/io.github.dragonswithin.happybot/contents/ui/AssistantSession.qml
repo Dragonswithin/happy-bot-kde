@@ -89,22 +89,33 @@ import QtQuick
  *
  * Searching: `search(text)` looks up what is on this computer, with no
  * model. main.qml decides when (typing in the panel's search bar, or in
- * the popup's file finder). It asks the daemon for quick results (`/quick`: answers,
- * installed applications, settings pages, saved conversations;
+ * the popup's finders). It asks the daemon for quick results (`/quick`: answers,
+ * installed applications, settings pages, saved conversations; narrowed by `scope`
+ * for each finder, src/happy_bot/quick_results.py `SCOPES`;
  * `quickHits`) and for at most `searchLimit` file matches (`/search`;
  * `fileHits`) at once; `hits` is both, each kind together in the order
  * they are listed under their headings, applications first
- * (`Look.groupHits`). The popup has two finders, opened from its welcome
+ * (`Look.groupHits`). The popup has three finders, opened from its welcome
  * screen by `startFinding(kind)` until `stopFinding` (`finder` says which,
- * `finding` whether one is open): "Find a file" ("files") searches the
- * same way as the panel bar, and also asks for the documents whose contents
+ * `finding` whether one is open): "Find a file" ("files") searches as the
+ * panel bar does without answers, characters or instant commands, and also asks for the documents whose contents
  * match (`/search/documents`, from 3 characters, when a document index is
  * set up): they join `fileHits` after the filename matches as they arrive,
  * each file once, with the matching passage as its snippet. With photo search
- * set up (`photosReady`) it also asks for photos (`/photos/search`): from the
+ * set up (`photosReady`), and text that asks for photos (`Look.asksForPhotos`:
+ * "photos of the dog"), it also asks for photos (`/photos/search`): from the
  * user's Immich, by what they show or who is in them, or from Happy Bot's own
  * photo search, by date, place, camera and folder (`photoHits`), under their
- * own heading with thumbnails. "Search the web" ("web") opens with pinned and
+ * own heading with thumbnails. "Calculate" ("calculate") asks only for answers
+ * and characters (no file, document or photo search); choosing one copies it
+ * and adds it to `recentAnswers`, which the empty page shows instead of recent
+ * items. On the start screen (`onStartScreen`), `matchStart` looks up the typed
+ * text (`/quick?scope=start`, kept in `startMatch` for the welcome): an instant
+ * command, which main.qml runs on Enter instead of asking the assistant, and
+ * an answer or characters, shown right away (Enter then opens the Calculate
+ * page with the text), and matching applications (Enter starts the first when
+ * the text is the start of its name).
+ * "Search the web" ("web") opens with pinned and
  * frequent sites and submitted searches from /web/start. As you type it shows matching
  * bookmarks and visited websites (`/quick`, only those kinds) and web pages
  * from the user's web search tool (`/search/web`, from `WEB_MIN_CHARS`
@@ -270,13 +281,16 @@ Item {
         robot_mascot: true, robot_style: "pip", mascot_animations: true, mascot_nudges: true, robot_sounds: false,
         popup_width: 30, popup_height: 26,
         floating_docked: false, floating_size: 100, floating_opacity: 40, floating_x: -1, floating_y: -1,
-        imported: [], start_screen: ["files", "web", "help"]
+        imported: [], start_screen: ["files", "web", "calculate", "help", "calendar"], start_screen_places: {},
+        start_greeting: true
     })
     property var nudges: []  // Active conditions from the shared icon activity stream.
     property bool showingTasks: false
     property bool showingPictures: false  // the start screen's "Make a picture" page (MakePicture.qml)
     property string pictureSession: ""  // the picture session it shows ("" for a new one; picture_sessions.py)
     property bool showingSystem: false  // the start screen's System info view is shown (SystemInfoView.qml)
+    property bool showingCalendar: false  // the start screen's date and time page is shown (CalendarView.qml)
+    property bool showingQuickSettings: false  // the start screen's quick settings are shown (QuickSettings.qml)
     property bool uiLoaded: false
     // Talking: the microphone button shows when the user switched voice on and set a speech service
     // (`voice` in /health); `listening` while the daemon records and turns speech into text.
@@ -313,7 +327,16 @@ Item {
     signal selectionReplaceFailed()
 
     property int searchLimit: 20
-    property string finder: ""  // the open finder: "files", "web", or "" for none
+    property string finder: ""  // the open finder: "files", "web", "calculate", or "" for none
+    property var recentAnswers: []  // the Calculate page's answers copied this session, newest first
+    // The start screen (nothing else open, no chat yet), where an instant command typed runs at once and an
+    // answer shows as the user types (`matchStart`).
+    readonly property bool onStartScreen: finder === "" && !showingTasks && !showingPictures && !showingSystem
+        && !showingCalendar && !showingQuickSettings
+        && article === null && fixing === null && helpDraft === null && (chatParked || entries.count === 0)
+    property var startMatch: null  // what the start screen's text is ({text, command, answers, apps}), or null
+    readonly property int startAnswerCount: 4
+    readonly property int recentAnswerCount: 6
     property var searchSetup: null  // file and web role availability from the last health check
     property bool libraryReady: false  // the offline library is set up (from /health)
     property bool photosReady: false  // photo search (Immich or Happy Bot's own) is set up (from /health)
@@ -508,6 +531,12 @@ Item {
             loadWebStart();
             return;
         }
+        if (session.finder === "calculate") {
+            session.searchSequence += 1;
+            session.recentHits = session.recentAnswers;
+            session.showingRecent = session.recentAnswers.length > 0;
+            return;
+        }
         session.searchSequence += 1;
         const sequence = session.searchSequence;
         request("GET", "/quick/recent", null, function(data) {
@@ -685,6 +714,33 @@ Item {
         showRecent();
     }
 
+    /** What the start screen's text is (`/quick?scope=start`): `done({command, answers, apps})` with the
+     *  instant command ("timer 10m", or null), what the Calculate page would show for it (an answer,
+     *  characters; at most `startAnswerCount`) and matching applications, as "Find a file" lists them. Also
+     *  kept in `startMatch` ({text, command, answers, apps}) for the welcome. */
+    function matchStart(text, done) {
+        const typed = String(text || "").trim();
+        const none = { command: null, answers: [], apps: [] };
+        if (!typed) {
+            session.startMatch = null;
+            if (done) done(none);
+            return;
+        }
+        request("GET", "/quick?scope=start&q=" + encodeURIComponent(typed), null, function(data) {
+            const results = data.results || [];
+            const found = { command: results.find(hit => hit.action?.type === "command") || null,
+                            answers: results.filter(hit => ["copy", "character"].indexOf(hit.action?.type) >= 0)
+                                .slice(0, session.startAnswerCount),
+                            apps: results.filter(hit => hit.action?.type === "launch") };
+            session.startMatch = found.command || found.answers.length || found.apps.length
+                ? Object.assign({ text: typed }, found) : null;
+            if (done) done(found);
+        }, function(data) {
+            session.startMatch = null;
+            if (done) done(none);
+        });
+    }
+
     /** The start screen's "System info": live readings and programs, until `closeSystemInfo`. */
     function showSystemInfo() {
         stopFinding();
@@ -694,6 +750,18 @@ Item {
     function showTasks() {
         stopFinding();
         session.showingTasks = true;
+    }
+
+    /** The start screen's quick settings (QuickSettings.qml), until `stopFinding`. */
+    function showQuickSettings() {
+        stopFinding();
+        session.showingQuickSettings = true;
+    }
+
+    /** The start screen's date and time page (CalendarView.qml), until `stopFinding`. */
+    function showCalendar() {
+        stopFinding();
+        session.showingCalendar = true;
     }
 
     // "Make a picture": a new session from the start screen, or a saved one from Conversations (`sessionId`).
@@ -709,6 +777,8 @@ Item {
 
     function stopFinding() {
         session.showingTasks = false;
+        session.showingCalendar = false;
+        session.showingQuickSettings = false;
         session.showingPictures = false;
         session.showingSystem = false;
         session.finder = "";
@@ -789,12 +859,14 @@ Item {
         const sequence = session.searchSequence;
         const inFinder = session.finding;
         const web = session.finder === "web";
+        const calculate = session.finder === "calculate";  // the Calculate page: answers and characters only
         // The web finder also looks in the offline library, whose pages are listed before the web's pages.
         const offline = web && session.libraryReady && query.length >= session.webMinChars;
         // Find a file also looks for documents by what they say; the two lists are merged as each arrives.
-        const documents = inFinder && !web && query.length >= 3;
-        const photos = documents && session.photosReady;
-        let pending = (offline ? 3 : 2) + (documents ? 1 : 0) + (photos ? 1 : 0);
+        const documents = inFinder && !web && !calculate && query.length >= 3;
+        // Photos only when the text asks for them ("photos of the dog"): photo search always has a nearest match.
+        const photos = documents && session.photosReady && Look.asksForPhotos(query);
+        let pending = (offline ? 3 : calculate ? 1 : 2) + (documents ? 1 : 0) + (photos ? 1 : 0);
         session.photoHits = [];
         let byName = [];
         let byContent = [];
@@ -811,7 +883,10 @@ Item {
                 session.searching = false;
             }
         }
-        request("GET", "/quick?q=" + encodeURIComponent(query), null, function(data) {
+        // "Find a file" leaves out answers, characters and instant commands, which the Calculate page and the
+        // start screen have; the panel bar shows everything, as the launcher does.
+        const scope = calculate ? "calculate" : session.finder === "files" ? "files" : "all";
+        request("GET", "/quick?scope=" + scope + "&q=" + encodeURIComponent(query), null, function(data) {
             if (sequence === session.searchSequence) {
                 session.quickHits = (data.results || []).filter(hit => !web || session.webHit(hit));
             }
@@ -832,6 +907,10 @@ Item {
             }, function(data) {
                 finished();
             });
+        }
+        if (calculate) {
+            session.fileHits = [];
+            return;
         }
         if (web && query.length < session.webMinChars) {
             session.fileHits = [];
@@ -919,6 +998,12 @@ Item {
         if (hit.action.type === "conversation") {
             openConversation(hit.action.target);
             return;
+        }
+        if (hit.action.type === "copy" || hit.action.type === "character") {
+            // The Calculate page lists the answers and characters copied last (there or on the start screen),
+            // newest first, once each.
+            session.recentAnswers = [hit].concat(session.recentAnswers.filter(item => item.action.target !== hit.action.target))
+                .slice(0, session.recentAnswerCount);
         }
         request("POST", "/quick/activate", { action: hit.action }, function(data) {}, function(data) {
             session.appendEntry("error", data.error || i18n("Could not open %1", hit.title));
@@ -1107,6 +1192,8 @@ Item {
     function newChat() {
         stopFixing();
         session.showingSystem = false;
+        session.showingCalendar = false;
+        session.showingQuickSettings = false;
         session.showingTasks = false;
         session.showingPictures = false;
         if (session.busy) {
@@ -1152,6 +1239,8 @@ Item {
         session.showingTasks = false;
         session.showingPictures = false;
         session.showingSystem = false;  // the answer must show, not System info
+        session.showingCalendar = false;
+        session.showingQuickSettings = false;
         ++session.contextRevision;
         session.busy = true;
         if (!session.conversationId) session.conversationCreatedAt = Date.now() / 1000;

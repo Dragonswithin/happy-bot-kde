@@ -31,13 +31,25 @@ written back and restarted, and the change is refused. A new context size is als
 documented at docs.ollama.com, checked 2026-11-29), asked only for a model on this computer or the
 user's own server; any other model gets ``GENERIC_LEVELS``.
 
-Setup (local_chat.py ``StarterJob``) uses ``recommended`` for a model it has just downloaded. Everything
+``for_model`` also reports the engine's CPU threads (``threads``, 0 for llama.cpp's own choice), its GPU
+backend (``backend``, "" for the build's own) and the last measurement of them (engine_tuning.py: ``tuning``, ``tuning_summary``, and ``tune``, a run's
+progress).
+
+``suggested_keep_alive`` is an hour when the recommended size needs at most ``ROOMY_SHARE`` of that memory
+(keeping it loaded costs little there, and loading it again makes the next question wait half a minute),
+else Ollama's 5 minutes. The memory saver stays off by default: measured on the maintainer's computer on
+2026-11-30, it changed neither speed nor CPU (llama.cpp turns flash attention on by itself), only halving
+the cache's memory for a little quality, which matters only where memory is short.
+
+Setup (local_chat.py ``StarterJob``) uses ``recommended`` for a model it has just downloaded, and
+``suggested_keep_alive`` when it creates the engine. Everything
 here runs on the caller's thread; each server is asked with a ``TIMEOUT``-second limit.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import math
 from typing import TYPE_CHECKING, Any
 from urllib.request import Request
@@ -55,6 +67,9 @@ Q8_FACTOR = 34 / 64  # an 8-bit cache stores 32 numbers in 34 bytes instead of 6
 GENERIC_LEVELS = ["off", "low", "medium", "high"]
 OVERHEAD = int(1.5 * GIB)  # the engine's own buffers, beyond weights and cache
 MARGIN = 2 * GIB  # left for the desktop and other programs
+# A model whose recommended size needs at most this share of the memory the computer can give it is kept
+# loaded for an hour after a reply (``suggested_keep_alive``); otherwise Ollama's 5 minutes, freeing it sooner.
+ROOMY_SHARE = 0.5
 TIMEOUT = 10
 RESTART_SECONDS = 60  # how long a change waits for the engine to answer again before putting the old settings back
 
@@ -105,7 +120,8 @@ def available_memory() -> int:
 
 def plan(endpoint: str, model: str, engine: dict[str, Any], memory: int | None = None) -> dict[str, Any]:
     """``{"current", "max", "weights_gib", "memory_gib", "choices": [{"tokens", "memory_gib", "fits"}],
-    "recommended", "keep_alive", "memory_saver"}`` for ``model`` on the engine at ``endpoint`` with its
+    "recommended", "suggested_keep_alive", "keep_alive", "memory_saver"}`` for ``model`` on the engine at
+    ``endpoint`` with its
     settings ``engine`` (local_chat.py ``engine_settings``)."""
     current = engine["context"]
     try:
@@ -127,9 +143,11 @@ def plan(endpoint: str, model: str, engine: dict[str, Any], memory: int | None =
                         "fits": not needed or needed + MARGIN <= memory})
     fitting = [choice["tokens"] for choice in choices if choice["fits"] and choice["memory_gib"] is not None]
     recommended = max((tokens for tokens in fitting if tokens <= SPEED_CAP), default=current if not fitting else min(fitting))
+    chosen = next((choice for choice in choices if choice["tokens"] == recommended), None)
+    roomy = bool(chosen and chosen["memory_gib"] and chosen["memory_gib"] * GIB <= memory * ROOMY_SHARE)
     return {"current": current, "keep_alive": engine.get("keep_alive", "5m"), "memory_saver": bool(engine.get("memory_saver")),
             "max": limit, "weights_gib": round(weights / GIB, 1), "memory_gib": round(memory / GIB, 1),
-            "choices": choices, "recommended": recommended}
+            "choices": choices, "recommended": recommended, "suggested_keep_alive": "1h" if roomy else "5m"}
 
 
 def served_models(settings: dict[str, Any], endpoint: str) -> list[str]:
@@ -144,7 +162,13 @@ def for_model(server: "AssistantServer", name: str) -> dict[str, Any]:
     model = server.settings.get("models", {}).get(name)
     if not endpoint or not model or name not in served_models(server.settings, endpoint):
         raise EngineError("Only models on Happy Bot's own local chat engine have engine settings.")
-    return plan(endpoint, model["model"], local_chat.engine_settings(server.unit_dir))
+    engine = local_chat.engine_settings(server.unit_dir)
+    from . import engine_tuning
+    found = engine_tuning.record(server.settings)
+    return {**plan(endpoint, model["model"], engine), "threads": engine["threads"], "backend": engine["backend"],
+            "cpu_threads": os.cpu_count() or 1,
+            "tuning": found, "tuning_summary": engine_tuning.summary(found) if found else "",
+            "tune": server.engine_tuning.status()}
 
 
 def apply(server: "AssistantServer", context: Any = None, keep_alive: Any = None, memory_saver: Any = None) -> dict[str, Any]:

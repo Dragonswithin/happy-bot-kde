@@ -18,7 +18,9 @@ launcher. This module is the daemon's side of it:
   Settings' Setup page, ``happy-bot app setup --step chat``) or ``talk`` (open and listen to the microphone:
   the "Talk to Happy Bot" shortcut, ``happy-bot app talk``) or ``fix`` (open with the selected
   text and its rewrite buttons: the "Fix selected text" shortcut, ``happy-bot app fix``, for which
-  the daemon notes the selection first, ``selection_fix``); the app waits on ``GET /app/wait`` (``wait``),
+  the daemon notes the selection first, ``selection_fix``) or ``chat:<id>`` (open on that saved
+  conversation, never closing an open app: the "finished" notification's Open,
+  ``ask_stream.open_assistant``); the app waits on ``GET /app/wait`` (``wait``),
   which answers as soon as the count of requests grows or after ``WAIT_SECONDS``, so the app asks
   again. The answer carries the last request's action and age, so an app that was just started
   for a request (``start``, then ``notify``) still acts on it. Only the app waits.
@@ -28,6 +30,7 @@ launcher. This module is the daemon's side of it:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -93,8 +96,13 @@ ACTIONS = ("open", "settings", "setup", "talk", "fix")
 SETUP_STEPS = ("chat", "voice", "speech", "files", "web", "library", "photos", "pictures")
 
 
+# "chat:<id>" opens the app on that saved conversation (the "finished" notification's Open); never closes it.
+_CHAT_ACTION = re.compile(r"chat:[A-Za-z0-9_-]{1,64}")
+
+
 def valid_action(action: str) -> bool:
-    return action in ACTIONS or (action.startswith("setup:") and action.removeprefix("setup:") in SETUP_STEPS)
+    return (action in ACTIONS or (action.startswith("setup:") and action.removeprefix("setup:") in SETUP_STEPS)
+            or bool(_CHAT_ACTION.fullmatch(action)))
 
 
 class Waker:

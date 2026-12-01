@@ -129,8 +129,28 @@ Offline library (requested 2026-11-25 as offline Wikipedia, Phase 10; widened on
 
 Start screen and System info (requested 2026-11-25, Phase 11):
 
-- ✓ The start screen's buttons are chosen and ordered on the Appearance
-  page; an optional System info button shows live processor, memory,
+- ● Date and calendar on the start screen (2026-11-30, the maintainer, to need the panel less): its button
+  shows the time and date; its page a month to pick a day from, the day's events from the connected
+  calendar (and the coming week on today), and up to four world clocks added by city. (CalendarView.qml,
+  calendar_routes.py; checked with a fake calendar in tst_CalendarView.qml)
+- ● The floating shortcut docks on the top and bottom edges too (2026-11-30), when dragged close to one;
+  checked live on the top edge.
+- ● Quick settings on the start screen (2026-11-30, in place of the panel's system tray): volume and
+  brightness sliders, Wi-Fi, Bluetooth, Do Not Disturb, night light, power profile, keyboard layout and
+  battery, read together and changed through the same tools the AI uses (undoable, logged); and power
+  buttons (lock, sleep, log out, restart, shut down; the last three ask first) at the bottom of the
+  page. (quick_settings.py, QuickSettings.qml, PowerButtons.qml)
+
+- ● Home's edit mode (2026-11-30, replacing the Appearance page's list): hold a button down, then drag
+  each button to any cell of the grid (gaps kept; one in the way moves to the first free cell),
+  drag a corner to resize one (up to the grid's size, chosen in edit mode up to 4 × 4 with cards one size), hide
+  buttons or the greeting with ×, add them back from the list underneath, or reset to the default; every
+  cell is the same height. An extra **Happy Bot** card with its picture can be added; it does nothing yet. The input box is a card too, in a row of its own outside the grid's size (moved, resized
+  in width, or hidden: typing shows it at the window's edge), and edit mode's Model choice switch hides the model choice
+  on Home. The window's width fits the columns in use, as its height does. (`start_field`, `start_model_picker`, `start_grid`) Appearance
+  keeps **Reset Home**; the start screen is called Home since 2026-11-30. (StartTiles.qml;
+  `ui.start_screen`, `start_screen_places`, `start_greeting`)
+- ✓ An optional System info button shows live processor, memory,
   graphics, network, disk and battery readings with graphs of the last
   minutes, and the busiest programs with Stop. (Checked in the real panel
   on 2026-11-30; long card names and values now fit their cards.)
@@ -256,19 +276,36 @@ Automation and help:
   or more AIs are set up: "Automatic" follows the user's order, or one AI
   answers every request of that chat; the pick is saved with the chat and
   comes back when it is reopened.
-- ● Instant results that are not files: apps, System Settings pages,
+- ✓ Instant results that are not files: apps, System Settings pages,
   recent conversations and calculator results, all with no model. (quick
   results, in the panel bar's list, under headings; open windows were
-  dropped as odd among search results)
+  dropped as odd among search results. Checked from the real app on
+  2026-11-30: apps, files and Chromium history while typing, Tab completion,
+  and a file's right-click menu with Copy path. The maintainer then found
+  maths out of place in "Find a file", so in the app it searches only apps,
+  settings, websites, chats, files and documents, and photos only when the
+  text asks for them ("photos of the dog"); the panel bar still shows
+  everything, as the launcher does. Previews that are mostly control
+  characters, from an index that stored a PDF's bytes, are dropped.)
 - ● Browser bookmarks and recently visited websites in those results, each
   switched on under Browser results in the setup wizard's Web search step (off by default): Firefox-family and
   Chromium-family browsers, native or Flatpak, read from private copies of
   their databases into memory (``browsers``), refreshed every minute; a
   click opens the page in the default browser. (asked for by the maintainer
   2026-11-25)
-- ● Inline calculator, unit, currency, time-zone and date arithmetic ("3 weeks
+- ✓ Inline calculator, unit, currency, time-zone and date arithmetic ("3 weeks
   from friday") with no model. (currency shows two decimals and the rates'
-  date; the bar never fetches rates, the AI's calculate tool refreshes them)
+  date; the bar never fetches rates, the AI's calculate tool refreshes them.
+  In the app it has its own page since 2026-11-30, the start screen's
+  "Calculate" button (on by default): answers and characters as you type,
+  Enter copies, and the answers copied there this session are listed when
+  the field is empty. Checked live: 12*7+3, 5 km in miles, 3 weeks from
+  friday, 100 usd in eur, euro sign)
+- ✓ Instant commands typed on the app's start screen ("timer 10m", "do not
+  disturb 30m", "volume 30") run at once instead of asking the AI: a line
+  says "Enter does this now: …" first. (2026-11-30, when they left "Find a
+  file"; checked live: a 1-minute timer rang with its Alarm notification, and
+  Do Not Disturb went on and off, without a chat being started)
 - ● Optional prefix shortcuts for power users (`?` web, `>` shell); never
   required. (`/` files and `=` calc went with searching while typing)
 - ● Up arrow recalls earlier requests; Tab completes app and file names. (Tab
@@ -314,7 +351,7 @@ Automation and help:
   hybrid when the model asks).
 - ✓ Open a result with its default app.
 - ● Photo search through the user's Immich (2026-11-29, the maintainer: Happy Bot could not find
-  the photos of his dog): Immich's Smart Search and people's names, in Find a file's Photos group
+  the photos of his dog): Immich's Smart Search and people's names, in Find a file's Photos group (when the text asks for photos)
   and a chat tool for private AIs only, with thumbnails; connect an existing Immich or let Happy
   Bot install one (official compose file, read-in-place external library, weekly updates with a
   database backup). (photo_library.py, immich_setup.py, PhotoSetup.qml; tested against a fake
@@ -639,6 +676,13 @@ Automation and help:
 
 ## 15. Models And Providers
 
+- ● The local engine tuned to the computer (2026-11-30, the maintainer saw llama-server use about seven
+  CPU cores while their graphics card ran the whole model): setup measures the model on each GPU backend
+  the engine has (on AMD, ROCm and Vulkan with the integrated GPU allowed) and with a few CPU thread
+  counts (speed of reading and writing, and the CPU it took) and keeps the setting as fast as the best with
+  the least CPU, in the engine's unit; "Tune for this computer" in the engine's settings measures again.
+  (engine_tuning.py; on the maintainer's computer ROCm with 4 of 32 threads used 57% less CPU than the
+  default 16, and Vulkan answered as fast with 1 thread and under a third of one core)
 - ✓ OpenAI-compatible provider with tools and streaming, loopback discovery,
   extra headers, models added by id when a service cannot list them.
 - ● OpenAI's Responses API, which OpenAI's newest models need for tools; the

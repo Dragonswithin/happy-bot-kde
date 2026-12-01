@@ -200,7 +200,7 @@ ColumnLayout {
     QQC2.Label {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        text: i18n("Make pictures by describing them, in chat (\"draw a fox reading a book\"), by changing a picture you attach, or with \"Make a picture\" on the start screen.")
+        text: i18n("Make pictures by describing them, in chat (\"draw a fox reading a book\"), by changing a picture you attach, or with \"Make a picture\" on Home.")
     }
 
     // On: which service, its cost, family-safe, and the ways to change it.

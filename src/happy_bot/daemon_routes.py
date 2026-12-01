@@ -109,10 +109,11 @@ Endpoints:
 - ``GET /spend``: this month's tokens and cost per model (``spend``).
 - ``GET /check``: the self-check (``self_check.run_checks``): every
   dependency's state with a fix for each problem.
-- ``GET /quick?q=...``: results the bar shows besides files (instant
+- ``GET /quick?q=...[&scope=all|files|calculate|commands]``: results the bar shows besides files (instant
   commands, answers, characters, applications, settings pages, browser
   bookmarks and history when the user switched them on, conversations;
-  ``quick_results``).
+  ``quick_results``); ``scope`` narrows them for "Find a file", the
+  Calculate page and the start screen (``quick_results.SCOPES``).
 - ``GET /quick/recent``: what the empty bar suggests (recent applications,
   files, settings pages, chats, and websites when recent websites are
   switched on; ``quick_results.recent``).
@@ -1177,10 +1178,13 @@ def check(server: "AssistantServer", query: dict[str, list[str]], body: dict[str
 
 def quick(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     text = _first(query, "q").strip()[:MAX_QUERY_CHARS]
+    scope = _first(query, "scope", "all")
+    if scope not in quick_results.SCOPES:
+        return _error(400, f"scope must be one of {', '.join(quick_results.SCOPES)}", "invalid")
     ui = server.settings.get("ui") or {}
     return 200, {"ok": True, "query": text, "results": quick_results.gather(
         text, server.conversations.list(), ui.get("search_bookmarks") is True, ui.get("search_history") is True,
-        server.search_history.index, removed=server.search_history.removed_recent())}
+        server.search_history.index, removed=server.search_history.removed_recent(), scope=scope)}
 
 
 def quick_recent(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:

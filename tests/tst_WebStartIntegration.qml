@@ -643,7 +643,7 @@ Item {
         function test_file_finder_also_finds_documents_by_their_contents() {
             session.startFinding("files");
             verify(!findChild(view, "openMeaningSearch"));  // no separate "Find by meaning" any more
-            const query = "medical care for a sick dog";
+            const query = "photos of a sick dog";  // photos are searched only when the text asks for them
             session.photosReady = true;  // photo search through Immich is on
             view.setInput(query);
             session.search(query);  // what a pause in typing starts
@@ -659,7 +659,7 @@ Item {
             compare(session.fileHits.map(hit => hit.location), [named.location, vet.location]);  // dog.txt once
             compare(session.fileHits[0].source, undefined);  // found by its name, listed as such
             compare(session.fileHits[1].snippet, vet.snippet);
-            latest("/quick?q=" + encodeURIComponent(query)).success({results: []});  // apps and settings: none
+            latest("/quick?scope=files&q=" + encodeURIComponent(query)).success({results: []});  // apps and settings: none
             verify(session.searching);  // the photos have not answered yet
             const photo = {kind: "photo", id: "a1", title: "IMG_0001.jpg", immich_url: "http://127.0.0.1:2283/photos/a1",
                            location: "", thumbnail: "", taken: "2025-07-04T10:00:00.000Z", place: "Seattle", people: []};

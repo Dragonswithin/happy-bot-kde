@@ -23,7 +23,8 @@ import org.kde.plasma.components as PlasmaComponents3
  * show their icon and kind, files their file-type icon, name and folder; "Searching…", a "nothing matches" line or
  * the finder's hint while there are none; a problem line when the finder's
  * search failed (`session.searchError`); and below them an "Ask Happy Bot
- * about …" row (in the finder, "Ask Happy Bot to find …") for the typed
+ * about …" row (in the finders, "Ask Happy Bot to find …", "… to search the web for …" or, on
+ * the Calculate page, "… to work out …") for the typed
  * `query`. The results scroll; the ask row is pinned under them so it
  * always shows whole, however many results there are. It is highlighted
  * while no result is selected (`selectedIndex` -1), so it is plain when
@@ -69,6 +70,7 @@ Item {
     readonly property bool hasHits: session.hits.length > 0
     readonly property bool chips: session.showingRecent
     readonly property bool web: session.finder === "web"
+    readonly property bool calculate: session.finder === "calculate"
     readonly property bool hasSearchError: session.searchError.length > 0
     readonly property real naturalHeight: filesColumn.implicitHeight + (askRow.visible ? askRow.implicitHeight : 0)
 
@@ -451,8 +453,10 @@ Item {
                         opacity: 0.7
                         text: results.session.searching ? i18n("Searching…")
                             : results.web && results.session.searchedText.length > 0 ? i18n("Nothing found on the web. Ask Happy Bot below.")
+                            : results.calculate && results.session.searchedText.length > 0 ? i18n("No answer for that here. Ask Happy Bot below.")
                             : results.session.searchedText.length > 0 ? i18n("Nothing on this computer matches. Ask Happy Bot below.")
                             : results.web ? i18n("Type what to look up; pages from the web show here. Enter opens the top one.")
+                            : results.calculate ? i18n("Type a sum (12*7+3), a conversion (5 km in miles, 100 usd in eur), a date (3 weeks from friday), a time somewhere (time in tokyo) or a character (euro sign). Enter copies the answer.")
                             : i18n("Type the name of an application, a setting or a file; what matches shows here. Enter opens the top one.")
                     }
 
@@ -518,6 +522,7 @@ Item {
                 PlasmaComponents3.Label {
                     Layout.fillWidth: true
                     text: results.web ? i18n("Ask Happy Bot to search the web for “%1”", results.query)
+                        : results.calculate ? i18n("Ask Happy Bot to work out “%1”", results.query)
                         : results.session.finding ? i18n("Ask Happy Bot to find “%1”", results.query)
                         : i18n("Ask Happy Bot about “%1”", results.query)
                     elide: Text.ElideRight

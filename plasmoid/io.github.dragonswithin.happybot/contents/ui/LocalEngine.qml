@@ -23,6 +23,12 @@ import org.kde.kirigami as Kirigami
  *   to load again.
  * - Memory saver: a half-size conversation cache, so a bigger context fits in
  *   the same memory for a little quality; the memory figures follow it.
+ * - Graphics backend and CPU threads: what the engine uses, from the last
+ *   measurement (src/happy_bot/engine_tuning.py). "Tune for this computer"
+ *   measures again (`POST /models/local-engine/tune`, several minutes in the
+ *   background); its
+ *   progress is read every few seconds (`GET …/tune`) until it ends, and the
+ *   settings are then read again.
  *
  * For a model not on the engine the daemon refuses the first read and this
  * shows nothing (`available` stays false). Once shown it stays: a change
@@ -46,6 +52,8 @@ ColumnLayout {
     property bool applying: false
     property string message: ""
     property bool failed: false
+    property var tuning: null  // the measurement in progress or just ended ({state, message, completed, total})
+    readonly property bool tuningNow: tuning?.state === "working"
     readonly property var choices: info?.choices || []
     visible: available
     spacing: Kirigami.Units.smallSpacing
@@ -69,6 +77,10 @@ ColumnLayout {
         page.client.request("GET", "/models/local-engine?name=" + encodeURIComponent(name), null, data => {
             context.info = data;
             context.available = true;
+            if (data.tune?.state === "working" && !tuneTimer.running) {
+                context.tuning = data.tune;  // setup is measuring, or the page was opened again meanwhile
+                tuneTimer.start();
+            }
             sizes.currentIndex = context.choices.findIndex(choice => choice.tokens === data.current);
         }, data => {
             if (!context.available) return;  // not a model on the engine: nothing to show
@@ -92,6 +104,30 @@ ColumnLayout {
             context.message = data.error || i18n("The engine settings could not be changed.");
             context.load();  // show what is really in use, so the refused choice snaps back
         });
+    }
+    function tune() {
+        context.message = "";
+        page.client.request("POST", "/models/local-engine/tune", {}, data => {
+            context.tuning = data;
+            tuneTimer.start();
+        }, data => {
+            context.failed = true;
+            context.message = data?.error || i18n("The engine could not be tuned just now.");
+        });
+    }
+    Timer {
+        id: tuneTimer
+        interval: 3000
+        repeat: true
+        onTriggered: context.page.client.request("GET", "/models/local-engine/tune", null, data => {
+            context.tuning = data;
+            if (data.state !== "working") {
+                tuneTimer.stop();
+                context.failed = data.state === "failed";
+                context.message = data.message || "";
+                context.load();
+            }
+        }, data => {})
     }
     Component.onCompleted: load()
 
@@ -199,6 +235,49 @@ ColumnLayout {
         font: Kirigami.Theme.smallFont
         opacity: 0.8
         text: i18n("Keeps the conversation in half the memory, so a bigger context size fits, with a slight loss of quality. The memory figures above follow it.")
+    }
+    Kirigami.Heading {
+        level: 5
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        text: i18n("Graphics backend and CPU threads")
+    }
+    QQC2.Label {
+        objectName: "localThreads"
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: !context.info ? ""
+            : context.info.tuning_summary ? context.info.tuning_summary
+            : i18n("Not measured yet: the engine uses half of this computer's %1 CPU threads, which can keep the processor busy for nothing while the graphics card does the work.", context.info.cpu_threads)
+    }
+    RowLayout {
+        objectName: "localTuning"
+        visible: context.tuningNow
+        spacing: Kirigami.Units.smallSpacing
+        ThemedControls.BusyIndicator {
+            running: context.tuningNow
+            Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+            Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+        }
+        QQC2.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: context.tuning?.total ? i18n("%1 (%2 of %3)…", context.tuning.message, context.tuning.completed + 1, context.tuning.total)
+                                        : (context.tuning?.message ?? "") + "…"
+        }
+    }
+    ThemedControls.Button {
+        objectName: "tuneLocalEngine"
+        enabled: !context.applying && !context.tuningNow
+        text: i18n("Tune for this computer")
+        icon.name: "speedometer"
+        onClicked: context.tune()
+    }
+    QQC2.Label {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        font: Kirigami.Theme.smallFont
+        opacity: 0.8
+        text: i18n("Measures the model on each graphics backend the engine has and with a few thread counts, and keeps the setting that answers as fast with the least CPU. Takes several minutes; asking Happy Bot something meanwhile stops it and changes nothing.")
     }
     QQC2.Label {
         Layout.fillWidth: true

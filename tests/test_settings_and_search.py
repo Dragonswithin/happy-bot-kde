@@ -149,6 +149,14 @@ class HitExtractionTests(unittest.TestCase):
         self.assertLessEqual(len(hit["snippet"]), 200)
         self.assertTrue(hit["snippet"].endswith("…"))
 
+    def test_a_snippet_of_raw_bytes_is_dropped_and_a_stray_control_character_blanked(self) -> None:
+        # An index that read a PDF's bytes instead of its text (seen in the live finder, 2026-11-30).
+        junk = "\x17\x18 7\x19\x19 #\x1b 0' 7&\x15 \x07\x0e\x05\x10 ufffd� text"
+        hits = extract_hits(ToolResult(text="", structured=[
+            {"path": "/a.pdf", "snippet": junk}, {"path": "/b.txt", "snippet": "a line\x0cwith a form feed " * 3}]))
+        self.assertEqual(hits[0]["snippet"], "")
+        self.assertEqual(hits[1]["snippet"], ("a line with a form feed " * 3).strip())
+
 
 class FileSearchTests(unittest.TestCase):
     def setUp(self) -> None:

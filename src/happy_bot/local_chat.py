@@ -8,8 +8,13 @@ unit at the new place (``relocate``).
 
 The engine's own settings apply to every model it runs and live in its unit (``engine_settings``):
 the context size (``OLLAMA_CONTEXT_LENGTH``; ``CONTEXT_WINDOW`` until another is chosen), how long a
-model stays loaded after a reply (``OLLAMA_KEEP_ALIVE``, one of ``KEEP_ALIVE``) and the memory saver
-(``OLLAMA_FLASH_ATTENTION`` with an 8-bit cache, ``OLLAMA_KV_CACHE_TYPE=q8_0``). Setup sets the context
+model stays loaded after a reply (``OLLAMA_KEEP_ALIVE``, one of ``KEEP_ALIVE``), the memory saver
+(``OLLAMA_FLASH_ATTENTION`` with an 8-bit cache, ``OLLAMA_KV_CACHE_TYPE=q8_0``) and the CPU threads of the
+llama-server Ollama starts (``LLAMA_ARG_THREADS``, which llama-server reads from its environment; unset,
+llama.cpp uses half the processor's threads, which spin needlessly when the model runs on the GPU) and
+its GPU backend (``backend``: the build's own, or Ollama's Vulkan backend with integrated GPUs allowed,
+``OLLAMA_VULKAN``, ``OLLAMA_LLM_LIBRARY=vulkan``, ``OLLAMA_IGPU_ENABLE``; ``backends`` lists those worth
+comparing). engine_tuning.py measures both. Setup sets the context
 size suggested for the model it just downloaded (local_engine.py ``plan``); the user changes them in a
 model's settings in the setup wizard (local_engine.py ``apply``, which calls ``write_engine``).
 """
@@ -49,7 +54,11 @@ UNIT = "happy-bot-local-chat.service"
 CONTEXT_WINDOW = 24576
 # How long a model stays loaded after a reply: Ollama's default, an hour, always, or not at all.
 KEEP_ALIVE = ("5m", "1h", "-1", "0")
-_ENGINE_KEYS = ("OLLAMA_CONTEXT_LENGTH", "OLLAMA_KEEP_ALIVE", "OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE")
+_ENGINE_KEYS = ("OLLAMA_CONTEXT_LENGTH", "OLLAMA_KEEP_ALIVE", "OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE",
+                "LLAMA_ARG_THREADS", "OLLAMA_VULKAN", "OLLAMA_LLM_LIBRARY", "OLLAMA_IGPU_ENABLE")
+# The GPU backends the engine can run on: "" is the build's own (ROCm in the AMD build, CUDA for NVIDIA),
+# "vulkan" Ollama's Vulkan backend, with integrated GPUs allowed (Ollama leaves them out under Vulkan).
+BACKENDS = ("", "vulkan")
 
 
 def root(settings=None) -> Path:
@@ -162,10 +171,16 @@ def acceleration(endpoint, model):
     return "The engine did not report whether it used the GPU."
 
 
-def _engine_lines(context=CONTEXT_WINDOW, keep_alive="5m", memory_saver=False):
+def _engine_lines(context=CONTEXT_WINDOW, keep_alive="5m", memory_saver=False, threads=0, backend=""):
     lines = [f"Environment=OLLAMA_CONTEXT_LENGTH={int(context)}\n", f"Environment=OLLAMA_KEEP_ALIVE={keep_alive}\n"]
     if memory_saver:
         lines += ["Environment=OLLAMA_FLASH_ATTENTION=1\n", "Environment=OLLAMA_KV_CACHE_TYPE=q8_0\n"]
+    if threads:
+        # Read by the llama-server Ollama starts (its --threads); engine_tuning.py measures the value.
+        lines.append(f"Environment=LLAMA_ARG_THREADS={int(threads)}\n")
+    if backend == "vulkan":
+        lines += ["Environment=OLLAMA_VULKAN=1\n", "Environment=OLLAMA_LLM_LIBRARY=vulkan\n",
+                  "Environment=OLLAMA_IGPU_ENABLE=1\n"]
     return "".join(lines)
 
 
@@ -190,7 +205,9 @@ def _own_unit(unit_dir):
 
 
 def engine_settings(unit_dir):
-    """``{"context", "keep_alive", "memory_saver"}`` from the engine's unit, defaults where unset."""
+    """``{"context", "keep_alive", "memory_saver", "threads", "backend"}`` from the engine's unit, defaults where
+    unset (``threads`` 0: llama.cpp's own choice, half the processor's threads; ``backend`` one of
+    ``BACKENDS``)."""
     found = {}
     path = _own_unit(unit_dir)
     for line in (path.read_text().splitlines() if path else []):
@@ -199,9 +216,23 @@ def engine_settings(unit_dir):
             found[key] = value
     context = found.get("OLLAMA_CONTEXT_LENGTH", "")
     keep = found.get("OLLAMA_KEEP_ALIVE", "5m")
+    threads = found.get("LLAMA_ARG_THREADS", "")
     return {"context": int(context) if context.isdigit() else CONTEXT_WINDOW,
             "keep_alive": keep if keep in KEEP_ALIVE else "5m",
-            "memory_saver": found.get("OLLAMA_KV_CACHE_TYPE") == "q8_0"}
+            "memory_saver": found.get("OLLAMA_KV_CACHE_TYPE") == "q8_0",
+            "threads": int(threads) if threads.isdigit() else 0,
+            "backend": "vulkan" if found.get("OLLAMA_LLM_LIBRARY") == "vulkan" else ""}
+
+
+def backends(unit_dir):
+    """The ``BACKENDS`` worth comparing for the engine in its unit: Vulkan too when its build is the AMD one
+    (a ``rocm`` library folder) and ships Ollama's Vulkan backend; otherwise only the build's own."""
+    path = _own_unit(unit_dir)
+    binary = user_timers.read_setting(path, "ExecStart").split(" ")[0].strip("'\"") if path else ""
+    library = Path(binary).parent.parent / "lib" / "ollama" if binary else None
+    if library and (library / "vulkan").is_dir() and any(library.glob("rocm*")):
+        return list(BACKENDS)
+    return [""]
 
 
 def unit_context(unit_dir):
@@ -217,8 +248,8 @@ def endpoint(unit_dir):
 
 
 def write_engine(unit_dir, restart, **changes):
-    """Change the engine's settings in its unit (``context``, ``keep_alive``, ``memory_saver``; the rest
-    stay); start it again when asked (local_engine.py ``apply``)."""
+    """Change the engine's settings in its unit (``context``, ``keep_alive``, ``memory_saver``, ``threads``,
+    ``backend``; the rest stay); start it again when asked (local_engine.py ``apply``, engine_tuning.py)."""
     path = _own_unit(unit_dir)
     if not path:
         raise SetupError("Happy Bot's local chat engine is not set up.")
@@ -263,10 +294,11 @@ def relocate(unit_dir, location, restart):
         _systemctl("start", UNIT)
 
 
-def engine_service(unit_dir, binary, location, context=None):
-    """Write and (re)start the engine's unit; ``context`` in tokens, else the size it already has.
-    Its other settings (local_engine.py) stay as they are."""
-    engine = {**engine_settings(unit_dir), **({"context": context} if context else {})}
+def engine_service(unit_dir, binary, location, context=None, keep_alive=None):
+    """Write and (re)start the engine's unit; ``context`` in tokens and ``keep_alive`` (one of ``KEEP_ALIVE``)
+    when given, else what it already has. Its other settings (local_engine.py) stay as they are."""
+    engine = {**engine_settings(unit_dir), **({"context": context} if context else {}),
+              **({"keep_alive": keep_alive} if keep_alive in KEEP_ALIVE else {})}
     location.mkdir(parents=True, exist_ok=True, mode=0o700)
     # The generated unit records the port so existing saved models keep working.
     path = unit_dir / UNIT
@@ -393,6 +425,7 @@ class StarterJob:
         try:
             progress("Preparing the local chat engine")
             location = root(server.settings)
+            fresh = _own_unit(server.unit_dir) is None  # a new engine gets suggested settings; a kept one keeps the user's
             binary = prepare_engine(options["amd_engine"], progress, location)
             progress("Starting the local chat engine")
             started = True
@@ -401,14 +434,17 @@ class StarterJob:
             # The context size suggested for this model and this computer's memory (local_engine.py);
             # it is the engine's size for every model it runs, and can be changed in the model's settings.
             from . import local_engine
-            context = CONTEXT_WINDOW
+            context, keep_alive = CONTEXT_WINDOW, None
             try:
-                context = local_engine.plan(endpoint, model, engine_settings(server.unit_dir))["recommended"]
+                planned = local_engine.plan(endpoint, model, engine_settings(server.unit_dir))
+                context = planned["recommended"]
+                keep_alive = planned["suggested_keep_alive"] if fresh else None
             except local_engine.EngineError:
                 pass
-            if context != unit_context(server.unit_dir):
+            if context != unit_context(server.unit_dir) or (
+                    keep_alive and keep_alive != engine_settings(server.unit_dir)["keep_alive"]):
                 progress("Setting the context size")
-                endpoint = engine_service(server.unit_dir, binary, location, context)
+                endpoint = engine_service(server.unit_dir, binary, location, context, keep_alive)
             progress("Testing answers and desktop tools")
 
             def finish():
@@ -424,6 +460,13 @@ class StarterJob:
             message = (result["message"] + " " + acceleration(endpoint, model)
                        + f" Its context size is {context:,} tokens, suggested for this computer's memory;"
                        " change it in the model's Settings.")
+            # Which GPU backend and how many CPU threads the engine needs here (engine_tuning.py), measured once.
+            progress("Tuning the engine to this computer (several minutes)")
+            tuning = getattr(server, "engine_tuning", None)
+            found = tuning.run(server) if tuning is not None else None
+            if found:
+                from .engine_tuning import summary
+                message += " " + summary(found)
             with self.lock:
                 self.state.update(state="done", message=message, completed=0, total=0)
         except Exception as error:

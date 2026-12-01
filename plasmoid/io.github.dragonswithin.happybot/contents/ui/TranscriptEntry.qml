@@ -27,7 +27,8 @@ import org.kde.plasma.components as PlasmaComponents3
  *   long command visibly makes progress. A step whose result came with a
  *   card (`card`, the weather) shows it underneath, drawn by WeatherCard.qml (a route: RouteCard.qml);
  *   photos found in the user's Immich are drawn by PhotosCard.qml, and pictures
- *   Happy Bot made (`make_picture`) by PicturesCard.qml.
+ *   Happy Bot made (`make_picture`) by PicturesCard.qml, and the wallpapers to choose
+ *   from (`wallpaper_choices`) by WallpapersCard.qml.
  *   Answer buttons the assistant offered (`ask_user`, `suggest_next`: a card
  *   of kind "choices") replace the step line, drawn by ChoicesCard.qml; a
  *   click emits `choiceChosen(text)`, enabled only while `choicesEnabled`.
@@ -264,6 +265,21 @@ Item {
                         visible: active
                         sourceComponent: PhotosCard {
                             photos: entry.cardData.photos || []
+                            nativeLook: !entry.useRobotMascot
+                            accent: entry.accent
+                        }
+                    }
+
+                    // the wallpaper picker (WallpapersCard.qml)
+                    Loader {
+                        objectName: "wallpapersCardLoader"
+                        Layout.fillWidth: true
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        active: entry.kind === "tool" && entry.cardData !== null && entry.cardData.kind === "wallpapers"
+                        visible: active
+                        sourceComponent: WallpapersCard {
+                            wallpapers: entry.cardData.wallpapers || []
+                            client: entry.client
                             nativeLook: !entry.useRobotMascot
                             accent: entry.accent
                         }

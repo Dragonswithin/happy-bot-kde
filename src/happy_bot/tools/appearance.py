@@ -19,6 +19,12 @@ input devices on DBus (``/org/kde/KWin/InputDevice``), changed live as the
 Mouse and Touchpad pages do; key repeat is written to ``kcminputrc`` and
 KWin is asked to reload its settings.
 
+``wallpaper_choices`` shows the wallpapers on the computer as a picker card (``wallpaper_card``, from
+src/happy_bot/wallpaper_catalog.py: one entry per KDE package or picture); a click there sets one through
+``POST /wallpapers/set`` (wallpaper_routes.py), which runs ``set_wallpaper``. ``set_wallpaper`` takes a
+picture or a package folder (``plasma-apply-wallpaperimage`` accepts both; Plasma then picks the
+package's picture for each screen).
+
 Wallpaper and the global, cursor and Plasma themes record their previous value in
 ``undo_journal`` (kinds ``wallpaper`` and ``theme``). Everything that
 changes is ``change``; the lists are ``read``.
@@ -26,6 +32,7 @@ changes is ``change``; the lists are ``read``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -38,6 +45,7 @@ from .power import run_checked
 from .registry import RISK_CHANGE, RISK_READ, Tool, ToolFailure, object_schema
 
 ICON_CHANGER_PATHS = ("/usr/lib/plasma-changeicons", "/usr/libexec/plasma-changeicons")
+WALLPAPER_CARD_LIMIT = 48  # thumbnails in one picker card; the rest are counted ("more") for the model
 # The first desktop's wallpaper as JSON. A slideshow's SlidePaths is one comma-separated string;
 # an empty SlideInterval means Plasma's default.
 _WALLPAPER_SCRIPT = ('var d = desktops()[0]; var p = d.wallpaperPlugin; d.currentConfigGroup = ["Wallpaper", p, "General"]; '
@@ -67,8 +75,14 @@ def current_wallpaper() -> dict[str, Any]:
         folders = [folder for folder in str(state.get("folders", "")).split(",") if folder]
         interval = str(state.get("interval", ""))
         return {"slideshow": folders, "interval": int(interval) if interval.isdigit() else None} if folders else {}
-    image = str(state.get("image", "")).removeprefix("file://")
-    return {"image": image} if state.get("plugin") == "org.kde.image" and os.path.isfile(image) else {}
+    image = str(state.get("image", "")).removeprefix("file://").rstrip("/")
+    return {"image": image} if state.get("plugin") == "org.kde.image" and (
+        os.path.isfile(image) or _is_package(image)) else {}
+
+
+def _is_package(path: str) -> bool:
+    """Whether ``path`` is an installed wallpaper package (a folder with metadata.json and contents/images)."""
+    return os.path.isfile(os.path.join(path, "metadata.json")) and os.path.isdir(os.path.join(path, "contents", "images"))
 
 
 def _has_images(folder: str) -> bool:
@@ -117,16 +131,50 @@ def set_wallpaper(arguments: dict[str, Any]) -> str:
         done = f"Wallpaper is now a slideshow of the pictures in {folder}" + (
             f", changing every {minutes:g} minutes." if minutes is not None else ".")
     else:
-        image = os.path.abspath(os.path.expanduser(image))
-        if not os.path.isfile(image):
-            raise ToolFailure(f"{image} is not an image file that exists")
+        image = os.path.abspath(os.path.expanduser(image)).rstrip("/")
+        if not (os.path.isfile(image) or _is_package(image)):
+            raise ToolFailure(f"{image} is not an image file or wallpaper package that exists")
         run_checked(["plasma-apply-wallpaperimage", image])
-        if current_wallpaper().get("image") not in (image, None):
+        shown = current_wallpaper().get("image")
+        if shown is not None and os.path.realpath(shown.rstrip("/")) != os.path.realpath(image):
             raise ToolFailure(f"the desktop still does not show {image}")
         done = f"Wallpaper set to {image}."
     if previous:
         undo_journal.record("wallpaper", "Changed the wallpaper", previous)
     return done
+
+
+def _choice_id(target: str) -> str:
+    return hashlib.sha1(target.encode("utf-8")).hexdigest()[:10]
+
+
+def wallpaper_choices(arguments: dict[str, Any]) -> str:
+    """The wallpapers to pick from (wallpaper_catalog), narrowed to names with every word of ``query``."""
+    from .. import wallpaper_catalog
+    words = str(arguments.get("query") or "").lower().split()
+    found = [item for item in wallpaper_catalog.choices() if all(word in item["name"].lower() for word in words)]
+    if not found:
+        return ("No wallpaper on this computer matches that." if words else "No wallpapers were found on this computer.") \
+            + " KDE's Wallpaper settings page (open_settings_page kcm_wallpaper) can download more."
+    shown = found[:WALLPAPER_CARD_LIMIT]
+    return json.dumps({"wallpapers": [{"id": _choice_id(item["target"]), "name": item["name"],
+                                       **({"current": True} if item["current"] else {})} for item in shown],
+                       "more": len(found) - len(shown),
+                       "note": "The user sees these as thumbnails under your answer and sets one with a click; "
+                               "the card also opens KDE's Wallpaper settings. Do not list them or their paths."},
+                      ensure_ascii=False)
+
+
+def wallpaper_card(text: str) -> dict[str, Any] | None:
+    """The picker card for a ``wallpaper_choices`` result: each listed wallpaper with its preview and target."""
+    from .. import wallpaper_catalog
+    try:
+        ids = [item["id"] for item in json.loads(text)["wallpapers"]]
+    except (ValueError, KeyError, TypeError):
+        return None
+    by_id = {_choice_id(item["target"]): item for item in wallpaper_catalog.choices()}
+    shown = [by_id[choice] for choice in ids if choice in by_id]
+    return {"kind": "wallpapers", "wallpapers": shown} if shown else None
 
 
 def set_accent_color(arguments: dict[str, Any]) -> str:
@@ -296,8 +344,8 @@ def set_key_repeat(arguments: dict[str, Any]) -> str:
 
 def appearance_tools() -> list[Tool]:
     return [
-        Tool("set_wallpaper", "Set the desktop wallpaper: one picture ('image'), or a slideshow of every picture "
-             "in a folder ('folder'). It applies at once on every screen and checks that it took; no restart is "
+        Tool("set_wallpaper", "Set the desktop wallpaper: one picture or installed wallpaper package ('image'), or a "
+             "slideshow of every picture in a folder ('folder'). It applies at once on every screen and checks that it took; no restart is "
              "needed.",
              object_schema({"image": {"type": "string", "description": "A picture file"},
                             "folder": {"type": "string", "description": "A folder of pictures, for a slideshow"},
@@ -306,6 +354,13 @@ def appearance_tools() -> list[Tool]:
              RISK_CHANGE, set_wallpaper,
              summarize=lambda a: f"Show a slideshow of {a['folder']} as the wallpaper" if a.get("folder")
              else f"Set the wallpaper to {a.get('image', '?')}"),
+        Tool("wallpaper_choices", "Show the user the wallpapers on this computer as thumbnails they can click to set, "
+             "one per wallpaper (KDE's packages and the user's wallpaper folders), with a button for KDE's Wallpaper "
+             "settings. Use it whenever the user wants to see, browse or choose a wallpaper, instead of listing files. "
+             "'query' keeps those whose name has every word.",
+             object_schema({"query": {"type": "string", "description": "Words of a wallpaper's name (optional)"}}),
+             RISK_READ, wallpaper_choices, summarize=lambda a: "Show the wallpapers" + (
+                 f" named like {a['query']}" if a.get("query") else ""), card=wallpaper_card),
         Tool("set_accent_color", "Set the accent colour used for highlights.",
              object_schema({"color": {"type": "string", "description": "#rrggbb or a colour name"}}, ["color"]),
              RISK_CHANGE, set_accent_color, summarize=lambda a: f"Set the accent colour to {a.get('color', '?')}"),

@@ -82,6 +82,7 @@ PositionedWindow {
 
     // The conversation list grows the window on its left, so the chat itself stays put.
     leftExtra: resultsView.sidebarShownWidth
+    keepRightEdge: true  // only the list changes its width, on the left (PositionedWindow.qml)
     onLeftExtraChanged: layoutPopup()
     onPopupMoved: (x, y) => session.saveUi({ panel_popup_x: x, panel_popup_y: y })
     // Placed in the same step as the resize, so the new size and position reach the compositor together
@@ -176,7 +177,6 @@ PositionedWindow {
         anchors.fill: parent
         session: popup.session
         fieldAtBottom: popup.location === PlasmaCore.Types.BottomEdge
-        backAtTop: resultsView.fullSizeTool && !popup.popupGrowsUp
         selectedIndex: popup.selectedIndex
         widthInGridUnits: popup.widthInGridUnits
         heightInGridUnits: popup.heightInGridUnits

@@ -18,7 +18,9 @@ How it looks at a command:
 - The line is split into simple commands at ``;``, ``&&``, ``||``, ``|``,
   ``&`` and newlines, honouring quotes. Leading variable assignments and
   wrappers (``env``, ``nice``, ``nohup``, ``time``, ``timeout``, ...) are
-  skipped to find the real program.
+  skipped to find the real program. The brackets of a subshell or group around
+  a command are dropped first (``_ungrouped``); escaped ones, such as
+  ``find``'s ``\\( … \\)``, are arguments and stay.
 - Each program is checked against the lists below; some need a matching
   argument (``git clean``, ``pacman -R``, ``find -delete``). Installing or
   upgrading system software (``pacman -S``, ``yay -S``, ``apt install``,
@@ -331,6 +333,18 @@ def _runs_downloaded_script(line: str) -> str:
     return ""
 
 
+def _ungrouped(command: str) -> str:
+    """``command`` without the brackets of a subshell or group (``(cd x; ls)``, ``{ ls; }``) around it.
+
+    A bracket escaped with a backslash is an argument, not grouping: ``find . \\( -name a -o -name b \\)``
+    keeps its closing ``\\)``, which stripping would cut to a lone backslash that cannot be read.
+    """
+    text = command.strip().lstrip("({ \t")
+    while text and text[-1] in "){} \t" and not (len(text) > 1 and text[-2] == "\\"):
+        text = text[:-1]
+    return text
+
+
 def _classify_line(line: str, cwd: str, depth: int) -> str:
     reason = _runs_downloaded_script(line)
     if reason:
@@ -342,7 +356,7 @@ def _classify_line(line: str, cwd: str, depth: int) -> str:
             if reason:
                 return reason
     for command in _split_commands(line):
-        reason = _classify_simple(command.strip("(){} \t"), cwd, depth)
+        reason = _classify_simple(_ungrouped(command), cwd, depth)
         if reason:
             return reason
     return ""
@@ -503,7 +517,7 @@ def _reads(command: str, depth: int = 0) -> bool:
         inner = match.group(1) or match.group(2) or ""
         if inner.strip() and not _reads(inner, depth + 1):
             return False
-    parts = [part.strip("(){} \t") for part in _split_commands(command)]
+    parts = [_ungrouped(part) for part in _split_commands(command)]
     if not any(parts):
         return False
     for part in parts:

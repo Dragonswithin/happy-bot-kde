@@ -55,17 +55,30 @@ import "barInput.js" as BarInput
  * - The open assistant (popup or floating) shows the file finder, current
  *   chat or welcome screen, and typing there is a request: nothing is
  *   searched as the user types and Enter sends it to the assistant, which
- *   searches when the request needs it. Only the file finder ("Find a file"
+ *   searches when the request needs it. On the welcome screen, after a short
+ *   pause (`commandDelay`, `session.matchStart`), an instant command ("timer
+ *   10m", "volume 30") gets a line saying Enter runs it at once instead of
+ *   asking, and a sum, conversion, date, time elsewhere or character shows its
+ *   answer right away (a click copies it); Enter on one of those opens the
+ *   Calculate page with the text (`openCalculate`). Matching applications show
+ *   there too (a click starts one); Enter starts the first when the text is
+ *   the start of its name ("firef"), opens "Search the web" with a web
+ *   address ("github.com", `openWebSearch`), and otherwise asks. Only the file finder ("Find a file"
  *   on the welcome screen, `session.finding`, `searchable`) shows the
  *   same recent chips as the empty panel bar until something is typed, and
  *   searches as the user types. "Search the web" is the same finder for
  *   bookmarks, visited websites, the offline library's pages (once it
  *   is set up) and web pages, after a longer pause (the web search is
  *   slower); an offline library page opens inside Happy Bot, and the Ask row asks
- *   the assistant to search the web. "Find a file" is the same search as the panel bar (applications,
- *   settings, answers, saved chats, files); there Down/Up move a
+ *   the assistant to search the web. "Find a file" searches applications,
+ *   settings, saved chats and files; there Down/Up move a
  *   selection, Tab completes the top result's name, Enter opens the
- *   selected result, and the Ask row below asks the assistant to find it. Leaving (Back,
+ *   selected result, and the Ask row below asks the assistant to find it. Unlike
+ *   the panel bar it leaves out answers, characters and instant commands, and
+ *   it looks for photos only when the text asks for them. "Calculate" is the
+ *   third finder: only answers (sums, conversions, dates, times elsewhere) and
+ *   characters, Enter copies the selected one, and before anything is typed
+ *   it shows the answers copied there this session. Leaving (Back,
  *   Escape on an empty field, closing, sending) ends it. Optional prefixes
  *   (barInput.js) say what Enter asks (`?` web, `>` a shell command). With
  *   no results, Up and Down recall earlier requests from this session.
@@ -123,7 +136,9 @@ import "barInput.js" as BarInput
  * The daemon's address and token belong to DaemonClient.qml. The settings
  * dialog (contents/config/config.qml) holds appearance options and the
  * assistant's own setup; `openSettings` shows it, which is where a "no model
- * yet" message sends the user.
+ * yet" message sends the user. ChatViewReporter.qml tells the daemon which chat
+ * is on screen, so a long request finishing there plays its sound without a
+ * notification over the answer.
  */
 PlasmoidItem {
     id: root
@@ -285,6 +300,19 @@ PlasmoidItem {
                 root.surface.refocus();
             }
         }
+    }
+
+    // No "finished" notification over a chat being read (ChatViewReporter.qml).
+    ChatViewReporter {
+        session: session
+        client: root.standalone ? "app" : "panel"
+        open: root.assistantOpen
+    }
+
+    Timer {
+        id: commandDelay
+        interval: 200  // ms of no typing on the start screen before looking the text up (`session.matchStart`)
+        onTriggered: session.matchStart(root.pendingQuery)
     }
 
     Timer {
@@ -708,6 +736,10 @@ PlasmoidItem {
                     root.openingForVoice = false;
                 }
                 root.talk("assistant");
+            } else if (fresh && data.action.startsWith("chat:")) {
+                // The "finished" notification's Open: show that conversation, opening Happy Bot if needed.
+                if (!root.floatingOpen) root.openForApplication();
+                root.surface.resumeChat(data.action.substring(5));
             } else if (fresh && data.action === "open") {
                 if (root.floatingOpen) {
                     root.closePopup();
@@ -1019,6 +1051,12 @@ PlasmoidItem {
 
     function handleEdited(text) {
         root.pendingQuery = String(text || "").trim();
+        // The start screen shows an answer, or says Enter will run an instant command, as the user types.
+        if (session.onStartScreen && root.pendingQuery.length > 0) commandDelay.restart();
+        else {
+            commandDelay.stop();
+            session.startMatch = null;
+        }
         if (session.article && root.pendingQuery.length > 0) {
             session.closeArticle();  // typing while reading an article searches again
         }
@@ -1171,7 +1209,52 @@ PlasmoidItem {
             root.openHit(session.hits[root.surface.selectedIndex]);
             return;
         }
+        // On the start screen an instant command ("timer 10m") runs at once, as it would from the panel bar, a
+        // sum, conversion, date or character opens the Calculate page with it, and the start of an application's
+        // name starts it; the rest goes to the assistant.
+        // A web address typed on Home opens "Search the web" with it instead of asking (the maintainer, 2026-12-01).
+        if (text.length > 0 && session.onStartScreen && BarInput.isWebAddress(text)) {
+            commandDelay.stop();
+            session.startMatch = null;
+            root.openWebSearch(text);
+            return;
+        }
+        if (text.length > 0 && session.onStartScreen && !session.busy) {
+            commandDelay.stop();
+            session.matchStart(text, found => {
+                session.startMatch = null;
+                if (found.command) {
+                    root.clearInput();
+                    session.activateQuick(found.command, () => root.openPopup());
+                    root.closePopup();
+                } else if (found.answers.length) {
+                    root.openCalculate(text);
+                } else if (found.apps.length && found.apps[0].title.toLowerCase().startsWith(text.toLowerCase())) {
+                    root.clearInput();  // "firef" + Enter starts Firefox; a sentence naming it still goes to the AI
+                    root.openHit(found.apps[0]);
+                } else {
+                    root.askAssistant(text);
+                }
+            });
+            return;
+        }
         root.askAssistant(text);
+    }
+
+    /** The Calculate page with `text` in its field, looked up at once (Enter on a sum on the start screen). */
+    function openCalculate(text) {
+        session.startFinding("calculate");
+        root.setInput(text);
+        searchDelay.stop();
+        session.search(text);
+    }
+
+    /** "Search the web" with `text` in its field, looked up at once (Enter on a web address on Home). */
+    function openWebSearch(text) {
+        session.startFinding("web");
+        root.setInput(text);
+        searchDelay.stop();
+        session.search(text);
     }
 
     /** Sends `text` to the assistant (Enter with the Ask row selected or no results, or the Ask row clicked). */
@@ -1183,7 +1266,8 @@ PlasmoidItem {
             session.rememberWebSearch(text);
             searchDelay.stop();
             session.stopFinding();
-            text = (finder === "web" ? "Search the web for: " : "Find the file: ") + text;
+            text = (finder === "web" ? "Search the web for: " : finder === "calculate" ? "Work this out: "
+                    : "Find the file: ") + text;
         }
         if (text.length === 0 && session.needsSetup) {
             root.openSettings();

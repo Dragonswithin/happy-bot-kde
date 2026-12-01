@@ -77,7 +77,11 @@ ColumnLayout {
                     visible: !!preview.draft
                     component EditButton: ThemedControls.ToolButton {
                         enabled: !preview.working
-                        display: controls.width < Kirigami.Units.gridUnit * 29 ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
+                        // From the preview's width, not `controls.width`: the tools' scroll bar narrows that,
+                        // which switched to icons, which fit without the scroll bar, which widened it again:
+                        // a loop that hung the window at some heights.
+                        display: preview.width - 2 * Kirigami.Units.smallSpacing < Kirigami.Units.gridUnit * 29
+                            ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
                         AssistantToolTip {
                             nativeLook: preview.popup?.nativeLook ?? false
                             accent: preview.popup?.accent ?? Kirigami.Theme.highlightColor

@@ -26,7 +26,7 @@ Flow {
     spacing: Kirigami.Units.smallSpacing
 
     function when(photo) {
-        const taken = photo.taken ? Qt.formatDate(new Date(photo.taken.substring(0, 10) + "T12:00:00"), Locale.ShortFormat) : "";
+        const taken = photo.taken ? new Date(photo.taken.substring(0, 10) + "T12:00:00").toLocaleDateString(Qt.locale(), Locale.ShortFormat) : "";
         return [taken, photo.place, photo.title].filter(part => !!part).join(" · ");
     }
     function open(photo) {

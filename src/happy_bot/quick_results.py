@@ -43,6 +43,10 @@ web address ``target`` with ``xdg-open``), ``reveal`` (show the file ``target``
 selected in the file manager, through ``org.freedesktop.FileManager1``; the
 applet offers it, with ``copy``, on a file match's right-click menu).
 
+``scope`` narrows this for the places that show only part of it (``SCOPES``):
+the floating app's "Find a file" (``files``) leaves out 1-3, its Calculate page
+(``calculate``) keeps only 2 and 3, its start screen (``start``) 1-4, and ``commands``
+only 1.
 Text shorter than ``MIN_CHARS`` yields only answers. Gathering reads
 ``.desktop`` files, which are cached for ``CACHE_SECONDS``; a failing source
 is skipped, never fatal.
@@ -68,6 +72,13 @@ from .tools import apps
 from .web_preferences import site_field
 
 MAX_RESULTS = 20
+# What ``gather`` looks for: "all" (the panel bar and KRunner), "files" ("Find a file": no commands, answers
+# or characters), "calculate" (the Calculate page: an answer and characters only), "start" (the start screen:
+# an instant command, an answer, characters and up to START_APPLICATIONS applications, shown as the user
+# types; Enter runs the command, opens the Calculate page or starts an application it names instead of
+# asking the assistant) or "commands" (an instant command only).
+SCOPES = ("all", "files", "calculate", "start", "commands")
+START_APPLICATIONS = 5
 _browsers = browsers.BrowserIndex()
 MIN_CHARS = 2
 CACHE_SECONDS = 60.0
@@ -239,20 +250,34 @@ def _pages(text: str, bookmarks: bool, history: bool, index: browsers.BrowserInd
 
 def gather(text: str, conversations: list[dict[str, Any]] | None = None,
            bookmarks: bool = False, history: bool = False, index: browsers.BrowserIndex | None = None, *,
-           removed: dict[str, float] | None = None) -> list[dict[str, Any]]:
-    """Quick results for the typed text, best first (see module docstring)."""
+           removed: dict[str, float] | None = None, scope: str = "all") -> list[dict[str, Any]]:
+    """Quick results for the typed text, best first (see module docstring; ``scope`` in ``SCOPES``)."""
+    if scope not in SCOPES:
+        raise ValueError(f"scope must be one of {', '.join(SCOPES)}")
     text = text.strip()
-    results: list[dict[str, Any]] = quick_commands.match(text) if text else []
-    answer = quick_answers.answer(text) if text else None
+    if not text:
+        return []
+    results: list[dict[str, Any]] = quick_commands.match(text) if scope in ("all", "start", "commands") else []
+    if scope == "commands":
+        return results
+    answer = quick_answers.answer(text) if scope in ("all", "calculate", "start") else None
     if answer:
         results.append({"kind": "quick", "title": answer["title"], "subtitle": answer["subtitle"],
                         "icon": "accessories-calculator", "action": {"type": "copy", "target": answer["value"]}})
     if len(text) < MIN_CHARS or answer:
         return results
-    try:
-        results.extend(characters.find(text))
-    except Exception:  # noqa: BLE001 - an unreadable emoji dictionary must not hide the rest
-        pass
+    if scope in ("all", "calculate", "start"):
+        try:
+            results.extend(characters.find(text))
+        except Exception:  # noqa: BLE001 - an unreadable emoji dictionary must not hide the rest
+            pass
+    if scope == "start":
+        try:
+            results.extend(_applications(text)[:START_APPLICATIONS])
+        except Exception:  # noqa: BLE001 - an unreadable application list must not hide the answers
+            pass
+    if scope in ("calculate", "start"):
+        return results[:MAX_RESULTS]
     for source, most in ((_applications, 5), (_settings, 3)):
         try:
             results.extend(source(text)[:most])

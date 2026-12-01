@@ -45,6 +45,8 @@ Item {
 
         function init() {
             shortcut.close();
+            shortcut.posX = -1;  // each test starts from the default place, not where the last one left it
+            shortcut.posY = -1;
             shortcut.session.showingSystem = false;
             shortcut.popupPosition = Qt.point(-1, -1);
             shortcut.heightInGridUnits = 26;
@@ -79,11 +81,19 @@ Item {
             const chatLeft = () => shortcut.screenPosition.x + shortcut.leftExtra;
             const before = chatLeft();
             const narrow = shortcut.width;
+            // Anchored by its right edge, so opening the list changes only the window's size, never its margin:
+            // a margin moved ahead of the new frame flickered (the maintainer's recording, 2026-11-30).
+            const layer = shortcut.LayerShell.Window;
+            verify(layer.anchors & LayerShell.Window.AnchorRight);
+            const rightMargin = layer.margins.right;
             view.historyOpen = true;
+            compare(layer.margins.right, rightMargin);  // at once, before the window has its new size
             tryVerify(() => view.sidebarVisible && shortcut.width > narrow);
             compare(shortcut.leftExtra, view.sidebarShownWidth);
             compare(chatLeft(), before);
+            compare(layer.margins.right, rightMargin);
             view.historyOpen = false;
+            compare(layer.margins.right, rightMargin);
             tryCompare(shortcut, "width", narrow);
             compare(shortcut.leftExtra, 0);
             compare(chatLeft(), before);
@@ -98,10 +108,13 @@ Item {
         }
 
         function test_expandsFromOneEdge(data) {
+            // A short start screen, so System info is taller and the window has to grow (from one edge).
+            const buttons = shortcut.session.ui.start_screen;
+            shortcut.session.ui = Object.assign({}, shortcut.session.ui, {start_screen: ["files"]});
             shortcut.heightInGridUnits = 22;
             shortcut.popupPosition = Qt.point(20, data.top);
             shortcut.open();
-            tryCompare(shortcut, "height", shortcut.openHeight);
+            tryVerify(() => shortcut.reveal === 1 && shortcut.height === shortcut.openHeight);
             const initialHeight = shortcut.height;
             compare(shortcut.screenPosition.y, data.top);
 
@@ -114,24 +127,15 @@ Item {
 
             const back = findChild(shortcut.contentItem, "assistantBack");
             verify(back && back.visible);
-            const close = findChild(shortcut.contentItem, "assistantClose");
+            // Back is at the bottom left whichever way the window opens (the maintainer, 2026-11-30).
             const backPosition = () => back.mapToItem(shortcut.contentItem, 0, 0);
-            if (data.up) {
-                tryVerify(() => backPosition().x < shortcut.width / 4);
-                tryVerify(() => backPosition().y + back.height > shortcut.height * 0.9);
-            } else {
-                verify(close && close.visible);
-                tryVerify(() => {
-                    const backPoint = backPosition();
-                    const closePoint = close.mapToItem(shortcut.contentItem, 0, 0);
-                    return backPoint.x > shortcut.width / 2 && backPoint.x < closePoint.x
-                        && Math.abs(backPoint.y - closePoint.y) < back.height / 2;
-                });
-            }
+            tryVerify(() => backPosition().x < shortcut.width / 4);
+            tryVerify(() => backPosition().y + back.height > shortcut.height * 0.9);
 
             shortcut.session.showingSystem = false;
             tryCompare(shortcut, "height", initialHeight);
             tryVerify(() => shortcut.screenPosition.y === data.top);
+            shortcut.session.ui = Object.assign({}, shortcut.session.ui, {start_screen: buttons});
         }
 
         function test_hoverAndRetract_data() {
@@ -199,6 +203,49 @@ Item {
             leave();
             tryCompare(shortcut, "width", tabWidth);
             tryVerify(() => leftMargin() === shortcut.screenWidth - tabWidth);
+        }
+
+        function topMargin() {
+            const layer = shortcut.LayerShell.Window;
+            return layer.anchors & LayerShell.Window.AnchorBottom
+                ? shortcut.screenHeight - shortcut.height - layer.margins.bottom : layer.margins.top;
+        }
+
+        // Near the top or bottom edge (within `edgeZone`, nearer than a side) it docks there: the tab
+        // lies along the edge and the shortcut slides out of it.
+        function test_docksOnTheTopAndBottomEdges_data() {
+            return [{tag: "top", bottom: false}, {tag: "bottom", bottom: true}];
+        }
+        function test_docksOnTheTopAndBottomEdges(data) {
+            shortcut.posX = Math.round(shortcut.screenWidth / 2);
+            shortcut.posY = data.bottom ? shortcut.screenHeight - shortcut.size - 10 : 10;  // inside `edgeZone`
+            setMode(true, 100);
+            compare(shortcut.dockEdge, data.bottom ? "bottom" : "top");
+            tryVerify(() => shortcut.height <= 12 && shortcut.width > shortcut.height);  // lying along the edge
+            const tabHeight = shortcut.height;
+            tryVerify(() => topMargin() === (data.bottom ? shortcut.screenHeight - tabHeight : 0));
+            tryVerify(() => Math.abs(leftMargin() + shortcut.width / 2 - shortcut.posX - shortcut.size / 2) <= 0.5);
+            mouseMove(shortcut.contentItem, Math.floor(shortcut.width / 2), Math.floor(tabHeight / 2));
+            tryCompare(shortcut, "height", shortcut.size);
+            tryVerify(() => topMargin() === (data.bottom ? shortcut.screenHeight - shortcut.size : 0));
+            verify(!shortcut.expanded);
+            leave();
+            tryCompare(shortcut, "height", tabHeight);
+        }
+
+        // A side is kept when the button is as near a side as the top, or further from the top than `edgeZone`.
+        function test_aSideIsKeptAwayFromTheTopAndBottom() {
+            compare(shortcut.edgeFor(30, 30), "left");  // as near the side as the top
+            compare(shortcut.edgeFor(Math.round(shortcut.screenWidth * 0.3), shortcut.edgeZone + 1), "left");
+            compare(shortcut.edgeFor(Math.round(shortcut.screenWidth * 0.3), 5), "top");
+            compare(shortcut.edgeFor(shortcut.screenWidth - shortcut.size - 40, shortcut.screenHeight - shortcut.size - 2), "bottom");
+        }
+
+        // The compositor closing the surface (its screen went away) hides the window; it must come back.
+        function test_showsAgainAfterTheSurfaceIsClosed() {
+            shortcut.visible = false;
+            tryCompare(shortcut, "visible", true, 2000);
+            compare(leftMargin(), shortcut.placedX);
         }
 
         function test_clickOpensAndLeavingKeepsAssistantOpen() {

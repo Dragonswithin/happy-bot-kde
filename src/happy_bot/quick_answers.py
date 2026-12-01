@@ -166,15 +166,20 @@ def date_answer(text: str, today: datetime.date | None = None) -> tuple[str, str
     return None
 
 
+def zone_for(place: str) -> str:
+    """The time zone named for a city ("tokyo", "new york": the zone's last part), or ""."""
+    wanted = " ".join(str(place).lower().split()).replace(" ", "_")
+    zones = sorted(zone for zone in zoneinfo.available_timezones() if zone.lower().split("/")[-1] == wanted)
+    return zones[0] if zones else ""
+
+
 def world_time(text: str, now: datetime.datetime | None = None) -> tuple[str, str] | None:
     match = re.fullmatch(r"(?:time|clock) in ([a-z _'-]{2,40})", " ".join(text.lower().split()))
     if not match:
         return None
-    place = match.group(1).strip().replace(" ", "_")
-    zones = [zone for zone in zoneinfo.available_timezones() if zone.lower().split("/")[-1] == place]
-    if not zones:
+    zone = zone_for(match.group(1))
+    if not zone:
         return None
-    zone = sorted(zones)[0]
     moment = (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(zoneinfo.ZoneInfo(zone))
     return moment.strftime("%H:%M, %A"), zone.replace("_", " ")
 

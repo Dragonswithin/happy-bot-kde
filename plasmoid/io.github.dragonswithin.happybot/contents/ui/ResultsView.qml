@@ -5,6 +5,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Window
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import QtQuick.Dialogs as Dialogs
@@ -13,6 +14,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents3
 import org.kde.plasma.extras as PlasmaExtras
 
+import "barInput.js" as BarInput
 /**
  * The panel popup and floating assistant share this frame, header and composer.
  * The field sits on the side nearest the launcher with the chat's AI picker.
@@ -32,6 +34,12 @@ import org.kde.plasma.extras as PlasmaExtras
  * - SYSTEM while `session.showingSystem` is true (the start screen's
  *   System info button): SystemInfoView.qml, which fills the body and
  *   scrolls. Back or Escape returns to the start screen.
+ * - QUICK SETTINGS while `session.showingQuickSettings` is true (the start
+ *   screen's Quick settings button): QuickSettings.qml, the same way.
+ * - CALENDAR while `session.showingCalendar` is true (the start screen's date
+ *   and time button): CalendarView.qml, scrolling the same way; its "Set up a
+ *   calendar…" opens the wizard's Calendar & mail step. Back or Escape returns
+ *   to the start screen.
  * - PICTURES while `session.showingPictures` is true (the start screen's
  *   "Make a picture" button): MakePicture.qml, whose "Set up picture
  *   making…" opens the wizard's Image generation step. Back or Escape
@@ -43,6 +51,8 @@ import org.kde.plasma.extras as PlasmaExtras
  * - ASSISTANT otherwise: the welcome screen or the conversation,
  *   whose rows are TranscriptEntry.qml. It sizes to its content up to
  *   `heightInGridUnits` and then scrolls, keeping the newest part in view.
+ *   The start screen, the calendar and the quick settings size to their
+ *   content past that too, up to the screen (`fitsContent`, `fitLimit`).
  *   The welcome becomes the setup wizard's theme step (AssistantWelcome.qml
  *   `firstRun`) while no model is chosen and setup was not skipped, or
  *   after `openSetup` (`revisitingSetup`); its "Start setup" opens
@@ -96,7 +106,6 @@ AssistantSurface {
     accent: Look.assistantAccent(useRobotMascot, robotStyle, Kirigami.Theme.highlightColor)
     readonly property string assistantIcon: Look.assistantIcon(useRobotMascot, robotStyle)
     property bool fieldAtBottom: false
-    property bool backAtTop: false
     readonly property alias inputText: field.text
     property int selectedIndex: -1
     property int widthInGridUnits: 30
@@ -110,9 +119,13 @@ AssistantSurface {
     readonly property bool tasksVisible: !fixVisible && !articleVisible && session.showingTasks
     readonly property bool picturesVisible: !fixVisible && !articleVisible && session.showingPictures
     readonly property bool systemVisible: !fixVisible && !articleVisible && session.showingSystem
-    readonly property bool filesVisible: !fixVisible && !articleVisible && !systemVisible && !tasksVisible && !picturesVisible && (hasHits || hasSearchError || session.finding
+    readonly property bool calendarVisible: !fixVisible && !articleVisible && session.showingCalendar
+    readonly property bool quickSettingsVisible: !fixVisible && !articleVisible && session.showingQuickSettings
+    // Pages opened from the start screen's buttons that fill the body (Back or Escape closes them).
+    readonly property bool startPageVisible: calendarVisible || quickSettingsVisible
+    readonly property bool filesVisible: !fixVisible && !articleVisible && !systemVisible && !startPageVisible && !tasksVisible && !picturesVisible && (hasHits || hasSearchError || session.finding
         || session.searchedText.length > 0)
-    readonly property bool conversationVisible: !filesVisible && !fixVisible && !articleVisible && !systemVisible && !tasksVisible
+    readonly property bool conversationVisible: !filesVisible && !fixVisible && !articleVisible && !systemVisible && !startPageVisible && !tasksVisible
         && !picturesVisible
     readonly property bool welcomeVisible: conversationVisible && !helpVisible && (session.chatParked || session.entries.count === 0)
     property bool historyOpen: false
@@ -227,9 +240,37 @@ AssistantSurface {
     // The width the conversation list takes in the window now (its item below), for the windows that keep the
     // chat still while it slides out (PositionedWindow.qml `leftExtra`).
     readonly property int sidebarShownWidth: sidebarVisible ? sidebarWidth : 0
+    // The open conversation list (`sidebar`) keeps this much of the window's own colour all round it, and its
+    // corners follow the window's (the maintainer, 2026-11-30).
+    readonly property int drawerGap: Kirigami.Units.smallSpacing
+    readonly property real drawerRadius: Math.max(Kirigami.Units.cornerRadius * 2, radius - border.width - drawerGap)
     // The chat's own width, without the list. It never changes as the list opens or closes, so where the
-    // chat starts can be worked out from it at any moment, even half way through that change.
-    readonly property int mainWidth: Kirigami.Units.gridUnit * widthInGridUnits
+    // chat starts can be worked out from it at any moment, even half way through that change. On Home, once
+    // out of edit mode and with nothing typed, it fits the columns the cards use, as the height fits
+    // (the maintainer, 2026-11-30), but never narrower than `narrowestHome`, where the title row and the
+    // field still fit.
+    readonly property int setWidth: Kirigami.Units.gridUnit * widthInGridUnits
+    // Home's input box is a card on its grid (StartTiles.qml) while shown and placed there: the box itself
+    // (`composer`) moves into the card and the band at the window's edge closes; hidden, the band stays
+    // closed until the user types, and stays closed in edit mode (the maintainer, 2026-12-01). In chats the box is at the edge as before.
+    readonly property bool homeField: welcomeVisible && !firstRunVisible && !firstRunWizardOpen
+    readonly property Item fieldCard: homeField ? welcome.fieldSlot : null
+    readonly property bool fieldTucked: homeField && !welcome.fieldShown && (welcome.editing || inputText.length === 0)
+    // Moving the box loses its focus: give it back where the box is what is typed into (Home, a chat), not on a
+    // page with its own fields (Tasks).
+    onFieldCardChanged: if (visible && (fieldCard || (conversationVisible && !welcomeVisible))) Qt.callLater(view.focusInput)
+    readonly property int narrowestHome: Kirigami.Units.gridUnit * 16
+    // (Typing does not change it: what the text is shows over the cards, StartMatchPanel.qml.)
+    readonly property bool homeFitsWidth: welcomeVisible && !firstRunVisible && !firstRunWizardOpen
+        && !welcome.editing && welcome.usedWidth > 0
+    readonly property int mainWidth: homeFitsWidth
+        ? Math.min(setWidth, Math.max(narrowestHome, Math.ceil(welcome.usedWidth + homeChrome)))
+        : setWidth
+    // What sits beside Home's grid across the window: the margins, the conversation drawer's handle on the left
+    // and the scroll bar when Home is taller than the screen (edit mode). None of it depends on the width.
+    readonly property real homeChrome: inset * 2
+        + (drawerHandle.visible ? drawerHandle.width + drawerHandle.edgeGap : 0)
+        + (welcomeScroll.QQC2.ScrollBar.vertical.visible ? welcomeScroll.QQC2.ScrollBar.vertical.width : 0)
     readonly property string query: inputText.trim()
     readonly property bool webStartVisible: filesVisible && session.finder === "web" && !query.length
     property string setupFeature: ""
@@ -248,12 +289,22 @@ AssistantSurface {
     property int webStartIndex: -1
     onWebStartVisibleChanged: webStartIndex = -1
     readonly property int maximumHeight: Kirigami.Units.gridUnit * heightInGridUnits
-    readonly property bool fullSizeTool: firstRunWizardOpen || session.finding || articleVisible || systemVisible || tasksVisible || picturesVisible
+    // The start screen and the pages opened from its buttons (calendar, quick settings) fit their content, even
+    // past the height setting, up to the screen less a margin (`fitLimit`), so they need no scroll bar (the
+    // maintainer, 2026-11-30). Chats and the other pages keep the user's height.
+    readonly property bool fitsContent: (welcomeVisible && !firstRunWizardOpen) || startPageVisible
+    readonly property int fitLimit: Math.max(maximumHeight, (Screen.height || 720) - Kirigami.Units.gridUnit * 4)
+    readonly property bool fullSizeTool: firstRunWizardOpen || session.finding || articleVisible || systemVisible || startPageVisible
+        || tasksVisible || picturesVisible
         || helpVisible || (conversationVisible && !welcomeVisible && session.helpChat)
     readonly property real contentHeight: fixVisible
         ? fixCard.naturalHeight + inset * 2
         : filesVisible
         ? fileResults.naturalHeight
+        : calendarVisible
+        ? calendarPage.implicitHeight + inset * 2
+        : quickSettingsVisible
+        ? quickSettingsPage.implicitHeight + inset * 2
         : welcomeVisible
             ? welcomeArea.contentHeight
             : transcriptColumn.implicitHeight + view.inset * 2
@@ -336,12 +387,14 @@ AssistantSurface {
 
     width: implicitWidth
     height: implicitHeight
-    implicitWidth: Kirigami.Units.gridUnit * widthInGridUnits + (sidebarVisible ? sidebarWidth : 0)
+    implicitWidth: mainWidth + (sidebarVisible ? sidebarWidth : 0)
     // Rounded, and computed only from exact sizes (plain columns, never a
     // ListView's estimated contentHeight): the popup window resizes to this,
     // and anything that changed with the window's size would make it jump.
-    implicitHeight: fullSizeTool ? maximumHeight : Math.round(Math.min(maximumHeight, inputBar.height
-        + viewHeadingRow.implicitHeight + nudge.height + bodyHeight + bottomActions.height))
+    readonly property real naturalHeight: inputBar.height + viewHeadingRow.implicitHeight + nudge.height + bodyHeight
+        + bottomActions.height
+    implicitHeight: fitsContent ? Math.round(Math.min(fitLimit, naturalHeight))
+        : fullSizeTool ? maximumHeight : Math.round(Math.min(maximumHeight, naturalHeight))
 
     function focusInput() {
         inputBar.forceFieldFocus();
@@ -399,9 +452,13 @@ AssistantSurface {
                 return { text: i18n("Make a picture"), icon: "draw-brush" };
             if (view.systemVisible)
                 return { text: i18n("System info"), icon: "speedometer" };
+            if (view.calendarVisible)
+                return { text: i18n("Date and calendar"), icon: "view-calendar" };
+            if (view.quickSettingsVisible)
+                return { text: i18n("Quick settings"), icon: "configure" };
             if (view.filesVisible) {
-                return view.session.finder === "web"
-                    ? { text: i18n("Search the web"), icon: "globe" }
+                return view.session.finder === "web" ? { text: i18n("Search the web"), icon: "globe" }
+                    : view.session.finder === "calculate" ? { text: i18n("Calculate"), icon: "formula-symbolic" }
                     : { text: i18n("Find a file"), icon: "folder-open-symbolic" };
             }
             if (view.helpVisible || (!view.welcomeVisible && view.session.helpChat)) {
@@ -412,7 +469,7 @@ AssistantSurface {
                 const chat = view.session.history.find(item => item.id === view.session.conversationId);
                 return { text: chat?.title || view.session.conversationTitle || i18n("Chat with Happy Bot"), icon: view.assistantIcon };
             }
-            return { text: i18n("Start screen"), icon: view.assistantIcon };
+            return { text: i18n("Home"), icon: view.assistantIcon };  // the start screen
         }
 
         anchors.left: parent.left
@@ -420,14 +477,17 @@ AssistantSurface {
         anchors.top: parent.top
         height: implicitHeight
 
-        implicitHeight: titleActions.implicitHeight + Math.ceil(Kirigami.Units.smallSpacing / 2)
+        // One gap, `view.inset`, between the window's edge and what sits along it on every side: the title row
+        // here, Back at the bottom (`bottomRow`) and the typing field at the bottom (`composer`), as the pages'
+        // own content already has at the sides (the maintainer, 2026-11-30).
+        implicitHeight: titleActions.implicitHeight + view.inset
 
         RowLayout {
             id: titleActions
             anchors.fill: parent
-            anchors.leftMargin: view.inset
+            anchors.leftMargin: view.inset + view.sidebarShownWidth  // right of the open conversation list
             anchors.rightMargin: view.inset
-            anchors.topMargin: Math.ceil(Kirigami.Units.smallSpacing / 2)
+            anchors.topMargin: view.inset
             spacing: Kirigami.Units.smallSpacing
 
             Kirigami.Icon {
@@ -466,11 +526,6 @@ AssistantSurface {
                 text: i18n("Stop")
                 visible: view.session.busy && view.conversationVisible
                 onClicked: view.session.cancel()
-            }
-
-            RowLayout {
-                id: topBackSlot
-                visible: view.backAtTop
             }
 
             ThemedControls.ToolButton {
@@ -517,12 +572,15 @@ AssistantSurface {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: !view.backAtTop && !view.fieldAtBottom && backButton.visible ? backButton.implicitHeight + Kirigami.Units.smallSpacing : 0
+        height: !view.fieldAtBottom && backButton.visible
+            ? backButton.implicitHeight + view.inset * 2 : 0
 
+        // Centred in the band, so Back is `view.inset` from the bottom and left edges, as the title row is from
+        // the top (`viewHeadingRow`).
         RowLayout {
             id: bottomRow
             anchors.left: parent.left
-            anchors.leftMargin: Kirigami.Units.largeSpacing
+            anchors.leftMargin: view.inset + view.sidebarShownWidth
             anchors.verticalCenter: parent.verticalCenter
         }
     }
@@ -530,12 +588,15 @@ AssistantSurface {
     ThemedControls.ToolButton {
         id: backButton
         objectName: "assistantBack"
-        parent: view.backAtTop ? topBackSlot : view.fieldAtBottom ? composer : bottomRow
+        // Always at the bottom, wherever the window opens (the maintainer, 2026-11-30): beside the field when it
+        // is at the bottom, otherwise on its own row under the page.
+        parent: view.fieldAtBottom ? composer : bottomRow
         Layout.row: 0
         Layout.column: 0
         // In a chat, Back returns to the start screen (the chat is kept, and listed in the drawer).
         readonly property bool inChat: view.conversationVisible && !view.welcomeVisible
-        visible: view.session.finding || view.fixVisible || view.systemVisible || view.tasksVisible || view.picturesVisible
+        visible: view.session.finding || view.fixVisible || view.systemVisible || view.startPageVisible || view.tasksVisible
+            || view.picturesVisible
             || view.helpVisible || view.articleVisible || inChat
         icon.name: "go-previous"
         text: i18n("Back")
@@ -558,6 +619,8 @@ AssistantSurface {
                 view.session.stopFinding();
             } else if (view.systemVisible) {
                 if (!systemInfo.back()) view.session.closeSystemInfo();
+            } else if (view.startPageVisible) {
+                view.session.stopFinding();
             } else if (view.articleVisible) {
                 if (!articleView.back()) {  // back through the pages followed, then to the matches
                     view.session.closeArticle();
@@ -590,15 +653,22 @@ AssistantSurface {
         // but the field (tests/tst_FieldSide.qml).
         y: view.fieldAtBottom ? view.height - height : viewHeadingRow.height
         height: implicitHeight
-        implicitHeight: view.firstRunWizardOpen ? 0 : composer.implicitHeight + composer.anchors.topMargin + composer.anchors.bottomMargin
+        implicitHeight: view.firstRunWizardOpen || view.fieldCard || view.fieldTucked ? 0
+            : composer.implicitHeight + 2 * view.inset
+        clip: true  // closed (height 0) while tucked away, with the box still there to type into
 
         GridLayout {
             id: composer
+            objectName: "assistantComposer"
             rows: 1
+            // In Home's input box card while it shows, else in the band at the window's edge.
+            parent: view.fieldCard ?? inputBar
             anchors.fill: parent
-            anchors.margins: Kirigami.Units.largeSpacing
-            anchors.leftMargin: view.inset + Math.max(0, view.width - Kirigami.Units.gridUnit * view.widthInGridUnits)
-            anchors.rightMargin: view.inset
+            // The window's edge gap on every side, so the band keeps one height at the top or the bottom
+            // (tests/tst_FieldSide.qml) and sits `view.inset` from the edge it is on; none inside the card.
+            anchors.margins: view.fieldCard ? 0 : view.inset
+            anchors.leftMargin: view.fieldCard ? 0 : view.inset + Math.max(view.sidebarShownWidth, view.width - view.mainWidth)
+            anchors.rightMargin: view.fieldCard ? 0 : view.inset
             columnSpacing: Kirigami.Units.largeSpacing
 
             AttachmentTray {
@@ -699,6 +769,7 @@ AssistantSurface {
                     : view.helpVisible ? i18n("Ask your question…")
                     : view.fixVisible ? i18n("Or say what to do with the text…")
                     : view.session.finder === "web" ? i18n("Search the web…")
+                    : view.session.finder === "calculate" ? i18n("A sum, conversion or date…")
                     : view.session.finding ? i18n("Type an app or file name…") : i18n("Ask or search anything…")
                 onTextChanged: view.queryEdited(text)
                 Keys.onReturnPressed: view.acceptField()
@@ -718,7 +789,9 @@ AssistantSurface {
                     }
                 }
                 Keys.onEscapePressed: {
-                    if (view.setupFeature) {
+                    if (welcome.editing) {
+                        welcome.stopEditing();  // the start screen's edit mode (StartTiles.qml)
+                    } else if (view.setupFeature) {
                         view.setupFeature = "";
                     } else if (view.historyOpen) {
                         view.historyOpen = false;
@@ -737,6 +810,8 @@ AssistantSurface {
                         view.session.stopFinding();
                     } else if (view.systemVisible) {
                         if (!systemInfo.back()) view.session.closeSystemInfo();
+                    } else if (view.startPageVisible) {
+                        view.session.stopFinding();
                     } else if (view.session.finding) {
                         view.session.stopFinding();
                     } else {
@@ -753,6 +828,8 @@ AssistantSurface {
                 visible: !view.firstRunVisible && !view.firstRunWizardOpen
 
                 ModelPicker {
+                    // Hidden on Home when switched off in its edit mode; chats always show it.
+                    visible: session.models.length > 1 && !(view.homeField && !welcome.modelPickerShown)  // its own rule too
                     nativeLook: view.nativeLook
                     accent: view.accent
                     session: view.session
@@ -760,7 +837,9 @@ AssistantSurface {
 
                 ContextMeter {
                     objectName: "assistantContextMeter"
+                    // Goes with the model choice when that is switched off on Home (StartTiles.qml edit mode).
                     visible: view.conversationVisible && !view.session.chatParked && !!view.session.contextModel
+                        && !(view.homeField && !welcome.modelPickerShown)
                     nativeLook: view.nativeLook
                     accent: view.accent
                     session: view.session
@@ -772,6 +851,7 @@ AssistantSurface {
     MascotNudge {
         id: nudge
         anchors.left: parent.left
+        anchors.leftMargin: view.sidebarShownWidth
         anchors.right: parent.right
         anchors.top: view.fieldAtBottom ? viewHeadingRow.bottom : inputBar.bottom
         kind: view.session.nudges?.[0] || ""
@@ -791,27 +871,31 @@ AssistantSurface {
         }
     }
 
-    // --- body -----------------------------------------------------------------
+    // --- sidebar: saved conversations ---------------------------------------
+    // The whole window's height, left of the title row, the page and the field (each moves right by
+    // `sidebarShownWidth`), with only `drawerGap` of the window's colour around it and round corners (the
+    // maintainer, 2026-11-30). The clip keeps it inside the window's 1-pixel border (AssistantSurface.qml)
+    // while it slides in.
     Item {
-        id: body
-
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: nudge.bottom
-        anchors.bottom: view.fieldAtBottom ? inputBar.top : bottomActions.top
+        id: drawerArea
+        z: 2
+        x: view.border.width
+        y: view.border.width
+        width: Math.max(0, view.width - view.border.width * 2)
+        height: Math.max(0, view.height - view.border.width * 2)
         clip: true
+        visible: view.sidebarVisible
 
-        // --- sidebar: saved conversations ---------------------------------
         Rectangle {
             id: sidebar
             objectName: "conversationDrawer"
             z: 2
             clip: true
             color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.alpha(view.accent, 0.065))
+            radius: view.drawerRadius
             property real reveal: 0
-            // Start just inside the window's 1-pixel border (AssistantSurface.qml), which a child would
-            // otherwise paint over: the drawer's fill hid the window's left edge.
-            x: view.border.width + (reveal - 1) * width
+            // `drawerGap` in from the window's border (`drawerArea` starts inside it); slides in from the left.
+            x: view.drawerGap + (reveal - 1) * width
             NumberAnimation on reveal {
                 running: sidebar.visible
                 from: 0; to: 1
@@ -821,9 +905,11 @@ AssistantSurface {
             enabled: view.sidebarVisible
 
             anchors.top: parent.top
+            anchors.topMargin: view.drawerGap
             anchors.bottom: parent.bottom
-            width: Math.max(0, view.sidebarShownWidth - view.border.width)  // its right edge stays where the
-                                                                           // windows keep the chat still
+            anchors.bottomMargin: view.drawerGap
+            // Its right edge stays where the window keeps the chat still (`sidebarShownWidth`).
+            width: Math.max(0, view.sidebarShownWidth - view.border.width - view.drawerGap)
             visible: view.sidebarVisible
 
             PlasmaComponents3.Label {
@@ -974,14 +1060,66 @@ AssistantSurface {
                     }
                 }
             }
-
-            Kirigami.Separator {
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                opacity: 0.45
-            }
         }
+}
+
+    // --- what the text typed on Home is ----------------------------------------
+    // Attached to the input box wherever it is (its card on Home's grid, or the band at an edge): below it, or
+    // above it in the window's lower half, over the cards, so it never resizes the window (the maintainer,
+    // 2026-11-30). `box` is the box's place in the window; what it depends on is listed so it follows the box
+    // (mapToItem alone is not watched).
+    StartMatchPanel {
+        id: startMatchPanel
+        objectName: "startMatchPanel"
+        z: 5
+        readonly property bool matchShown: view.homeField && !welcome.editing && !!view.session.startMatch
+            && view.session.startMatch.text === view.inputText.trim()
+        webAddress: view.homeField && !welcome.editing && BarInput.isWebAddress(view.inputText) ? view.inputText.trim() : ""
+        command: matchShown ? view.session.startMatch.command : null
+        answers: matchShown ? view.session.startMatch.answers : []
+        apps: matchShown ? view.session.startMatch.apps : []
+        accent: view.accent
+        onAnswerChosen: hit => view.session.activateQuick(hit)
+        onAppChosen: hit => {
+            view.setInput("");
+            view.resultActivated(hit);  // started as from "Find a file" (main.qml openHit)
+        }
+        // The box's place in the window, measured when the panel appears and again while it shows: bindings do not
+        // follow a place worked out with mapToItem, and a stale one left the panel in the middle of the cards.
+        property rect box: Qt.rect(0, 0, 0, 0)
+        function measure() {
+            const at = composer.mapToItem(view, 0, 0);
+            const next = Qt.rect(at.x, at.y, composer.width, composer.height);
+            if (next.x !== box.x || next.y !== box.y || next.width !== box.width || next.height !== box.height)
+                box = next;
+        }
+        onShownChanged: if (shown) measure()
+        Timer {
+            interval: 50
+            repeat: true
+            running: startMatchPanel.shown && view.visible
+            onTriggered: startMatchPanel.measure()
+        }
+        readonly property bool above: box.y + box.height / 2 > view.height / 2
+        readonly property real room: above ? box.y - Kirigami.Units.smallSpacing - view.inset
+                                           : view.height - view.inset - (box.y + box.height + Kirigami.Units.smallSpacing)
+        maximumHeight: Math.max(Kirigami.Units.gridUnit * 4, room)
+        // As wide as the box, or wider for a narrow one, inside the window.
+        width: Math.min(view.width - 2 * view.inset, Math.max(box.width, Kirigami.Units.gridUnit * 18))
+        height: implicitHeight
+        x: Math.max(view.inset, Math.min(box.x, view.width - view.inset - width))
+        y: above ? box.y - Kirigami.Units.smallSpacing - height : box.y + box.height + Kirigami.Units.smallSpacing
+    }
+
+    // --- body -----------------------------------------------------------------
+    Item {
+        id: body
+
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: nudge.bottom
+        anchors.bottom: view.fieldAtBottom ? inputBar.top : bottomActions.top
+        clip: true
 
         // The drawer's handle: a small arrow tab, centred on the chat's left edge (or the drawer's right edge
         // while it is open). It slides the conversation list out to the left and back; nothing else.
@@ -992,7 +1130,7 @@ AssistantSurface {
             visible: view.chatNavigationVisible
             // Clear of the window's rounded border; the same gap open or closed, so the handle stays put.
             readonly property int edgeGap: Kirigami.Units.smallSpacing
-            x: (view.sidebarVisible ? sidebar.width : 0) + edgeGap
+            x: view.sidebarShownWidth + edgeGap  // the open list's right edge at once, not as it slides
             anchors.verticalCenter: content.verticalCenter
             width: Kirigami.Units.gridUnit
             height: Kirigami.Units.gridUnit * 3
@@ -1044,8 +1182,8 @@ AssistantSurface {
             id: content
 
             // Room for the drawer's handle on the left, so it never covers the chat.
-            anchors.leftMargin: drawerHandle.visible ? drawerHandle.width + drawerHandle.edgeGap : 0
-            anchors.left: view.sidebarVisible ? sidebar.right : parent.left
+            anchors.leftMargin: view.sidebarShownWidth + (drawerHandle.visible ? drawerHandle.width + drawerHandle.edgeGap : 0)
+            anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
@@ -1061,7 +1199,8 @@ AssistantSurface {
                 ThemedControls.Button {
                     objectName: "setUpFinder"
                     readonly property bool web: view.session.finder === "web"
-                    visible: !!view.session.searchSetup && (!view.session.searchSetup[web ? "web_search" : "file_search"] || view.hasSearchError)
+                    visible: !!view.session.searchSetup && view.session.finder !== "calculate"
+                        && (!view.session.searchSetup[web ? "web_search" : "file_search"] || view.hasSearchError)
                     text: web ? i18n("Set up web search…") : i18n("Set up file search…")
                     icon.name: "configure"
                     onClicked: view.setupFeature = web ? "web_search" : "file_search"
@@ -1249,6 +1388,64 @@ AssistantSurface {
                         width: parent.width - view.inset * 2
                         visible: view.systemVisible  // it reads the system only while shown
                         session: view.session
+                    }
+                }
+            }
+
+            PopupScrollView {
+                popup: view
+                anchors.fill: parent
+                visible: view.calendarVisible
+                QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+
+                Flickable {
+                    acceptedButtons: Qt.NoButton
+                    contentWidth: width
+                    contentHeight: calendarPage.implicitHeight + view.inset * 2
+                    flickableDirection: Flickable.VerticalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+
+                    CalendarView {
+                        id: calendarPage
+                        x: view.inset
+                        y: view.inset
+                        width: parent.width - view.inset * 2
+                        visible: view.calendarVisible  // it reads the calendar only while shown
+                        session: view.session
+                        accent: view.accent
+                        nativeLook: view.nativeLook
+                        onSetupRequested: {
+                            view.session.stopFinding();
+                            view.openSetup("pim");
+                        }
+                    }
+                }
+            }
+
+            PopupScrollView {
+                popup: view
+                anchors.fill: parent
+                visible: view.quickSettingsVisible
+                QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+
+                Flickable {
+                    acceptedButtons: Qt.NoButton
+                    contentWidth: width
+                    contentHeight: quickSettingsPage.implicitHeight + view.inset * 2
+                    flickableDirection: Flickable.VerticalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+
+                    QuickSettings {
+                        id: quickSettingsPage
+                        x: view.inset
+                        y: view.inset
+                        width: parent.width - view.inset * 2
+                        visible: view.quickSettingsVisible  // it reads the computer only while shown
+                        session: view.session
+                        accent: view.accent
+                        nativeLook: view.nativeLook
                     }
                 }
             }
@@ -1451,6 +1648,7 @@ AssistantSurface {
             }
 
             PopupScrollView {
+                id: welcomeScroll
                 popup: view
                 anchors.fill: parent
                 visible: view.welcomeVisible && !view.firstRunWizardOpen
@@ -1493,6 +1691,10 @@ AssistantSurface {
                             welcomeArea.contentY = 0;
                         }
                         locatingApplication: view.session.locatingApplication
+                        // The cards are sized for the set width less what sits beside them (`homeChrome`):
+                        // without that, the fourth column ran off the window's right edge.
+                        fullWidth: view.setWidth - view.homeChrome
+                        fieldHeight: composer.implicitHeight
                         x: view.inset
                         y: Kirigami.Units.smallSpacing
                         width: Math.max(1, welcomeArea.width - view.inset * 2)
@@ -1507,10 +1709,25 @@ AssistantSurface {
                             view.setInput("");
                             view.focusInput();
                         }
-                        buttons: firstRun ? [] : (view.session.ui.start_screen || ["files", "web", "help"])
+                        buttons: firstRun ? [] : (view.session.ui.start_screen || ["files", "web", "calculate", "help", "calendar"])
+                        places: view.session.ui.start_screen_places || ({})
+                        showGreeting: view.session.ui.start_greeting !== false
+                        showField: view.session.ui.start_field !== false
+                        showModelPicker: view.session.ui.start_model_picker !== false
+                        gridSize: view.session.ui.start_grid || [4, 4]
+                        onLayoutEdited: layout => view.session.saveUi({
+                            start_screen: layout.order, start_screen_places: layout.cells, start_greeting: layout.greeting,
+                            start_field: layout.field, start_model_picker: layout.modelPicker, start_grid: layout.grid })
                         onTasksChosen: view.session.showTasks()
+                        onCalendarChosen: view.session.showCalendar()
+                        onQuickSettingsChosen: view.session.showQuickSettings()
                         onSystemInfoChosen: view.session.showSystemInfo()
                         onPicturesChosen: view.session.showPictures()
+                        onCalculateChosen: {
+                            view.session.startFinding("calculate");
+                            view.setInput("");
+                            view.focusInput();
+                        }
                         onWebSearchChosen: {
                             view.session.startFinding("web");
                             view.setInput("");

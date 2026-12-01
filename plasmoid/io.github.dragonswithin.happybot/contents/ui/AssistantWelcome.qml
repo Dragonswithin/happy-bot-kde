@@ -5,24 +5,36 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents3
 
 /**
  * The welcome shown in a conversation that has nothing in it yet
- * (ResultsView.qml shows it while the conversation is open and empty): a
- * greeting with Happy Bot's picture (`assistantIcon`, tinted with `accent`),
- * a line on what it can do, and a few starting points (find a file, search
- * the web, desktop help, and System info, Tasks or Make a picture when switched on), which the user
- * picks and orders in the settings (`buttons`, the `ui.start_screen`
- * setting); they stay square, in one row of three, or of four once there
- * are four or more. "Find a file" emits `findFilesChosen` and "Search the
+ * (ResultsView.qml shows it while the conversation is open and empty), called
+ * Home: a greeting with Happy Bot's picture (`assistantIcon`, tinted with `accent`), a line on what
+ * it can do, and a few starting points (find a file, search
+ * the web, calculate, desktop help, the date and calendar, quick settings, System info, Tasks, Make a
+ * picture, and an extra card with Happy Bot's picture), each where the user put it by holding one down
+ * (StartTiles.qml's edit mode: `buttons`, `places` and `showGreeting`, the `ui.start_screen`,
+ * `ui.start_screen_places` and
+ * `ui.start_greeting` settings, reported with `layoutEdited` for saving; the greeting can be hidden there
+ * too). "Find a file" emits `findFilesChosen` and "Search the
  * web" `webSearchChosen`, which ResultsView.qml turns into its finders
  * (`AssistantSession.finder`: matching applications, settings and files, or
  * bookmarks, visited websites and web pages, show as the user types);
+ * The date and time button shows the time and date (`now`) and emits
+ * `calendarChosen`, which opens CalendarView.qml; "Quick settings" emits
+ * `quickSettingsChosen`, which opens QuickSettings.qml (with the power
+ * buttons, which the start screen leaves out: the maintainer, 2026-11-30).
+ * "Calculate" emits `calculateChosen`, which ResultsView.qml turns into the
+ * Calculate page (the "calculate" finder: sums, conversions, dates and
+ * characters as the user types, nothing else);
  * "System info" emits `systemInfoChosen`, which opens SystemInfoView.qml, and
  * "Make a picture" `picturesChosen`, which opens MakePicture.qml.
+ * What the typed text is (an instant command, answers, matching applications) shows beside the input
+ * box, wherever it is (StartMatchPanel.qml, placed by ResultsView.qml), not here.
  * The Help tile opens a screenshot preview and question field. It names the
  * current application when known, or offers Desktop help.
  *
@@ -58,30 +70,81 @@ ColumnLayout {
     signal helpChosen()
     signal findFilesChosen()
     signal webSearchChosen()
+    signal calculateChosen()
+    signal calendarChosen()
+    signal quickSettingsChosen()
     signal systemInfoChosen()
     signal tasksChosen()
     signal picturesChosen()
 
     // The start screen's buttons, in the user's order (`ui.start_screen`, src/happy_bot/ui_settings.py).
-    property var buttons: ["files", "web", "help"]
-    readonly property var tiles: welcome.buttons.map(id => {
+    property var buttons: ["files", "web", "calculate", "help", "calendar"]
+    property date now: new Date()
+    Timer {
+        interval: 15000
+        repeat: true
+        running: welcome.visible && welcome.buttons.indexOf("calendar") >= 0
+        triggeredOnStart: true
+        onTriggered: welcome.now = new Date()
+    }
+    // Every start screen button, in the default order (StartTiles.qml shows `buttons` of them, sized by
+    // `sizes`, and lists the rest in its edit mode). `label` is what the button says, `name` its plain name.
+    readonly property var catalog: ["field", "files", "web", "calculate", "help", "calendar", "quick", "tasks", "system",
+                                    "pictures", "mascot"]
+        .map(id => {
         switch (id) {
-        case "files": return { label: i18n("Find a file"), icon: "folder-open-symbolic" };
-        case "web": return { label: i18n("Search the web"), icon: "globe", web: true };
-        case "tasks": return { label: i18n("Tasks"), icon: "view-task", tasks: true };
-        case "pictures": return { label: i18n("Make a picture"), icon: "draw-brush", pictures: true };
-        case "system": return { label: i18n("System info"), icon: "speedometer", system: true };
-        case "help": return welcome.appName
-            ? { label: i18n("Help with %1", welcome.appName), icon: welcome.helpWithIcon || welcome.helpWith["class"],
-                appIcon: true, help: true }
-            : { label: i18n("Desktop help"), icon: "computer-symbolic", help: true };
-        default: return null;
+        case "files": return { id, label: i18n("Find a file"), icon: "folder-open-symbolic" };
+        case "web": return { id, label: i18n("Search the web"), icon: "globe" };
+        case "calculate": return { id, label: i18n("Calculate"), icon: "formula-symbolic" };
+        case "quick": return { id, label: i18n("Quick settings"), icon: "configure" };
+        // The date and time button shows the time and date itself (`now`, kept current while shown).
+        case "calendar": return { id, name: i18n("Date and calendar"), icon: "view-calendar",
+                                  label: welcome.now.toLocaleTimeString(Qt.locale(), Locale.ShortFormat) + "\n"
+                                      + Qt.formatDate(welcome.now, "ddd d MMM") };
+        case "tasks": return { id, label: i18n("Tasks"), icon: "view-task" };
+        case "pictures": return { id, label: i18n("Make a picture"), icon: "draw-brush" };
+        case "system": return { id, label: i18n("System info"), icon: "speedometer" };
+        // An extra card with Happy Bot's picture, off unless added; it does nothing yet (the maintainer,
+        // 2026-11-30).
+        case "mascot": return { id, label: "", name: i18n("Happy Bot"), mascot: true };
+        // Home's input box, as a card (ResultsView.qml puts the box into it: `fieldSlot`).
+        case "field": return { id, label: "", name: i18n("Input box"), field: true };
+        case "help": return Object.assign({ id, name: i18n("Help with the current app"), enabled: !welcome.locatingApplication,
+            description: welcome.appName ? i18n("Preview a screenshot of this window, then ask a question.")
+                                         : i18n("Preview a screenshot of your desktop, then ask a question.") },
+            welcome.appName
+            ? { label: i18n("Help with %1", welcome.appName), icon: welcome.helpWithIcon || welcome.helpWith["class"], appIcon: true }
+            : { label: i18n("Desktop help"), icon: "computer-symbolic" });
         }
-    }).filter(tile => tile !== null)
+    })
+    // Where each button sits on Home's grid (`ui.start_screen_places`) and whether the greeting shows
+    // (`ui.start_greeting`); an edit (StartTiles.qml edit mode) reports them with the order for saving.
+    property var places: ({})
+    property bool showGreeting: true
+    property bool showField: true        // the input box as a card on Home (`ui.start_field`)
+    property bool showModelPicker: true  // the model choice beside it on Home (`ui.start_model_picker`)
+    property var gridSize: [4, 4]        // Home's grid, [columns, rows] (`ui.start_grid`)
+    // An edit: {order, cells, greeting, field, modelPicker, grid} (StartTiles.qml `edited`).
+    signal layoutEdited(var layout)
+    // Where the input box goes on Home while its card is shown and placed, else null.
+    readonly property Item fieldSlot: !welcome.firstRun && startTiles.fieldShown && startTiles.fieldPlaced
+        ? startTiles.fieldSlot : null
+    readonly property bool fieldShown: startTiles.fieldShown
+    readonly property bool modelPickerShown: startTiles.modelPicker
+    readonly property alias editing: startTiles.editing
+    // The width Home has with the window at its set width; the cards are sized for it. `usedWidth` is how
+    // much of it the cards use (less when they fill fewer than four columns), for the window to fit.
+    property real fullWidth: 0
+    property real fieldHeight: 0  // the input box's own height, for its card's row (StartTiles.qml)
+    readonly property real usedWidth: startTiles.usedWidth
+    function stopEditing() { startTiles.stopEditing(); }
+
     spacing: Kirigami.Units.largeSpacing
 
     Item {
         id: greeting
+        objectName: "startGreeting"
+        visible: welcome.firstRun || startTiles.greeting
 
         readonly property real artworkWidth: Math.min(width * 0.32, Kirigami.Units.gridUnit * 8)
         Layout.fillWidth: true
@@ -142,6 +205,25 @@ ColumnLayout {
                 animate: welcome.animateGreeting
             }
         }
+
+        // Holding the greeting down starts edit mode too, where × hides it.
+        MouseArea {
+            anchors.fill: parent
+            z: -1
+            enabled: !welcome.firstRun && !startTiles.editing
+            onPressAndHold: startTiles.startEditing()
+        }
+        ThemedControls.ToolButton {
+            objectName: "startGreetingHide"
+            visible: startTiles.editing && !welcome.firstRun
+            anchors.top: parent.top
+            anchors.right: parent.right
+            icon.name: "window-close"
+            display: QQC2.AbstractButton.IconOnly
+            text: i18n("Hide the greeting")
+            Accessible.name: text
+            onClicked: startTiles.hideGreeting()
+        }
     }
 
     Loader {
@@ -182,73 +264,47 @@ ColumnLayout {
         }
     }
 
-    GridLayout {
-        id: shortcuts
-        objectName: "welcomeShortcuts"
-        // The first-run welcome has no tiles; an empty grid would still take room and leave the
-        // welcome scrolling to blank space.
-        visible: welcome.tiles.length > 0
+    StartTiles {
+        id: startTiles
+        // The first-run welcome has no buttons.
+        visible: !welcome.firstRun
         Layout.fillWidth: true
-        // Squares in one row: three columns, four once there are four or more buttons (more wrap), so
-        // fewer buttons leave room instead of stretching wide.
-        columns: width >= Kirigami.Units.gridUnit * 25 ? (welcome.tiles.length > 3 ? 4 : 3) : 1
-        rowSpacing: Kirigami.Units.smallSpacing
-        columnSpacing: Kirigami.Units.largeSpacing
-        uniformCellWidths: true
-
-        Repeater {
-            model: welcome.tiles
-
-            PlasmaComponents3.ItemDelegate {
-                id: shortcut
-                required property var modelData
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumWidth: 0
-                padding: Kirigami.Units.largeSpacing * 1.5
-                text: modelData.label
-                enabled: !modelData.help || !welcome.locatingApplication
-                Accessible.description: modelData.help ? (welcome.appName
-                    ? i18n("Preview a screenshot of this window, then ask a question.")
-                    : i18n("Preview a screenshot of your desktop, then ask a question.")) : ""
-                AssistantToolTip {
+        fullWidth: welcome.fullWidth > 0 ? welcome.fullWidth : width
+        fieldHeight: welcome.fieldHeight
+        catalog: welcome.catalog
+        savedOrder: welcome.buttons
+        savedCells: welcome.places
+        mascotCard: Component {
+            Item {
+                GreetingPortrait {
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width, parent.height)
+                    height: width
+                    iconSource: welcome.assistantIcon
+                    robotStyle: welcome.robotStyle
                     accent: welcome.accent
-                    text: shortcut.Accessible.description
-                    visible: modelData.help === true && parent.hovered
+                    animate: welcome.animateGreeting
                 }
-                onClicked: modelData.help ? welcome.helpChosen()
-                    : modelData.web ? welcome.webSearchChosen()
-                    : modelData.tasks ? welcome.tasksChosen()
-                    : modelData.pictures ? welcome.picturesChosen()
-                    : modelData.system ? welcome.systemInfoChosen()
-                    : welcome.findFilesChosen()
-
-                background: Rectangle {
-                    radius: Kirigami.Units.cornerRadius * 2
-                    color: Qt.alpha(shortcut.hovered || shortcut.down ? welcome.accent : Kirigami.Theme.textColor,
-                                    shortcut.down ? 0.16 : shortcut.hovered ? 0.10 : 0.035)
-                    border.color: shortcut.visualFocus ? welcome.accent : Qt.alpha(Kirigami.Theme.textColor, 0.14)
-                }
-                contentItem: GridLayout {
-                    columns: shortcuts.columns === 1 ? 2 : 1
-                    rowSpacing: Kirigami.Units.largeSpacing
-                    columnSpacing: Kirigami.Units.largeSpacing
-                    Kirigami.Icon {
-                        source: shortcut.modelData.icon
-                        fallback: "computer-symbolic"
-                        // An application's own icon keeps its colours; the symbolic ones take the accent.
-                        isMask: !shortcut.modelData.appIcon
-                        color: Qt.tint(Kirigami.Theme.textColor, Qt.alpha(welcome.accent, 0.55))
-                        Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
-                        Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
-                    }
-                    PlasmaComponents3.Label {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: shortcut.text
-                        wrapMode: Text.Wrap
-                    }
-                }
+            }
+        }
+        savedGreeting: welcome.showGreeting
+        savedField: welcome.showField
+        savedModelPicker: welcome.showModelPicker
+        savedGrid: welcome.gridSize
+        accent: welcome.accent
+        nativeLook: welcome.nativeLook
+        onEdited: layout => welcome.layoutEdited(layout)
+        onChosen: id => {
+            switch (id) {
+            case "help": welcome.helpChosen(); break;
+            case "web": welcome.webSearchChosen(); break;
+            case "calculate": welcome.calculateChosen(); break;
+            case "calendar": welcome.calendarChosen(); break;
+            case "quick": welcome.quickSettingsChosen(); break;
+            case "tasks": welcome.tasksChosen(); break;
+            case "pictures": welcome.picturesChosen(); break;
+            case "system": welcome.systemInfoChosen(); break;
+            default: welcome.findFilesChosen();
             }
         }
     }

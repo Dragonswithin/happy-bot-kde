@@ -60,8 +60,11 @@ switched-off tool groups are left out of the registry, and ``max_steps``
 caps the model requests. A turn that takes longer than
 ``notify_after_seconds`` (0: never; the settings page's "Notify me when a
 long request finishes" switch) ends with a desktop notification, so the
-user learns it finished even with the popup closed; its Open button opens
-the popup again, and its icon follows the mascot setting.
+user learns it finished even with the popup closed; its Open button shows
+that chat again (``open_assistant``), and its icon follows the mascot setting.
+No notification is shown while a Happy Bot window has the chat on screen
+(``chat_view``): it would cover the answer, and the completion sound has
+said it is done.
 
 Models: automatic requests rank suitable models by capability, price and measured speed; manual requests use ``model_order`` (a request that names a
 ``model`` uses only that one). Models that cannot be used are skipped with a
@@ -286,8 +289,10 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         conversation.turn_lock.release()
         server.state.update(status="idle")
         notify_after = agent["notify_after_seconds"]
-        if notify_after and time.monotonic() - started > notify_after:
-            notify_finished(conversation.title, ui_settings.assistant_icon(server.settings.get("ui")))
+        # Not while a Happy Bot window shows this chat: the notification would cover the answer being read
+        # (the completion sound has played already).
+        if notify_after and time.monotonic() - started > notify_after and not server.chat_view.watching(conversation.id):
+            notify_finished(conversation.title, ui_settings.assistant_icon(server.settings.get("ui")), conversation.id)
         app_visibility.run_after_turn()
 
 
@@ -519,14 +524,29 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
     return held[0] if held else None
 
 
-def notify_finished(title: str, icon: str = ui_settings.WAND_ICON) -> None:
+def open_assistant(conversation_id: str = "") -> None:
+    """Show Happy Bot on the conversation ``conversation_id``: the app when it runs (it hears
+    ``app_control.waker``'s "chat:<id>", which opens it there and never closes it), else the panel widget's
+    popup on its current conversation; neither running leaves nothing to show."""
+    from . import app_control
+    if app_control.running():
+        action = f"chat:{conversation_id}"
+        app_control.waker.notify(action if app_control.valid_action(action) else "open")
+        return
+    try:
+        desktop_actions.open_assistant_popup()
+    except desktop_actions.DesktopActionError:
+        pass
+
+
+def notify_finished(title: str, icon: str = ui_settings.WAND_ICON, conversation_id: str = "") -> None:
     """Desktop notification that a long request finished, with an Open button; failures are ignored.
 
     ``icon`` is the theme icon shown (``ui_settings.assistant_icon``: the wand or the mascot).
 
     ``notify-send --wait`` blocks until the notification is used or closed,
-    so it runs on its own thread; choosing Open opens the popup on the
-    conversation (``desktop_actions.open_assistant_popup``).
+    so it runs on its own thread; choosing Open shows Happy Bot on the
+    conversation (``open_assistant``: the app, or the panel widget's popup).
     """
     if not shutil.which("notify-send"):
         return
@@ -536,9 +556,6 @@ def notify_finished(title: str, icon: str = ui_settings.WAND_ICON) -> None:
                               f"--icon={icon}", "--action=open=Open",
                               "--wait", "--", "The assistant finished", title or "Your request is done."], timeout=3600)
         if result.get("stdout", "").strip() == "open":
-            try:
-                desktop_actions.open_assistant_popup()
-            except desktop_actions.DesktopActionError:
-                pass
+            open_assistant(conversation_id)
 
     threading.Thread(target=show, name="finished-notification", daemon=True).start()

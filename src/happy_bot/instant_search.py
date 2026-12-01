@@ -21,6 +21,12 @@ A hit is ``{"title", "location", "snippet", "kind"}`` where ``kind`` is
 ``file``, ``folder`` or ``link``. ``location`` is an absolute path or an
 http(s) URL. Paths are not checked for existence beyond telling folders from
 files, because the index may know files on unmounted media.
+
+Snippets go through ``readable_snippet``: an index that read a document's
+bytes rather than its text (a PDF with an unusual font encoding, say) hands
+back control characters, which would show as rows of boxes, so a snippet
+that is more than ``UNREADABLE_SHARE`` such characters is dropped and the
+hit shows without one.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ from .web_preferences import site_field
 SEARCH_TIMEOUT_SECONDS = 8.0
 MAX_HITS = 20
 SNIPPET_CHARS = 200
+UNREADABLE_SHARE = 0.05  # a snippet with more than this share of control or replacement characters is dropped
 LOCATION_KEYS = ("path", "file_path", "filepath", "file", "filename", "uri", "url", "link", "href", "location")
 TITLE_KEYS = ("title", "name", "caption", "label")
 SNIPPET_KEYS = ("excerpt", "snippet", "summary", "description", "content", "text", "preview")
@@ -71,6 +78,24 @@ def _first_text(item: dict[str, Any], keys: tuple[str, ...]) -> str:
     return ""
 
 
+def _unreadable(character: str) -> bool:
+    code = ord(character)
+    return code < 0x20 or 0x7F <= code < 0xA0 or code == 0xFFFD or 0xE000 <= code < 0xF900
+
+
+def readable_snippet(text: str) -> str:
+    """``text`` on one line and cut to ``SNIPPET_CHARS``, or "" when it is not readable text."""
+    if not text:
+        return ""
+    bad = sum(1 for character in text if _unreadable(character) and character not in "\t\n\r")
+    if bad > len(text) * UNREADABLE_SHARE:
+        return ""
+    snippet = " ".join("".join(" " if _unreadable(character) else character for character in text).split())
+    if len(snippet) > SNIPPET_CHARS:
+        snippet = snippet[: SNIPPET_CHARS - 1].rstrip() + "…"
+    return snippet
+
+
 def _hit_from_object(item: dict[str, Any]) -> dict[str, str] | None:
     for key in LOCATION_KEYS:
         located = _normalise_location(item.get(key))
@@ -80,10 +105,8 @@ def _hit_from_object(item: dict[str, Any]) -> dict[str, str] | None:
         title = _first_text(item, TITLE_KEYS)
         if not title:
             title = location if kind == "link" else (os.path.basename(location.rstrip("/")) or location)
-        snippet = " ".join(_first_text(item, SNIPPET_KEYS).split())
-        if len(snippet) > SNIPPET_CHARS:
-            snippet = snippet[: SNIPPET_CHARS - 1].rstrip() + "…"
-        return {"title": title, "location": location, "snippet": snippet, "kind": kind}
+        return {"title": title, "location": location, "snippet": readable_snippet(_first_text(item, SNIPPET_KEYS)),
+                "kind": kind}
     return None
 
 

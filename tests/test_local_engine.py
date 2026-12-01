@@ -51,12 +51,14 @@ class SizeTest(unittest.TestCase):
         self.assertEqual(roomy["choices"][-1]["tokens"], 262144)
         self.assertTrue(all(choice["fits"] for choice in roomy["choices"]))
         self.assertEqual(roomy["recommended"], local_engine.SPEED_CAP)  # room for more, but longer is slower
+        self.assertEqual(roomy["suggested_keep_alive"], "1h")  # plenty of memory: keep it loaded
         with engine(HYBRID):
             tight = local_engine.plan("http://127.0.0.1:1", "qwen3.8:27b", ENGINE, memory=23 * GIB)
         fitting = [choice["tokens"] for choice in tight["choices"] if choice["fits"]]
         self.assertEqual(tight["recommended"], max(fitting))
         self.assertLess(tight["recommended"], local_engine.SPEED_CAP)
         self.assertFalse(tight["choices"][-1]["fits"])
+        self.assertEqual(tight["suggested_keep_alive"], "5m")  # memory is short: free it after a while
         with engine(HYBRID):  # the memory saver's half-size cache lets a bigger size fit in the same memory
             saver = local_engine.plan("http://127.0.0.1:1", "qwen3.8:27b", {**ENGINE, "memory_saver": True}, memory=23 * GIB)
         self.assertGreater(saver["recommended"], tight["recommended"])
@@ -91,7 +93,8 @@ class ApplyTest(unittest.TestCase):
             kept = local_engine.apply(daemon, keep_alive="1h", memory_saver=True)
         answering.assert_called_with("http://127.0.0.1:43210", local_engine.RESTART_SECONDS)  # waited for it
         self.assertTrue(result["restarted"])
-        self.assertEqual(local_chat.engine_settings(self.units), {"context": 65536, "keep_alive": "1h", "memory_saver": True})
+        self.assertEqual(local_chat.engine_settings(self.units), {"context": 65536, "keep_alive": "1h", "memory_saver": True,
+                                                                  "threads": 0, "backend": ""})
         self.assertIn("stay loaded for an hour", kept["message"])
         unit = (self.units / local_chat.UNIT).read_text()
         self.assertIn("Environment=OLLAMA_FLASH_ATTENTION=1\nEnvironment=OLLAMA_KV_CACHE_TYPE=q8_0\n", unit)

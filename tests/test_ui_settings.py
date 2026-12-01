@@ -50,6 +50,22 @@ class NotificationIconTests(unittest.TestCase):
             ask_stream.notify_finished("Wallpaper", assistant_icon({"robot_mascot": True, "robot_style": "orbit"}))
         self.assertIn(f"--icon={MASCOT_ICON}-orbit", sent[0])
 
+    def test_open_on_the_notification_shows_the_app_and_else_the_panel_popup(self) -> None:
+        # Seen live 2026-11-30: with only the app (no panel widget), Open did nothing.
+        from happy_bot import app_control, desktop_actions
+        opened: list[str] = []
+        with mock.patch.object(ask_stream.shutil, "which", return_value="/usr/bin/notify-send"), \
+                mock.patch.object(ask_stream, "run_command", return_value={"stdout": "open\n"}), \
+                mock.patch.object(ask_stream.threading, "Thread", side_effect=lambda target, **_: mock.Mock(start=target)), \
+                mock.patch.object(app_control.waker, "notify", side_effect=lambda action: opened.append("app:" + action)), \
+                mock.patch.object(desktop_actions, "open_assistant_popup", side_effect=lambda: opened.append("panel")):
+            with mock.patch.object(app_control, "running", return_value=True):
+                ask_stream.notify_finished("Wallpaper", conversation_id="Ab3_x-9")
+                ask_stream.notify_finished("Wallpaper", conversation_id="../odd id")  # not an id: just open
+            with mock.patch.object(app_control, "running", return_value=False):
+                ask_stream.notify_finished("Wallpaper")
+        self.assertEqual(opened, ["app:chat:Ab3_x-9", "app:open", "panel"])
+
     def test_robot_tray_icons_install_with_their_own_art_and_remove_independently_of_app_icon(self) -> None:
         root = Path(__file__).resolve().parents[1]
         images = root / "plasmoid" / MASCOT_ICON / "contents/images"
@@ -124,6 +140,41 @@ class UiSchemaTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(UiSettingsError, message):
                 validate_ui(bad)
         self.assertEqual(validate_settings({})["ui"], UI_DEFAULTS)
+
+    def test_home_places_are_whole_cells_on_four_columns_with_gaps(self) -> None:
+        places = {"calendar": [0, 0, 2, 2], "files": [2, 3, 1, 1], "mascot": [3, 0, 1, 4], "field": [0, 2, 3, 1]}
+        ui = validate_ui({"start_screen_places": places, "start_greeting": False})
+        self.assertEqual(ui["start_screen_places"], places)
+        self.assertFalse(ui["start_greeting"])
+        self.assertTrue(validate_ui({})["start_greeting"])
+        self.assertTrue(validate_ui({})["start_field"])
+        self.assertTrue(validate_ui({})["start_model_picker"])
+        with self.assertRaisesRegex(UiSettingsError, "'start_screen'"):
+            validate_ui({"start_screen": ["field"]})  # the input box is shown by start_field, not listed
+        self.assertNotIn("mascot", validate_ui({})["start_screen"])  # an extra card, off unless added
+        for bad in ({"calendar": [0, 0, 5, 1]}, {"calendar": [0, 0, 1, 5]}, {"calendar": [3, 0, 2, 1]},
+                    {"calendar": [-1, 0, 1, 1]}, {"calendar": [0, 5, 1, 1]},
+                    {"calendar": [0, 3, 1, 3]}, {"teleport": [0, 0, 1, 1]},
+                    {"calendar": [True, 0, 1, 1]}, {"calendar": [0, 0, 2]}, {"calendar": "2x2"}, ["calendar"]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(UiSettingsError, "'start_screen_places'"):
+                validate_ui({"start_screen_places": bad})
+        # The grid: 1-4 each way, and places inside the chosen one.
+        self.assertEqual(validate_ui({})["start_grid"], [4, 4])
+        small = validate_ui({"start_grid": [2, 3], "start_screen_places": {"files": [1, 2, 1, 1]}})
+        self.assertEqual(small["start_grid"], [2, 3])
+        for bad in ([5, 4], [0, 4], [4], [True, 4], "4x4"):
+            with self.subTest(grid=bad), self.assertRaisesRegex(UiSettingsError, "'start_grid'"):
+                validate_ui({"start_grid": bad})
+        with self.assertRaisesRegex(UiSettingsError, "'start_screen_places'"):
+            validate_ui({"start_grid": [2, 2], "start_screen_places": {"files": [2, 0, 1, 1]}})
+        # One row more for the input box (cards may share it), but no taller cards and a one-row box.
+        validate_ui({"start_grid": [2, 2], "start_screen_places": {"field": [0, 0, 1, 1], "files": [1, 0, 1, 1],
+                                                                    "web": [0, 1, 1, 2]}})
+        for bad in ({"files": [0, 0, 1, 3]}, {"field": [0, 0, 2, 2]}, {"files": [0, 3, 1, 1]}):
+            with self.subTest(places=bad), self.assertRaisesRegex(UiSettingsError, "'start_screen_places'"):
+                validate_ui({"start_grid": [2, 2], "start_screen_places": bad})
+        # The sizes kept briefly before places are dropped, not refused.
+        self.assertNotIn("start_screen_sizes", validate_ui({"start_screen_sizes": {"calendar": [2, 2]}}))
 
     def test_chosen_style_persists_even_with_the_wand_enabled(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

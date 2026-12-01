@@ -78,7 +78,12 @@ def _line(event: dict[str, Any]) -> str:
         span = f"{_shown(event['start'])}–{end:%H:%M}" if end.date() == event["start"].astimezone().date() \
             else f"{_shown(event['start'])} – {_shown(end)}"
     where = f" at {event['location']}" if event["location"] else ""
-    return f"- {span}: {event['summary'] or '(no title)'}{where} [id {urllib.parse.urlsplit(event['href']).path}]"
+    return f"- {span}: {event['summary'] or '(no title)'}{where} [id {event_id(event)}]"
+
+
+def event_id(event: dict[str, Any]) -> str:
+    """An event's id for the AI and the calendar page: its path on the server."""
+    return urllib.parse.urlsplit(event["href"]).path
 
 
 def _event_url(arguments: dict[str, Any], account: dict[str, Any]) -> str:
@@ -89,6 +94,17 @@ def _event_url(arguments: dict[str, Any], account: dict[str, Any]) -> str:
     return urllib.parse.urljoin(account["url"], path)
 
 
+def events_between(read_settings: Settings, start: datetime.datetime, end: datetime.datetime) -> list[dict[str, Any]]:
+    """The events of the user's chosen calendars between ``start`` and ``end``, in time order (repeating ones
+    expanded); raises ``DavError`` when the server cannot be read. Used by ``agenda`` and the calendar page
+    (calendar_routes.py)."""
+    client, account = _dav(read_settings)
+    found = [event for calendar in _calendars(client, account) for event in client.events(calendar, start, end)]
+    found.sort(key=lambda event: event["start"] if isinstance(event["start"], datetime.datetime)
+               else datetime.datetime.combine(event["start"], datetime.time()).astimezone())
+    return found
+
+
 def agenda(arguments: dict[str, Any], read_settings: Settings) -> str:
     first = _when(arguments.get("start") or datetime.date.today().isoformat(), "start")
     days = arguments.get("days", 1)
@@ -96,13 +112,10 @@ def agenda(arguments: dict[str, Any], read_settings: Settings) -> str:
         raise ToolFailure(f"days must be a whole number from 1 to {MAX_DAYS}")
     start = first if isinstance(first, datetime.datetime) else datetime.datetime.combine(first, datetime.time()).astimezone()
     end = start + datetime.timedelta(days=days)
-    client, account = _dav(read_settings)
     try:
-        found = [event for calendar in _calendars(client, account) for event in client.events(calendar, start, end)]
+        found = events_between(read_settings, start, end)
     except DavError as error:
         raise ToolFailure(str(error)) from error
-    found.sort(key=lambda event: event["start"] if isinstance(event["start"], datetime.datetime)
-               else datetime.datetime.combine(event["start"], datetime.time()).astimezone())
     span = f"{start:%a %-d %b}" + (f" to {end - datetime.timedelta(days=1):%a %-d %b}" if days > 1 else "")
     return f"{span}: " + ("nothing in the calendar." if not found else "\n" + "\n".join(_line(event) for event in found))
 
