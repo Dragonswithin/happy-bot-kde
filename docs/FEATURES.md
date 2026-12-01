@@ -159,7 +159,7 @@ Mascot nudges and the floating shortcut (Phase 12):
 
 - ✓ A small gold note on the mascot signals low battery, low disk space,
   waiting updates or a pending restart. Open Happy Bot to see the issue and
-  its suggested action. Dismiss a nudge to hide it until the condition clears
+  its suggested action on Home (not over a chat or another page). Dismiss a nudge to hide it until the condition clears
   and returns. The pose has been rendered and checked at panel and floating sizes,
   and seen on 2026-11-30 for waiting updates on the tray icon, the docked
   shortcut and the popup. The tray icon's tooltip names the nudge too

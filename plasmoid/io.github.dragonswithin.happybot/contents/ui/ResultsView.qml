@@ -64,8 +64,10 @@ import "barInput.js" as BarInput
  * `drawerStandIn` catches a second click made without moving the mouse,
  * which Wayland reports at the handle's old place). It stays closed
  * until opened. Selecting a row resumes that chat, including its in-session
- * draft. In a chat, the Back button (`backButton`) returns to the start
- * screen, as it does from every other view.
+ * draft. In a chat, the Back button (`backButton`) returns to Home, as it
+ * does from every other view, and the title row's + (`newChat`) starts a new
+ * chat, leaving the one before in the drawer. The desktop nudge
+ * (MascotNudge.qml) shows on Home only.
  *
  * ResultsPopup.qml wraps this in the popup window; keeping the content in
  * its own item lets it be rendered and checked outside Plasma. `session` is
@@ -528,6 +530,27 @@ AssistantSurface {
                 onClicked: view.session.cancel()
             }
 
+            // A new chat from inside one (the maintainer, 2026-12-01); the one left stays in the drawer.
+            ThemedControls.ToolButton {
+                objectName: "newChat"
+                Layout.preferredHeight: Kirigami.Units.gridUnit * 1.5
+                icon.name: "list-add"
+                text: i18n("New conversation")
+                display: QQC2.AbstractButton.IconOnly
+                visible: backButton.inChat
+                AssistantToolTip {
+                    nativeLook: view.nativeLook
+                    accent: view.accent
+                    text: parent.text
+                    visible: parent.hovered || parent.visualFocus
+                }
+                onClicked: {
+                    view.session.newChat();
+                    view.clearInput();
+                    view.focusInput();
+                }
+            }
+
             ThemedControls.ToolButton {
                 objectName: "windowPin"
                 Layout.preferredHeight: Kirigami.Units.gridUnit * 1.5
@@ -791,8 +814,9 @@ AssistantSurface {
         kind: view.session.nudges?.[0] || ""
         needsSetup: view.session.needsSetup
         accent: view.accent
+        // On Home only (the maintainer, 2026-12-01): in a chat or a page the panel icon's gold notice is enough.
         // Never over setup (its theme step or the wizard): a nudge is about the computer, not about setting up.
-        visible: suggestion !== null && view.conversationVisible && !view.helpVisible && !view.session.busy && !view.session.listening
+        visible: suggestion !== null && view.welcomeVisible && !view.helpVisible && !view.session.busy && !view.session.listening
                  && !view.session.pendingApprovals && view.inputText.length === 0
                  && !view.firstRunVisible && !view.firstRunWizardOpen
         height: visible ? implicitHeight : 0

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Exercise the desktop nudge inside the shared panel and floating assistant view; it never shows over the
-// setup wizard.
+// Exercise the desktop nudge inside the shared panel and floating assistant view: on Home only, never over
+// the setup wizard; and the title row's + that starts a new chat from inside one.
 import QtQuick
 import QtTest
 import org.kde.plasma.components as PlasmaComponents3
@@ -84,6 +84,25 @@ Item {
             compare(card.height, 0);
             view.firstRunWizardOpen = false;
             verify(card.visible);
+        }
+
+        // In a chat the panel icon's notice is enough (the maintainer, 2026-12-01); + there starts a new chat.
+        function test_onHomeOnlyAndPlusStartsANewChat() {
+            const plus = findItem(view, item => item.objectName === "newChat");
+            verify(card.visible);
+            verify(!plus.visible);  // already on Home
+            view.session.appendEntry("user", "Hello");
+            verify(!view.welcomeVisible);
+            verify(!card.visible);
+            compare(card.height, 0);
+            verify(plus.visible);
+            view.setInput("half a thought");
+            mouseClick(plus);
+            compare(view.session.entries.count, 0);
+            verify(view.welcomeVisible);
+            compare(view.inputText, "");
+            verify(card.visible);
+            verify(!plus.visible);
         }
 
         function test_conditionsWaitUntilTheUserIsFree() {
