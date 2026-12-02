@@ -16,7 +16,9 @@ installs, in one background job (``SetupJob``), what the reviewed list offers (p
    less than the model needs, and tiled decoding when the model asks for it. Like the local chat
    engine it starts and stops with the daemon (``PartOf``/``WantedBy``);
 4. a test picture, which the wizard shows, and the ``pictures`` settings pointing at it
-   (``service`` "local", ``own_server``).
+   (``service`` "local", ``own_server``). Switching models from Make a picture (MakePicture.qml) runs the
+   same job with ``test=False``: the server answering is the check, so a downloaded model is ready in
+   seconds rather than after a picture.
 
 What is installed is recorded in ``<folder>/installed.json`` (the release, the build and the model's
 whole list entry), so restarting, moving and updating never depend on the list still offering it.
@@ -371,7 +373,7 @@ class SetupJob:
         with self.lock:
             return dict(self.state)
 
-    def start(self, server: "AssistantServer", model: str) -> dict[str, Any]:
+    def start(self, server: "AssistantServer", model: str, test: bool = True) -> dict[str, Any]:
         document = picture_catalog.catalog()
         ready = readiness(server.settings, server.unit_dir, document)
         entry = picture_catalog.model(document, model)
@@ -388,12 +390,12 @@ class SetupJob:
                 raise SetupError("Setting up the picture generator needs the desktop session's user service manager.")
             self.stop.clear()
             self.state = {"state": "working", "model": model, "message": "Preparing", "completed": 0, "total": 0}
-            self.worker = threading.Thread(target=copy_context().run, args=(self._run, server, document, entry),
+            self.worker = threading.Thread(target=copy_context().run, args=(self._run, server, document, entry, test),
                                            daemon=True, name="picture-setup")
             self.worker.start()
             return self.status()
 
-    def _run(self, server: "AssistantServer", document: dict[str, Any], entry: dict[str, Any]) -> None:
+    def _run(self, server: "AssistantServer", document: dict[str, Any], entry: dict[str, Any], test: bool = True) -> None:
         def progress(message: str, done: int = 0, total: int = 0) -> None:
             if self.stop.is_set() or server.settings["agent"]["local_only"]:
                 raise SetupError("Setup stopped. Retry to continue the downloads.")
@@ -412,10 +414,12 @@ class SetupJob:
             started = True
             endpoint = start(server.unit_dir, location, release, kind, entry)
             _record(location, release, kind, entry)
-            progress("Making a test picture (the first one takes longest)")
-            from . import pictures
-            sample = pictures.keep(test_picture(endpoint, api_key(location)),
-                                   {"prompt": TEST_PROMPT, "service": "local", "model": entry["id"], "cost": 0})
+            sample = None
+            if test:
+                progress("Making a test picture (the first one takes longest)")
+                from . import pictures
+                sample = pictures.keep(test_picture(endpoint, api_key(location)),
+                                       {"prompt": TEST_PROMPT, "service": "local", "model": entry["id"], "cost": 0})
             _systemctl("enable", UNIT)
             previous = server.settings.get("pictures") or {}
 
@@ -429,7 +433,8 @@ class SetupJob:
             show_start_button(server)
             with self.lock:
                 self.state.update(state="done", completed=0, total=0, picture=sample,
-                                  message=f"{entry['title']} is ready. Here is its first picture.")
+                                  message=f"{entry['title']} is ready. Here is its first picture." if test
+                                  else f"{entry['title']} is ready.")
         except Exception as error:  # noqa: BLE001  any failure is reported and the unit left off
             if started and not already and _own_unit(server.unit_dir):
                 user_timers.systemctl("disable", "--now", UNIT)

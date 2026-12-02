@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// ResultsView.qml's height: the start screen (with every button), the calendar and the quick settings fit their
-// content even past the height setting, so they need no scroll bar (the maintainer, 2026-11-30), while a chat
-// keeps the height setting. The daemon is a recording fake; nothing is sent.
+// ResultsView.qml's height: the start screen (with every button), the calendar, the quick settings and Make a
+// picture fit their content even past the height setting, so they need no scroll bar (the maintainer,
+// 2026-11-30 and 2026-12-01), while a chat keeps the height setting. The daemon is a recording fake; nothing is sent.
 import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
@@ -30,6 +30,10 @@ Item {
                     dnd: {on: false}, night_light: {on: false},
                     power_profile: {current: "balanced", choices: ["performance", "balanced", "power-saver"]},
                     keyboard: {layouts: [{short: "us", name: "English (US)"}], current: 0}, battery: null});
+                else if (path === "/pictures") success({ok: true, enabled: true, service: "local", model: "a",
+                    local: {model: "a", models: [{id: "a", title: "Model A", edits: true, downloaded: true, fits: true,
+                                                  download_gb: 0, about: "A model."}]}});
+                else if (path === "/pictures/make") success({ok: true, state: "idle", pictures: []});
             }
         }
     }
@@ -246,6 +250,23 @@ Item {
             session.entries.clear();
             session.models = [];
             session.ui = Object.assign({}, session.ui, {start_model_picker: true});
+        }
+
+        // Make a picture grows and shrinks with what it shows instead of scrolling (the maintainer, 2026-12-01).
+        function test_make_a_picture_fits_its_content() {
+            session.showPictures("");
+            const pictures = findChild(view, "assistantPictures");
+            tryVerify(() => pictures.ready && findChild(pictures, "pictureModel").visible);
+            verify(view.fitsContent);
+            tryVerify(() => Math.abs(view.height - Math.min(view.fitLimit, Math.round(view.naturalHeight))) <= 1);
+            const before = view.height;
+            pictures.editing = [String(Qt.resolvedUrl("../plasmoid/io.github.dragonswithin.happybot/contents/images/happy-bot.svg"))
+                .replace(/^file:\/\//, "")];
+            tryVerify(() => findChild(pictures, "pictureEditPreview").visible);
+            tryVerify(() => view.height > before);  // the preview made it taller, not a scroll bar
+            verify(view.height > view.maximumHeight);
+            pictures.editing = [];
+            session.stopFinding();
         }
 
         function test_other_pages_keep_the_height_setting() {

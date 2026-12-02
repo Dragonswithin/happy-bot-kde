@@ -532,6 +532,25 @@ class LocalSetupTest(unittest.TestCase):
         record = picture_setup.installed(self.location)
         self.assertEqual((record["release"], record["build"], record["model"]["id"]), ("master-2000-abc", "vulkan", "middle"))
 
+        # Switching models from Make a picture: no test picture, the same settings.
+        drawn = mock.Mock(return_value=PNG)
+        with mock.patch.object(picture_catalog, "catalog", return_value=self.document), \
+                mock.patch.object(picture_setup, "readiness", return_value=ready), \
+                mock.patch.object(picture_setup, "folder", return_value=self.location), \
+                mock.patch.object(picture_setup, "build_kind", return_value="vulkan"), \
+                mock.patch.object(picture_setup, "prepare_server"), \
+                mock.patch.object(picture_setup, "download_model"), \
+                mock.patch.object(picture_setup, "start", return_value="http://127.0.0.1:4321"), \
+                mock.patch.object(picture_setup, "test_picture", drawn), \
+                mock.patch.object(picture_setup, "_systemctl"), \
+                mock.patch.object(picture_setup.user_timers, "systemctl", return_value=(True, "")), \
+                mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.location.parent / "data")}):
+            job.start(server, "middle", test=False)
+            job.worker.join(10)
+        drawn.assert_not_called()
+        self.assertEqual((job.status()["state"], job.status()["picture"]), ("done", None))
+        self.assertEqual(server.settings["pictures"]["model"], "middle")
+
 
 class UpdateTest(unittest.TestCase):
     def setUp(self):

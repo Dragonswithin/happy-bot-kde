@@ -360,10 +360,10 @@ Automation and help:
   be an optional thing users can setup in the wizard"): the wizard's Image generation step sets up Happy
   Bot's own generator (pinned stable-diffusion.cpp, Vulkan, FLUX.2 [klein] 4B or Z-Image-Turbo), connects
   the user's own (OpenAI images API, ComfyUI, AUTOMATIC1111/Forge) or an online service (OpenAI, Google,
-  OpenRouter); pictures in chat (made or changed), from a start-screen "Make a picture", saved, copied
-  or set as wallpaper; online costs counted exactly where the service reports them and capped monthly;
+  OpenRouter); pictures in chat (made or changed), from a start-screen "Make a picture" (which switches
+  and downloads the picture model in place, 2026-12-01), saved, copied or set as wallpaper; online costs counted exactly where the service reports them and capped monthly;
   family-safe on by default. (pictures.py, picture_services.py, picture_setup.py, picture_routes.py,
-  tools/picture_tools.py, PictureSetup.qml, PicturesCard.qml, MakePicture.qml)
+  tools/picture_tools.py, PictureSetup.qml, PicturesCard.qml, MakePicture.qml, PictureModelPicker.qml)
 - ● Picture models sized to the computer (2026-11-29, the maintainer asked whether two models were the
   best, and about smaller and larger computers and updates): a reviewed list published from the project
   (picture_models.json, picture_catalog.py, checked weekly by scripts/check_picture_catalog.py) with

@@ -12,7 +12,9 @@ import org.kde.kirigami as Kirigami
  * pictures from a description without going through the chat (src/happy_bot/picture_routes.py
  * `POST /pictures/make`). The user types what to draw, picks a size (`pictures.SIZES`: square, wide, tall)
  * and a style, which is added to the description in words; "Change a picture…" picks a picture file to
- * change instead of starting afresh, and shows it under the buttons until it is cleared.
+ * change instead of starting afresh, and shows it under the buttons until it is cleared. The picture model is
+ * chosen, and downloaded when needed, right here (PictureModelPicker.qml, from the same `GET /pictures` as
+ * `ready`); Make waits while a model is being switched and while the one in use cannot change a picture.
  *
  * Words are not drawn as typed: the daemon first writes them out as a full description (an AI on this
  * computer, when set up; the page says "Writing the description…"), since a picture model takes every word
@@ -38,6 +40,7 @@ ColumnLayout {
     property var shown: []  // this session's pictures, oldest first
     property string description: ""  // the description the last picture was drawn from
     property bool ready: true  // picture making is set up
+    property var info: null  // GET /pictures: the service, and the models offered for PictureModelPicker.qml
     property string problem: ""
     property var editing: []
     property bool asWritten: false
@@ -56,7 +59,7 @@ ColumnLayout {
     spacing: Kirigami.Units.largeSpacing
 
     function load() {
-        session.request("GET", "/pictures", null, data => { page.ready = !!data.enabled; }, () => {});
+        session.request("GET", "/pictures", null, data => { page.info = data; page.ready = !!data.enabled; }, () => {});
         session.request("GET", "/pictures/make", null, data => {
             if (data.state === "working") page.job = data;  // a picture still being made shows its progress
         }, () => {});
@@ -177,6 +180,17 @@ ColumnLayout {
                 model: page.styles.map(style => style.label)
             }
         }
+        PictureModelPicker {
+            id: modelPicker
+            Layout.fillWidth: true
+            session: page.session
+            info: page.info
+            editing: page.editing.length > 0
+            nativeLook: page.nativeLook
+            accent: page.accent
+            pollInterval: page.pollInterval
+            onSwitched: page.load()
+        }
         RowLayout {
             spacing: Kirigami.Units.smallSpacing
             ThemedControls.Button {
@@ -202,7 +216,7 @@ ColumnLayout {
                 icon.name: "draw-brush"
                 text: page.working ? (page.job.step === "describing" ? i18n("Writing the description…") : i18n("Drawing…"))
                     : page.editing.length ? i18n("Change it") : i18n("Make it")
-                enabled: !page.working && words.text.trim().length > 0
+                enabled: !page.working && !modelPicker.working && !modelPicker.cannotEdit && words.text.trim().length > 0
                 onClicked: page.make()
             }
         }

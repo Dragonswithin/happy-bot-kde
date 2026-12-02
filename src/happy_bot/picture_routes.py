@@ -15,8 +15,8 @@ Setting up, from the setup wizard's Image generation step (PictureSetup.qml):
   service on, or changing its address or key, checks it first. ``{"enabled": false}`` turns picture
   making off; ``{"family_safe": false}``, ``quality``, ``avoid_text``, ``detailed_prompts``, ``monthly_cap`` and
   ``price`` alone change only themselves. ``recommended`` (in ``GET /pictures``) holds the recommended values.
-- ``POST /pictures/local`` (``{"model"}``): set up Happy Bot's own generator in the background;
-  ``GET /pictures/local`` follows it. ``POST /pictures/local/remove`` (``{"delete_downloads"}``) removes it
+- ``POST /pictures/local`` (``{"model", "test"}``): set up Happy Bot's own generator, or switch its model,
+  in the background (``"test": false`` skips the test picture); ``GET /pictures/local`` follows it. ``POST /pictures/local/remove`` (``{"delete_downloads"}``) removes it
   and turns picture making off when it pointed there.
 
 Using the pictures (PicturesCard.qml, MakePicture.qml):
@@ -188,7 +188,8 @@ def save(server: "AssistantServer", query: dict[str, list[str]], body: dict[str,
 
 def local_start(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     try:
-        return 200, {"ok": True, **server.picture_setup.start(server, str(body.get("model") or ""))}
+        return 200, {"ok": True, **server.picture_setup.start(server, str(body.get("model") or ""),
+                                                                test=body.get("test") is not False)}
     except SetupError as error:
         return _invalid(str(error))
 
