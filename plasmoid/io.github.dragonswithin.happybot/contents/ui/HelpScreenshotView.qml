@@ -5,6 +5,15 @@ import QtQuick
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PC3
 
+/**
+ * The Help preview's screenshot (HelpPreview.qml): fitted to the view (`fitScale`) and zoomed up to the
+ * capture's own pixels or 16×, whichever is more (`zoom`, `maximumZoom`), about a point (`zoomAt`) by the
+ * mouse wheel, by a two-finger pinch about the fingers' midpoint (roadmap Phase 27), or by HelpPreview.qml's
+ * + and − buttons. A drag pans a zoomed picture. While `action` is "point" a press marks where the user means,
+ * and while it is "crop" a drag chooses an area; each is reported with `editRequested(action, coordinates)` in
+ * fractions of the original picture, so marks land on its pixels whatever the zoom. A pinch is never taken for
+ * a point or a crop. Nothing is pressed while `busy`.
+ */
 Rectangle {
     id: viewport
     property color accent: Kirigami.Theme.highlightColor
@@ -42,7 +51,8 @@ Rectangle {
     }
 
     function zoomAt(factor, x, y) {
-        if (picture.status !== Image.Ready || mouse.pressed) return;
+        // A finger pressed while pinching is the pinch's; any other press would make it pan instead.
+        if (picture.status !== Image.Ready || (mouse.pressed && !pinch.active)) return;
         const next = Math.max(1, Math.min(maximumZoom, zoom * factor));
         if (next === zoom) return;
         if (next === 1) { fit(); return; }
@@ -82,12 +92,37 @@ Rectangle {
         }
     }
 
+    // Two fingers zoom about their midpoint, taking the gesture over from the press area below.
+    PinchHandler {
+        id: pinch
+        objectName: "screenshotPinch"
+        target: null
+        property real lastScale: 1
+        onActiveChanged: {
+            lastScale = 1;
+            if (active) {
+                // The first finger panned a little before the second made this a pinch (whose take-over then
+                // cancelled that press): undo that pan.
+                if (mouse.pressOpen) viewport.center = mouse.pressCenter;
+                mouse.pressOpen = false;
+                mouse.pinched = true;
+                mouse.panning = false;
+            }
+        }
+        onActiveScaleChanged: {
+            if (!active) return;
+            viewport.zoomAt(activeScale / lastScale, centroid.position.x, centroid.position.y);
+            lastScale = activeScale;
+        }
+    }
+
     MouseArea {
         id: mouse
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
         enabled: picture.status === Image.Ready && !viewport.busy
-        preventStealing: true
+        // Not `preventStealing`: no scrolling page holds the preview, so nothing else would take a pan or a crop,
+        // and a finger's press must be free to become a pinch (`pinch`).
         readonly property bool selecting: viewport.action === "point" || viewport.action === "crop"
         cursorShape: panning ? Qt.ClosedHandCursor : selecting ? Qt.CrossCursor
             : viewport.zoom > 1 ? Qt.OpenHandCursor : Qt.ArrowCursor
@@ -96,6 +131,9 @@ Rectangle {
         property point startPixel
         property point end
         property point origin
+        property bool pinched: false  // this press became a pinch: not a pan, point or crop
+        property point pressCenter  // `viewport.center` when the press began, restored if it becomes a pinch
+        property bool pressOpen: false  // a press began and was neither released nor yet turned into a pinch
 
         onWheel: wheel => {
             const steps = wheel.pixelDelta.y ? wheel.pixelDelta.y / 80 : wheel.angleDelta.y / 120;
@@ -103,6 +141,9 @@ Rectangle {
             wheel.accepted = true;
         }
         onPressed: event => {
+            pinched = false;
+            pressCenter = viewport.center;
+            pressOpen = true;
             panning = event.button === Qt.MiddleButton || !selecting;
             start = Qt.point(event.x, event.y);
             end = start;
@@ -113,13 +154,15 @@ Rectangle {
         onPositionChanged: event => {
             if (!pressed) return;
             end = Qt.point(event.x, event.y);
-            if (panning && viewport.zoom > 1) {
+            if (panning && viewport.zoom > 1 && !pinch.active) {
                 viewport.center = Qt.point((width / 2 - origin.x - end.x + start.x) / picture.width,
                                            (height / 2 - origin.y - end.y + start.y) / picture.height);
             }
         }
         onCanceled: panning = false
         onReleased: event => {
+            pressOpen = false;
+            if (pinched) { pinched = false; panning = false; return; }
             if (panning) { panning = false; return; }
             const a = startPixel;
             const b = viewport.imagePoint(event.x, event.y);

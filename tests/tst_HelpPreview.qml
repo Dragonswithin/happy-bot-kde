@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // HelpPreview.qml, "Help with the current app" in a ResultsView: the first point keeps the marked screenshot in
-// view; the wheel zooms and a drag pans while marks land on the original pixels; Retake and the per-request
+// view; the wheel, or two fingers' pinch, zooms about a point and a drag pans while marks land on the original pixels; Retake and the per-request
 // "Include screenshot" choice; Point, Crop and Undo (named buttons, wrapping when narrow); a click on the
 // preview then asking; the screenshot warning follows the allowed models and the theme; Back discards a capture
 // that arrives late. The session is a fake that answers captures and records what was sent.
@@ -126,6 +126,31 @@ Item {
                 return pixels.red(x, y) === 255 && pixels.green(x, y) === 0
                     && pixels.green(x + Math.floor(image.width / 4), y) === 128;
             }, 2000, "The marked image and its surrounding screenshot should both be visible");
+        }
+
+        // Two fingers spread apart zoom about their midpoint, which stays on the same pixel once the picture is
+        // wider than the view (until then it stays centred, as with the wheel) (roadmap Phase 27).
+        function test_pinchZoomsAboutTheFingers() {
+            clickTile("Help with Kate");
+            const image = captureImage("wide", 1920, 1080);
+            const frame = image.parent;
+            verifyFit(image);
+            const x = Math.round(frame.width * 0.45), y = Math.round(frame.height * 0.5);
+            mouseWheel(frame, x, y, 0, 480);  // past the view's width first
+            verify(image.width > frame.width);
+            const before = image.width;
+            const anchor = originalPoint(image, x, y);
+            const touch = touchEvent(frame);
+            touch.press(0, frame, x - 20, y).press(1, frame, x + 20, y).commit();
+            const widest = Math.min(x, frame.width - x) - 4;
+            for (let spread = 30; spread <= widest; spread += 10)
+                touch.move(0, frame, x - spread, y).move(1, frame, x + spread, y).commit();
+            touch.release(0, frame, x - widest, y).release(1, frame, x + widest, y).commit();
+            verify(image.width > 1.5 * before, "zoomed in");
+            const after = originalPoint(image, x, y);
+            fuzzyCompare(anchor.x, after.x, 0.01);
+            fuzzyCompare(anchor.y, after.y, 0.01);
+            frame.fit();
         }
 
         function test_wheelPanAndMarkOriginalPixels() {

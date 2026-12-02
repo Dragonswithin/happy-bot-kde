@@ -1242,6 +1242,16 @@ its tests stay:
    conversation list) only if the maintainer chooses them after using steps
    1–5.
    *Exit:* pinch zooms at the fingers' midpoint.
+   *Built 2026-12-01.* A `PinchHandler` on the Help screenshot
+   (`HelpScreenshotView.qml`) zooms about the fingers' midpoint through the
+   same `zoomAt` as the wheel. The press area under it no longer holds its
+   press (`preventStealing`; nothing around the preview scrolls), so a
+   finger's press can become a pinch, and the small pan the first finger
+   made before the second arrived is undone; a pinch is never taken for a
+   point or a crop. `tests/tst_HelpPreview.qml` pinches with two simulated
+   fingers and checks the pixel under them stays put. The Help hints say
+   "Pinch, scroll or use + and −". No swipe gestures were added (the
+   maintainer chose pinch only).
 
 *Phase exit:* on a real touch screen (the maintainer's device, or touch
 sent through the remote-desktop stream if it carries real touch events,

@@ -156,7 +156,7 @@ ColumnLayout {
                         AssistantToolTip {
                             nativeLook: preview.popup?.nativeLook ?? false
                             accent: preview.popup?.accent ?? Kirigami.Theme.highlightColor
-                            text: i18n("Fit the entire screenshot. Scroll over the picture, or use + and −, to zoom.")
+                            text: i18n("Fit the entire screenshot. Pinch or scroll over the picture, or use + and −, to zoom.")
                             visible: parent.hovered
                         }
                         onClicked: screenshot.fit()
@@ -175,7 +175,7 @@ ColumnLayout {
                             if (preview.session.helpEditProblem) return preview.session.helpEditProblem;
                             if (preview.draft.problem) return preview.draft.problem;
                             if (screenshot.imageStatus === Image.Error) return i18n("The screenshot preview couldn’t be opened.");
-                            return i18n("Scroll or use + and − to zoom. Drag to pan.");
+                            return i18n("Pinch, scroll or use + and − to zoom. Drag to pan.");
                         }
                     }
                 }
