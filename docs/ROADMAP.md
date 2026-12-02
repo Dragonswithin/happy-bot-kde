@@ -1007,6 +1007,165 @@ start screen itself (Enter runs one at once, after a line saying so); photos
 show there only when the text asks for them. The panel bar keeps everything,
 as the launcher does (`quick_results.SCOPES`).
 
+**Phase 27: Touch-friendly Happy Bot** (placed by the maintainer on
+2026-12-01: "review everything with that in mind and let's build a roadmap
+around making all of this touch friendly"). Every surface, the panel bar,
+floating shortcut, popup, Home and its pages, chat, the conversation list,
+the wizard and settings, must work with a finger and the on-screen
+keyboard alone, while mouse and keyboard use stays as it is.
+
+*Review (2026-12-01, all 131 QML files read for touch; no touch device
+used).* Happy Bot is built for a mouse: nothing tells touch from mouse, and
+the only
+touch-aware pieces are press-and-hold for Home's edit mode
+(`StartTiles.qml`, `AssistantWelcome.qml`), tap-to-open System info cards,
+`ContextMeter`'s tap tooltip, the panel's `PointHandler`, number boxes that
+ignore the wheel, and reordering by buttons rather than dragging. The
+problems, worst first:
+- Blockers. (a) Menus open only on a right-click: the floating shortcut's
+  (Settings, Setup wizard, Tasks, Quit: the app's only on-screen Quit;
+  `FloatingButton.qml`), the panel icon's and panel bar's
+  (`CompactRepresentation.qml`, `PanelBar.qml`), file, app and web results'
+  (`FileResults.qml`), Home's site tiles (`WebStartPage.qml`), recent chips
+  (`RecentChips.qml`) and photos (`PhotosCard.qml`). (b) Moving the window
+  fights scrolling: in the floating and positioned windows a window-move
+  area (`PopupDragArea.qml`, `preventStealing`) lies under every scrolling
+  page (`PopupScrollView.qml`) and under the view itself, so a swipe that
+  starts on empty space moves the window instead of scrolling; file rows
+  start a drag-out on any swipe (`FileResults.qml` `DragHandler`); moving a
+  tile in edit mode starts on press with no threshold. (c) The docked
+  shortcut's tab is 8 px wide at the screen edge, where Plasma's edge
+  swipes also start (`FloatingButton.qml` `tabWidth`). (d) "Fix selected
+  text" starts only from a keyboard shortcut (`SelectionFixCard.qml`), and
+  the shortcut setting needs a physical keyboard to record
+  (`ConfigAppearance.qml` `KeySequenceItem`).
+- Hover-only. The conversation list's Pin and Delete show only on hover or
+  on the open chat (`ConversationDrawer.qml`); the floating shortcut stays
+  at its faded idle opacity; a picture's description, a photo's date and
+  place, a search error's detail, a recent file's folder, a tool's
+  description in tool-server settings, a cut-off model name and a project
+  match's path show only in hover tooltips.
+- Icon-only buttons named only by tooltip, the worst being the power row
+  (Lock and Sleep act at once, side by side with no gap; `PowerButtons.qml`),
+  the Help screenshot's toolbar when narrow (`HelpPreview.qml`), Pin, the
+  drawer handle, Tasks' Add subtask/Edit/Delete, and the model list's
+  up/down/settings/delete packed together (`SetupModels.qml`).
+- Small targets (below `gridUnit * 2`): the panel bar's mic and logo
+  (about 24 px), title-row buttons (`gridUnit * 1.5`), the drawer handle
+  (`gridUnit` wide), Home's tile resize grip (about `gridUnit * 1.4` with
+  its margin), Pin/Delete (32 px, no gap), ToolButtons in settings (about
+  30 px), Plasma SpinBox steppers (`gridUnit` wide, many taps for 5–3600
+  ranges), the task checkbox (text-less), password reveal icons, web-source
+  links, sliders' handles.
+- The on-screen keyboard. Every open, Back and several tile actions focus
+  the field (`ResultsPopup.qml`, `FloatingButton.qml`, `ResultsView.qml`
+  `focusInput`), so the keyboard rises and covers Home; the windows are
+  layer-shell surfaces KWin does not move out of its way, and with the
+  field at the bottom it sits under the keyboard. Typing-heavy inputs:
+  Tasks' due date as `YYYY-MM-DD` and reminder as `HH:MM`, long drop-downs
+  with no filter (voices, speaker packs, languages; the popup shows about
+  six rows), API keys with no reveal or explicit Save (`SetupVoice.qml`,
+  `RoleChooser.qml`), fields that save only when focus leaves
+  (`PairsEditor.qml`).
+- Mouse wording and gestures: "Press Enter", "Click to ask", "Click the
+  part…", "Scroll to zoom", "hover over the tab", "right-click the panel";
+  rows that say "Enter does this now" cannot be tapped
+  (`StartMatchPanel.qml`, `FileResults.qml`); the Help screenshot zooms at a
+  point only with the wheel (no pinch); nested scroll areas trap a finger
+  (`SetupBehavior.qml`'s instructions box, `OnlineModelChooser.qml`'s list,
+  `StartMatchPanel.qml`, `AttachmentTray.qml`); a vertical swipe starting on
+  a Quick settings slider may change the volume.
+- To check on a device: every page's `Flickable` sets
+  `acceptedButtons: Qt.NoButton`, which should block only mouse dragging;
+  whether tooltips stick after a tap; whether the floating window's
+  focus-loss closing survives the Wayland on-screen keyboard.
+
+*Verified environment (2026-12-01).* This computer has no touch screen;
+plasma-keyboard 6.8.3 and qt6-virtualkeyboard are installed but the
+on-screen keyboard is off (`kwinrc` `VirtualKeyboardEnabled=false`) and
+KWin's tablet mode is off (`TabletMode=off`; it can be forced on).
+
+*One mode for both* (the maintainer, 2026-12-01: "I would like it to be all
+one mode not a mouse and a touch mode. One mode should work for both").
+There is no touch mode, setting or tablet-mode switch: every surface has one
+layout and one set of controls, sized and labelled for a finger, which a
+mouse uses just as well. Every action has a visible way in that needs
+neither hover, a right button nor a keyboard; right-click, hover and
+shortcuts stay as extra ways in. Where one gesture has to mean different
+things (a drag on empty space moves the window with a mouse but must scroll
+under a finger), the kind of pointer making that gesture decides, never a
+mode.
+
+Built in this order; mouse and keyboard use keeps working at each step, and
+its tests stay:
+
+1. *Shared sizes and the touch checks.* One minimum target size and spacing
+   (at least `gridUnit * 2`, a gap between neighbours) in
+   `ThemedControls.qml` for icon buttons, SpinBox steppers, sliders,
+   checkboxes and reveal buttons, so every surface inherits it. QML tests
+   drive touch with `TestCase.touchEvent` alongside the mouse tests; a test
+   walks each page's controls for the minimum size; a live check forces
+   KWin's tablet mode and turns on plasma-keyboard.
+   *Exit:* the shared controls meet the size; the walking test passes on
+   Home, a chat, the conversation list and the Quick settings, Tasks and
+   System info pages.
+2. *Every action reachable.* Each item with a right-click menu (the
+   floating shortcut, panel icon, panel bar, result rows, site tiles, recent
+   chips, photos) also opens it by press-and-hold, and rows with room get a
+   visible ⋯ button. The conversation list shows Pin and Delete on every
+   row. "Fix selected text" gets a Home button that uses the text selected
+   in the other app. The shortcut setting offers a few ready shortcuts
+   beside the recorder. The docked tab gets a finger-wide area (the drawn
+   tab stays thin, and a tap reveals it), and the shortcut is no longer
+   faded until hovered.
+   *Exit:* with taps alone, every menu entry, chat action and setting is
+   reachable; a QML test per surface opens its menu by press-and-hold and
+   by right-click.
+3. *Scrolling wins over moving.* The window-move area under the pages
+   takes mouse and touchpad drags only, and the title row moves the window
+   for every pointer. File rows drag out with a mouse, or with a finger
+   after press-and-hold; a tile moves only past the drag distance. Nested
+   scroll areas hand the gesture on at their ends or grow instead; Quick
+   settings' sliders need a sideways start.
+   *Exit:* a simulated touch swipe on empty space, a file row and an
+   edit-mode tile scrolls the page; the same mouse drag still moves the
+   window, drags the file and moves the tile.
+4. *Sizes and visible labels everywhere.* The panel bar's buttons, title
+   row, drawer handle, tile resize grip, power row (names under the icons,
+   a gap between Lock and Sleep), task checkbox (the task's text toggles
+   it), model list buttons and web-source links meet the size. What only
+   hover tooltips held is shown: picture descriptions, photo captions,
+   search error details, a recent file's folder, tool descriptions, full
+   model names (wrapped), the Help toolbar's names. Wording fits both
+   ("Select" or "Tap or click", "Right-click or press and hold", "Pinch or
+   scroll to zoom"); "Enter does this now" rows can be tapped or clicked.
+   *Exit:* no interactive item under the minimum size on any page; Native
+   and a non-default mascot both checked (`tests/test_theme_coverage.py`).
+5. *The on-screen keyboard.* Check first whether Plasma raises its keyboard
+   only for a field focused by touch; if so, the field keeps taking focus
+   on open for typing at once, and if not, a field focused on its own does
+   not raise it. When the keyboard is up, the window keeps its field above
+   it (`Qt.inputMethod.keyboardRectangle`). Typing-heavy inputs get pickers
+   that suit both: date and time pickers with Today/Tomorrow for tasks, a
+   filter field in long drop-downs, presets beside SpinBoxes, reveal and
+   Save for API keys, an explicit Save where a field saved only on focus
+   loss.
+   *Exit:* with plasma-keyboard on, opening Happy Bot by touch does not
+   cover Home, the field stays visible above the keyboard, and a task with
+   a due date and reminder is made without typing a date.
+6. *Gestures.* Pinch to zoom on the Help screenshot, beside the wheel.
+   Swipe gestures beyond that (a swipe for Back, an edge swipe for the
+   conversation list) only if the maintainer chooses them after using steps
+   1–5.
+   *Exit:* pinch zooms at the fingers' midpoint.
+
+*Phase exit:* on a real touch screen (the maintainer's device, or touch
+sent through the remote-desktop stream if it carries real touch events,
+to be confirmed), the panel bar, floating shortcut, Home and every page
+opened from it, a chat, the conversation list, the wizard's steps and
+settings are each used with a finger and the on-screen keyboard alone,
+then with a mouse and keyboard, in Native and a mascot theme.
+
 **Later.** Native providers, broker-backed privileged actions, packaging
 (AUR, KDE Store), non-stdio MCP transports. The full feature backlog and
 the maintainer's priorities are in `docs/FEATURES.md`. Work is scheduled
