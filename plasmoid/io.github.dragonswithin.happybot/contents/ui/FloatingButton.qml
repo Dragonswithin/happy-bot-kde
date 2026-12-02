@@ -531,6 +531,8 @@ PositionedWindow {
                 } else if (held) {
                     held = false;
                 } else {
+                    // Opened by a finger: the field waits for a tap, so the on-screen keyboard does not rise at once.
+                    view.fingerInput = event.source !== Qt.MouseEventNotSynthesized;
                     floating.clicked();
                 }
             }

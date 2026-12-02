@@ -14,7 +14,8 @@ import org.kde.plasma.components as PlasmaComponents
  * `taskSnapshot`), filtered by status and group and sorted by due date or priority, subtasks under their task.
  * Each row completes or reopens its task with the box or by a tap on its words (so a finger has a big target;
  * roadmap Phase 27), adds a subtask, edits it, or deletes it after asking (`pendingDelete`). "New task" and Edit
- * open the form (`draft`: text, group, priority, due date, repeat, parent and a reminder time). Every change is
+ * open the form (`draft`: text, group, priority, due date, repeat, parent and a reminder time; the date and the
+ * time can be typed or chosen with one press, Today to In a week and 9:00 to 18:00). Every change is
  * one `POST /tasks` with an `action` (`save`), and a refusal or warning shows as `message`. `session` is
  * AssistantSession.qml; `back` closes the form or the question before the page.
  */
@@ -206,11 +207,31 @@ ColumnLayout {
             model: [i18n("None"), i18n("Low"), i18n("Normal"), i18n("High")]
         }
         PlasmaComponents.Label { text: i18n("Due date") }
-        ThemedControls.TextField {
-            id: dueField
+        // Typed, or chosen with one press: a date is slow to type on an on-screen keyboard (roadmap Phase 27).
+        ColumnLayout {
             Layout.fillWidth: true
-            Accessible.name: i18n("Due date")
-            placeholderText: i18n("YYYY-MM-DD")
+            spacing: Kirigami.Units.smallSpacing
+            ThemedControls.TextField {
+                id: dueField
+                Layout.fillWidth: true
+                Accessible.name: i18n("Due date")
+                placeholderText: i18n("YYYY-MM-DD")
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                Repeater {
+                    model: [{label: i18n("Today"), days: 0}, {label: i18n("Tomorrow"), days: 1},
+                            {label: i18n("In a week"), days: 7}, {label: i18n("No date"), days: -1}]
+                    ThemedControls.Button {
+                        required property var modelData
+                        objectName: "taskDue-" + modelData.days
+                        text: modelData.label
+                        onClicked: dueField.text = modelData.days < 0 ? ""
+                            : Qt.formatDate(new Date(Date.now() + modelData.days * 86400000), "yyyy-MM-dd")
+                    }
+                }
+            }
         }
         PlasmaComponents.Label { text: i18n("Repeat") }
         AssistantComboBox {
@@ -233,11 +254,29 @@ ColumnLayout {
             model: [i18n("None"), ...view.parents.map(task => task.text)]
         }
         PlasmaComponents.Label { text: i18n("Remind at") }
-        ThemedControls.TextField {
-            id: reminderField
+        ColumnLayout {
             Layout.fillWidth: true
-            Accessible.name: i18n("Reminder time")
-            placeholderText: i18n("HH:MM on the due date")
+            spacing: Kirigami.Units.smallSpacing
+            ThemedControls.TextField {
+                id: reminderField
+                Layout.fillWidth: true
+                Accessible.name: i18n("Reminder time")
+                placeholderText: i18n("HH:MM on the due date")
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                Repeater {
+                    model: ["09:00", "12:00", "18:00", ""]
+                    ThemedControls.Button {
+                        required property string modelData
+                        objectName: "taskRemind-" + (modelData || "none")
+                        text: modelData ? Qt.formatTime(new Date(2000, 0, 1, Number(modelData.slice(0, 2)), 0), Locale.ShortFormat)
+                                        : i18n("No reminder")
+                        onClicked: reminderField.text = modelData
+                    }
+                }
+            }
         }
         RowLayout {
             Layout.columnSpan: 2

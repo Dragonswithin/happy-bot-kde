@@ -110,6 +110,24 @@ ColumnLayout {
         section.setAgent("disabled_tool_groups", allowed ? others : others.concat([name]));
     }
 
+    // Common values as one press beside a number box, so a long range needs neither many presses of + and −
+    // nor the on-screen keyboard (roadmap Phase 27). `values` are [value, label] pairs; `chosen(value)` saves.
+    component Presets: Flow {
+        id: presets
+        property var values: []
+        signal chosen(int value)
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+        Repeater {
+            model: presets.values
+            ThemedControls.Button {
+                required property var modelData
+                text: modelData[1]
+                onClicked: presets.chosen(modelData[0])
+            }
+        }
+    }
+
     component Hint: QQC2.Label {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
@@ -366,6 +384,7 @@ ColumnLayout {
             Layout.fillWidth: true
 
             ThemedControls.SpinBox {
+                id: notifyAfterBox
                 wheelEnabled: false  // scrolling the page must not change it (KDE's style turns the wheel on)
                 Kirigami.FormData.label: i18n("After:")
                 visible: notifyWhenDone.checked
@@ -376,6 +395,12 @@ ColumnLayout {
                 textFromValue: (value, locale) => i18np("%1 second", "%1 seconds", value)
                 valueFromText: (text, locale) => parseInt(text) || 1
                 onValueModified: section.setAgent("notify_after_seconds", value)
+            }
+            Presets {
+                objectName: "notifyAfterPresets"
+                visible: notifyWhenDone.checked
+                values: [[30, i18n("30 seconds")], [60, i18n("1 minute")], [300, i18n("5 minutes")]]
+                onChosen: value => { notifyAfterBox.value = value; section.setAgent("notify_after_seconds", value); }
             }
         }
     }
@@ -390,6 +415,7 @@ ColumnLayout {
             Layout.fillWidth: true
 
             ThemedControls.SpinBox {
+                id: maxStepsBox
                 wheelEnabled: false  // scrolling the page must not change it (KDE's style turns the wheel on)
                 Kirigami.FormData.label: i18n("Steps per request:")
                 from: 5
@@ -397,12 +423,18 @@ ColumnLayout {
                 value: section.agent ? section.agent.max_steps : 40
                 onValueModified: section.setAgent("max_steps", value)
             }
+            Presets {
+                objectName: "maxStepsPresets"
+                values: [[20, "20"], [40, "40"], [100, "100"]]
+                onChosen: value => { maxStepsBox.value = value; section.setAgent("max_steps", value); }
+            }
 
             Hint {
                 text: i18n("Each step is one model call. Tasks in other applications can take several steps each.")
             }
 
             ThemedControls.SpinBox {
+                id: commandTimeBox
                 wheelEnabled: false  // scrolling the page must not change it (KDE's style turns the wheel on)
                 Kirigami.FormData.label: i18n("Commands may run for:")
                 from: 5
@@ -412,6 +444,11 @@ ColumnLayout {
                 textFromValue: (value, locale) => i18np("%1 second", "%1 seconds", value)
                 valueFromText: (text, locale) => parseInt(text) || 5
                 onValueModified: section.setAgent("command_timeout_seconds", value)
+            }
+            Presets {
+                objectName: "commandTimePresets"
+                values: [[60, i18n("1 minute")], [300, i18n("5 minutes")], [1800, i18n("30 minutes")]]
+                onChosen: value => { commandTimeBox.value = value; section.setAgent("command_timeout_seconds", value); }
             }
 
             Hint {

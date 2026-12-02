@@ -2,9 +2,9 @@
 // Every control on Happy Bot's main pages is big enough for a finger (Look.qml `touchTarget`; roadmap Phase 27,
 // one layout for mouse and touch): Home and its edit mode, a chat, the conversation list, the calendar, Quick
 // settings, Tasks, System info, Make a picture, "Find a file" with results, the empty "Search the web" and the
-// Fix selected text page, walked with touchTargets.js; the power row names its buttons; a tap on a task's words
-// completes it; and "Fix selected text" is reachable from a Home button, not only its keyboard shortcut. The
-// daemon is a recording fake; nothing is sent.
+// Fix selected text page, walked with touchTargets.js. Also: the power row names its buttons; a tap on a task's
+// words completes it; a task gets a due date and reminder without typing them; after a finger's press the field is not focused on its own; and "Fix selected text" is
+// reachable from a Home button, not only its keyboard shortcut. The daemon is a recording fake; nothing is sent.
 import QtQuick
 import QtTest
 import "../plasmoid/io.github.dragonswithin.happybot/contents/ui" as HappyBot
@@ -71,6 +71,11 @@ Item {
                 start_screen_places: {}, start_field: true, start_model_picker: true, start_greeting: true});
         }
 
+        // Shown and wholly inside the window, so a press lands on it.
+        function inWindow(item) {
+            return item.visible && item.width > 0 && item.mapToItem(view, 0, 0).y + item.height <= view.height;
+        }
+
         function find(item, test) {
             if (test(item)) return item;
             for (const child of item.children) {
@@ -115,6 +120,58 @@ Item {
         function test_pages(data) {
             data.open();
             check(data.tag);
+        }
+
+        // After a finger's press, Happy Bot does not put the focus in the field on its own (KWin would raise the
+        // on-screen keyboard over Home); after a mouse click it does, so typing can start at once.
+        function test_a_finger_leaves_the_field_for_a_tap() {
+            const field = findChild(view, "assistantSearchField");
+            const backTo = by => {
+                session.showCalendar();
+                const back = findChild(view, "assistantBack");
+                tryVerify(() => back.visible && back.width > 0);
+                waitForRendering(view);
+                view.forceActiveFocus();  // the focus starts away from the field
+                verify(!field.activeFocus);
+                if (by === "finger") {
+                    const touch = touchEvent(back);
+                    touch.press(0, back, back.width / 2, back.height / 2).commit();
+                    touch.release(0, back, back.width / 2, back.height / 2).commit();
+                } else {
+                    mouseClick(back);
+                }
+                tryVerify(() => view.welcomeVisible);
+                wait(50);
+            };
+            backTo("finger");
+            verify(view.fingerInput);
+            verify(!field.activeFocus);
+            backTo("mouse");
+            verify(!view.fingerInput);
+            tryVerify(() => field.activeFocus);
+        }
+
+        // A task with a due date and a reminder, made without typing either (on-screen keyboard, roadmap step 5).
+        function test_a_task_dated_and_reminded_without_typing_them() {
+            session.showTasks();
+            let add = null;
+            tryVerify(() => (add = find(view, item => item.text === "New task" && item.visible && typeof item.clicked === "function")) !== null);
+            mouseClick(add);
+            const title = find(view, item => item.Accessible && item.Accessible.name === "Task" && item.visible
+                               && item.hasOwnProperty("cursorPosition"));
+            verify(!!title);
+            title.text = "Water the fern";
+            for (const name of ["taskDue-1", "taskRemind-09:00"]) {
+                const button = findChild(view, name);
+                tryVerify(() => inWindow(button), 3000);  // the window has grown to the form
+                mouseClick(button);
+            }
+            page.posted = [];
+            const saveTask = find(view, item => item.text === "Save task" && item.visible && typeof item.clicked === "function");
+            tryVerify(() => inWindow(saveTask), 3000);
+            mouseClick(saveTask);
+            const tomorrow = Qt.formatDate(new Date(Date.now() + 86400000), "yyyy-MM-dd");
+            tryVerify(() => page.posted.some(item => item.action === "create" && item.due === tomorrow && item.reminder === "09:00"));
         }
 
         // The power row names each button under its icon, with a gap, so a finger reads what it presses.

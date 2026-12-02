@@ -33,6 +33,7 @@ Item {
     property color accent: Kirigami.Theme.highlightColor
     property bool busy: false
     property bool needsAttention: false
+    property bool pressedByFinger: false  // the last press was a touch screen's (main.qml opens without focusing the field)
     property bool open: false
 
     signal clicked()
@@ -112,6 +113,7 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: event => compact.pressedByFinger = event.source !== Qt.MouseEventNotSynthesized
         onClicked: event => {
             if (event.button === Qt.RightButton) {
                 compact.menuRequested();

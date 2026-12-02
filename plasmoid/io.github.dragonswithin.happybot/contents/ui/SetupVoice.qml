@@ -281,12 +281,24 @@ SettingsSection {
             onClicked: section.find()
         }
 
-        ThemedControls.TextField {
+        // The key can be shown to check what was typed, and saved with a button as well as by leaving the field,
+        // which an on-screen keyboard does not always do (roadmap Phase 27).
+        RowLayout {
             visible: section.engine === "service"
             Kirigami.FormData.label: i18n("API key")
-            echoMode: TextInput.Password
-            placeholderText: section.voice?.api_key === null ? i18n("Saved key") : i18n("Optional")
-            onEditingFinished: if (text) { section.set("api_key", text); clear() }
+            ThemedControls.PasswordField {
+                id: voiceKey
+                objectName: "voiceApiKey"
+                Layout.fillWidth: true
+                placeholderText: section.voice?.api_key === null ? i18n("Saved key") : i18n("Optional")
+                onEditingFinished: if (text) { section.set("api_key", text); clear() }
+            }
+            ThemedControls.Button {
+                objectName: "voiceApiKeySave"
+                text: i18n("Save key")
+                enabled: voiceKey.text.length > 0
+                onClicked: { section.set("api_key", voiceKey.text); voiceKey.clear(); }
+            }
         }
         ThemedControls.Button {
             visible: section.engine === "service" && section.voice?.api_key === null

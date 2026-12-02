@@ -29,6 +29,7 @@ PositionedWindow {
     required property AssistantSession session
     property alias useRobotMascot: resultsView.useRobotMascot
     readonly property alias inputText: resultsView.inputText
+    property alias fingerInput: resultsView.fingerInput  // opened by a finger: the field waits for a tap
     property int selectedIndex: -1
     property int widthInGridUnits: 30
     property int heightInGridUnits: 26

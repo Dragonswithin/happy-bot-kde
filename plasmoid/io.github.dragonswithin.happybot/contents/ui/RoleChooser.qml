@@ -277,11 +277,23 @@ ColumnLayout {
                         ThemedControls.TextField {
                             Layout.fillWidth: true
                             placeholderText: input.modelData.optional ? i18n("Leave empty if you prefer") : input.modelData.label
-                            echoMode: input.modelData.secret ? TextInput.Password : TextInput.Normal
+                            echoMode: input.modelData.secret && !reveal.checked ? TextInput.Password : TextInput.Normal
                             text: chooser.typed[input.key] || ""
                             Accessible.name: input.modelData.label
                             Accessible.description: input.modelData.help || ""
                             onTextEdited: chooser.typed = Object.assign({}, chooser.typed, { [input.key]: text })
+                        }
+
+                        // A secret can be shown, to check what was typed on an on-screen keyboard (roadmap Phase 27).
+                        ThemedControls.ToolButton {
+                            id: reveal
+                            objectName: "revealSecret"
+                            visible: !!input.modelData.secret
+                            checkable: true
+                            icon.name: checked ? "password-show-off" : "password-show-on"
+                            text: checked ? i18n("Hide") : i18n("Show")
+                            display: QQC2.AbstractButton.IconOnly
+                            AssistantToolTip { text: parent.text; visible: parent.hovered }
                         }
 
                         ThemedControls.Button {

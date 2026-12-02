@@ -2,7 +2,7 @@
 // Shared by the QML tests (tst_TouchTargets.qml): finds what a finger cannot press comfortably on a page,
 // every shown, enabled control smaller than Look.qml's `touchTarget` (roadmap Phase 27, "one mode for both").
 // A control is anything that can be pressed or dragged: a button or delegate (it has `clicked`), a MouseArea
-// taking a button, a slider, a spin box's +/− and a text field. Only what is on screen counts: hidden items,
+// taking a button, a slider, a drop-down, a spin box's +/− and a text field. Only what is on screen counts: hidden items,
 // see-through ones and those clipped out of their scroll area are skipped. Returns readable descriptions,
 // so a failing test names each control by its objectName, text or accessible name and its size.
 .pragma library
@@ -37,6 +37,8 @@ function kind(item) {
         return item.acceptedButtons !== 0 ? "MouseArea" : "";  // a hover-only area is not pressed
     if (item.hasOwnProperty("up") && item.hasOwnProperty("down") && item.hasOwnProperty("stepSize"))
         return "SpinBox";
+    if (typeof item.textAt === "function" && item.hasOwnProperty("popup"))
+        return "ComboBox";
     if (item.hasOwnProperty("handle") && item.hasOwnProperty("position") && item.hasOwnProperty("stepSize"))
         return "Slider";
     // A text field, unless it is a SpinBox's own text, which is pressed within the (checked) box.
@@ -63,7 +65,7 @@ function tooSmall(root, minimum) {
                 for (const step of [item.up.indicator, item.down.indicator])
                     if (step && (step.width < least || step.height < least))
                         found.push(`${name(item)} (SpinBox step ${Math.round(step.width)}×${Math.round(step.height)})`);
-            } else if (what === "Slider" || what === "TextField") {
+            } else if (what === "Slider" || what === "TextField" || what === "ComboBox") {
                 if (item.height < least)
                     found.push(`${name(item)} (${what} ${Math.round(item.width)}×${Math.round(item.height)})`);
             } else if (item.width < least || item.height < least) {

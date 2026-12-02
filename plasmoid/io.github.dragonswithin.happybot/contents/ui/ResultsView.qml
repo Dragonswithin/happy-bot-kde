@@ -406,7 +406,31 @@ AssistantSurface {
     implicitHeight: fitsContent ? Math.round(Math.min(fitLimit, naturalHeight))
         : fullSizeTool ? maximumHeight : Math.round(Math.min(maximumHeight, naturalHeight))
 
-    function focusInput() {
+    // Whether the last press in the window (or the one that opened it) was a finger's. KWin raises the on-screen
+    // keyboard for a field focused after a touch, so Happy Bot does not move the focus into the field on its
+    // own then: the keyboard would cover Home. A tap on the field brings it (roadmap Phase 27, step 5). A mouse,
+    // touchpad or pen press clears it, so typing straight away works as before.
+    property bool fingerInput: false
+    Item {
+        objectName: "pointerKindObserver"
+        anchors.fill: parent
+        z: 1000
+        // Passive: each handler only watches; the press still reaches what is under it.
+        PointHandler {
+            acceptedDevices: PointerDevice.TouchScreen
+            onActiveChanged: if (active) view.fingerInput = true
+        }
+        PointHandler {
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+            onActiveChanged: if (active) view.fingerInput = false
+        }
+    }
+
+    /** Puts the keyboard focus in the field, unless a finger was last used (`fingerInput`) and not `always`. */
+    function focusInput(always) {
+        if (fingerInput && !always)
+            return;
         inputBar.forceFieldFocus();
     }
 

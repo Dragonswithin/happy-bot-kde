@@ -1212,6 +1212,31 @@ its tests stay:
    *Exit:* with plasma-keyboard on, opening Happy Bot by touch does not
    cover Home, the field stays visible above the keyboard, and a task with
    a due date and reminder is made without typing a date.
+   *Built 2026-12-01, partly.* KWin's default shows the on-screen keyboard
+   only when the text field was activated after a touch or pen event
+   (KWin merge request 8592 and bugs 458998 and 467302; its D-Bus
+   `willShowOnActive` was false for a mouse-focused field here), so typing
+   at once stays for a mouse. After a finger's press, Happy Bot no longer
+   puts the focus in the field on its own (`ResultsView.qml` `fingerInput`,
+   set by passive pointer handlers and by the press that opened the panel
+   popup or the floating window); a tap on the field brings the keyboard.
+   Tasks' due date and reminder have one-press choices (Today, Tomorrow, In
+   a week, No date; 9:00, 12:00, 18:00, No reminder). Every drop-down is a
+   fingertip tall and shows about ten options, and one with more than 15
+   starts with a "Find…" field that scrolls to the first match (Enter picks
+   it). Behaviour's long number ranges have presets. The voice service's
+   API key has a reveal button and "Save key"; a wizard secret has Show;
+   a stored pair's new value has Save. Tests: `tests/tst_TouchTargets.qml`
+   (finger vs mouse focus, a dated task without typing),
+   `tests/tst_TouchTyping.qml`, `tests/tst_BehaviourPage.qml`,
+   `tests/tst_SpeechSetup.qml`. Not done: keeping the field above the
+   keyboard. A Wayland client is not told where the keyboard is, and the
+   live check could not run: switching plasma-keyboard on in `kwinrc` and
+   asking KWin to reconfigure did not start it (`available` stayed false;
+   KWin loads the input method at login or from its settings page), so the
+   settings were put back. Needs the maintainer to turn the virtual
+   keyboard on in System Settings and log in again, then open Happy Bot by
+   touch (or `forceActivate` over D-Bus) with the field at the bottom.
 6. *Gestures.* Pinch to zoom on the Help screenshot, beside the wheel.
    Swipe gestures beyond that (a swipe for Back, an edge swipe for the
    conversation list) only if the maintainer chooses them after using steps

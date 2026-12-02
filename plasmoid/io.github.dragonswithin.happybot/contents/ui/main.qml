@@ -377,6 +377,7 @@ PlasmoidItem {
         open: popup.visible
         onClicked: {
             session.captureApplication();  // the application the user was in, as from the floating button
+            popup.fingerInput = compactIcon.pressedByFinger;  // a finger: no on-screen keyboard until the field is tapped
             root.togglePopup();
         }
         onMenuRequested: contextMenu.popup(compactIcon)

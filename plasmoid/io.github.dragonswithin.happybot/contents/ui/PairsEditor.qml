@@ -17,7 +17,8 @@ import org.kde.kirigami as Kirigami
  *
  * `pairs` is the object as it arrives from the daemon's redacted settings: a
  * stored value is `null` and is never shown. Each stored row offers a field
- * to type a replacement (left empty, the stored value is kept) and a remove
+ * to type a replacement (left empty, the stored value is kept; it is taken
+ * when the field is left or its Save button pressed) and a remove
  * button; a last row adds a new pair. Names of stored rows cannot be edited,
  * because a renamed entry would lose its hidden value; remove it and add it
  * again instead.
@@ -78,6 +79,21 @@ ColumnLayout {
                         editor.withChange(row.modelData, text, false);
                     }
                 }
+            }
+
+            // Saves the typed value with a press, as leaving the field does; an on-screen keyboard closing does
+            // not always take the focus away (roadmap Phase 27).
+            ThemedControls.ToolButton {
+                objectName: "pairSave"
+                visible: replacement.text.length > 0 && replacement.text !== editor.pairs[row.modelData]
+                icon.name: "dialog-ok-apply"
+                text: i18n("Save %1", row.modelData)
+                display: QQC2.AbstractButton.IconOnly
+                AssistantToolTip {
+                    text: parent.text
+                    visible: parent.hovered
+                }
+                onClicked: editor.withChange(row.modelData, replacement.text, false)
             }
 
             ThemedControls.ToolButton {
