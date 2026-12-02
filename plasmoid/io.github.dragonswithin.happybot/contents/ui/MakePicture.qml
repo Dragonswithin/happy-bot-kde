@@ -12,7 +12,7 @@ import org.kde.kirigami as Kirigami
  * pictures from a description without going through the chat (src/happy_bot/picture_routes.py
  * `POST /pictures/make`). The user types what to draw, picks a size (`pictures.SIZES`: square, wide, tall)
  * and a style, which is added to the description in words; "Change a picture…" picks a picture file to
- * change instead of starting afresh.
+ * change instead of starting afresh, and shows it under the buttons until it is cleared.
  *
  * Words are not drawn as typed: the daemon first writes them out as a full description (an AI on this
  * computer, when set up; the page says "Writing the description…"), since a picture model takes every word
@@ -205,6 +205,30 @@ ColumnLayout {
                 enabled: !page.working && words.text.trim().length > 0
                 onClicked: page.make()
             }
+        }
+        // The picture being changed, so the user sees what they picked before describing the change.
+        Image {
+            id: editPreview
+            objectName: "pictureEditPreview"
+            visible: page.editing.length > 0 && status === Image.Ready
+            Layout.alignment: Qt.AlignLeft
+            Layout.preferredWidth: Math.min(Kirigami.Units.gridUnit * 14, implicitWidth)
+            Layout.preferredHeight: Layout.preferredWidth * implicitHeight / Math.max(1, implicitWidth)
+            source: page.editing.length ? "file://" + encodeURI(page.editing[0]) : ""
+            sourceSize.width: Kirigami.Units.gridUnit * 28
+            fillMode: Image.PreserveAspectFit
+            asynchronous: true
+            Accessible.role: Accessible.Graphic
+            Accessible.name: i18n("The picture to change")
+        }
+        QQC2.Label {
+            objectName: "pictureEditUnreadable"
+            visible: page.editing.length > 0 && editPreview.status === Image.Error
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            font: Kirigami.Theme.smallFont
+            opacity: 0.8
+            text: i18n("This picture cannot be shown here.")
         }
         ThemedControls.ProgressBar {
             visible: page.working

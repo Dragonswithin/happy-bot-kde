@@ -3,8 +3,8 @@
 // description, size and style become one request, the page follows the daemon's background job (writing the
 // description, then drawing) and then shows the picture session's pictures, the description used and "Edit and
 // redraw" (drawn exactly as written next time); a saved session opened from Conversations shows its pictures;
-// a picture can be deleted; "Start a new set" begins another session; a refusal shows in place. The daemon
-// is a fake `session`.
+// a picture chosen to change is shown (or says it cannot be); a picture can be deleted; "Start a new set"
+// begins another session; a refusal shows in place. The daemon is a fake `session`.
 import QtQuick
 import QtTest
 import "../plasmoid/io.github.dragonswithin.happybot/contents/ui" as HappyBot
@@ -112,6 +112,25 @@ Item {
             compare(page.description, "A lighthouse at dusk");
             page.sessionId = "gone";
             tryCompare(page.shown, "length", 0, 2000);
+        }
+
+        function test_a_picture_to_change_is_shown() {
+            session.enabled = true;
+            page.startAfresh();
+            page.load();
+            const preview = findChild(page, "pictureEditPreview");
+            verify(!preview.visible);
+            const file = String(Qt.resolvedUrl("../plasmoid/io.github.dragonswithin.happybot/contents/images/happy-bot.svg"))
+                .replace(/^file:\/\//, "");
+            page.editing = [file];
+            tryVerify(() => preview.visible, 2000);
+            verify(preview.width > 0 && preview.height > 0);
+            compare(findChild(page, "pictureMake").text, "Change it");
+            page.editing = ["/no/such/picture.png"];
+            tryVerify(() => findChild(page, "pictureEditUnreadable").visible, 2000);
+            verify(!preview.visible);
+            page.editing = [];
+            verify(!preview.visible && !findChild(page, "pictureEditUnreadable").visible);
         }
 
         function test_a_refusal_shows_in_place() {
