@@ -34,12 +34,20 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         text: i18n("Also change sounds")
-        AssistantToolTip {
-            text: i18n("Choosing another appearance theme changes every event sound to match. Each event keeps its on or off setting.")
-            visible: parent.hovered || parent.visualFocus
-        }
         checked: picker.soundsFollowMascot
         onToggled: picker.choiceRequested({sounds_follow_mascot: checked})
+    }
+    // What it does, shown rather than in a hover tooltip (roadmap Phase 27).
+    QQC2.Label {
+        objectName: "followMascotSoundsHint"
+        visible: picker.showSoundOption
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.leftMargin: Look.touchTarget
+        text: i18n("Choosing another appearance theme changes every event sound to match. Each event keeps its on or off setting.")
+        wrapMode: Text.Wrap
+        font: Kirigami.Theme.smallFont
+        opacity: 0.75
     }
 
     GridLayout {

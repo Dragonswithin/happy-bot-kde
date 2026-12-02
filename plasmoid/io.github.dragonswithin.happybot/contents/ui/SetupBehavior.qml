@@ -298,20 +298,17 @@ ColumnLayout {
         iconName: "document-edit"
         description: i18n("Write one preference per line. Saved instructions apply to subsequent requests and follow your approval settings.")
 
-        QQC2.ScrollView {
+        // It grows with its text rather than scrolling inside the scrolling page, where a finger's swipe would
+        // be caught by the box (roadmap Phase 27).
+        ThemedControls.TextArea {
+            id: instructions
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            implicitHeight: Kirigami.Units.gridUnit * 9
-            clip: true
-            QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff   // the text wraps
-
-            ThemedControls.TextArea {
-                id: instructions
-                Accessible.name: i18n("Your instructions")
-                wrapMode: TextEdit.Wrap
-                placeholderText: i18n("For example, “Answer in German” or “Use Kate to edit files”.")
-                text: section.agent ? section.agent.instructions : ""
-            }
+            Layout.minimumHeight: Kirigami.Units.gridUnit * 5
+            Accessible.name: i18n("Your instructions")
+            wrapMode: TextEdit.Wrap
+            placeholderText: i18n("For example, “Answer in German” or “Use Kate to edit files”.")
+            text: section.agent ? section.agent.instructions : ""
         }
 
         QQC2.Label {
@@ -402,7 +399,7 @@ ColumnLayout {
             }
 
             Hint {
-                text: i18n("Each step is one model call. Tasks in other applications can take several steps per click.")
+                text: i18n("Each step is one model call. Tasks in other applications can take several steps each.")
             }
 
             ThemedControls.SpinBox {

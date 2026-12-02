@@ -17,7 +17,9 @@ KDE draws the surrounding Settings window and its Apply button, system file and 
 Every control is at least `Look.touchTarget` (two grid units) in each direction it is pressed, so one layout
 suits a finger and a mouse (roadmap Phase 27). The shared controls in `ThemedControls.qml` and
 `SetupCheckBox.qml` apply it; `tests/tst_TouchTargets.qml` walks Home, a chat, the conversation list and the
-pages opened from Home for anything smaller. Give every right-click menu a press-and-hold too.
+pages opened from Home for anything smaller. Give every right-click menu a press-and-hold too, keep what a
+tooltip says visible somewhere a finger reaches, and let a finger's swipe scroll (only the title row moves the
+window for a finger: `tests/tst_TouchScroll.qml`).
 
 Use the controls in `ThemedControls.qml`, `AssistantComboBox.qml`, `AssistantMenu.qml`, `AssistantToolTip.qml`, `SetupButton.qml`, and `SetupCheckBox.qml`. A dropdown or menu opens in a separate visual tree, so its items need access to the opener’s appearance. A custom result row or appearance tile can draw its own themed background.
 

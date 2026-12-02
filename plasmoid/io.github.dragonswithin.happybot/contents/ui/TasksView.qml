@@ -3,10 +3,21 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
 
+/**
+ * Home's Tasks page (ResultsView.qml shows it while `session.showingTasks`): the user's tasks from the daemon
+ * (`GET /tasks`, read again every few seconds while the list shows, and only redrawn when they changed:
+ * `taskSnapshot`), filtered by status and group and sorted by due date or priority, subtasks under their task.
+ * Each row completes or reopens its task with the box or by a tap on its words (so a finger has a big target;
+ * roadmap Phase 27), adds a subtask, edits it, or deletes it after asking (`pendingDelete`). "New task" and Edit
+ * open the form (`draft`: text, group, priority, due date, repeat, parent and a reminder time). Every change is
+ * one `POST /tasks` with an `action` (`save`), and a refusal or warning shows as `message`. `session` is
+ * AssistantSession.qml; `back` closes the form or the question before the page.
+ */
 ColumnLayout {
     id: view
     required property AssistantSession session
@@ -267,15 +278,18 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true
                 SetupCheckBox {
+                    id: completeBox
+                    objectName: "taskDone-" + row.modelData.id
                     Accessible.name: row.modelData.done ? i18n("Reopen %1", row.modelData.text)
                         : i18n("Complete %1", row.modelData.text)
                     checked: row.modelData.done
                     enabled: !view.busy
-                    onClicked: {
+                    function toggleTask() {
                         const action = row.modelData.done ? "reopen" : "complete";
                         checked = Qt.binding(() => row.modelData.done);
                         view.save(action, {id: row.modelData.id});
                     }
+                    onClicked: toggleTask()
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -285,6 +299,11 @@ ColumnLayout {
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         font.strikeout: row.modelData.done
+                        // The task's words complete or reopen it too: a bigger target than the box alone.
+                        TapHandler {
+                            enabled: !view.busy
+                            onTapped: completeBox.toggleTask()
+                        }
                     }
                     PlasmaComponents.Label {
                         Layout.fillWidth: true
@@ -301,18 +320,27 @@ ColumnLayout {
                 ThemedControls.ToolButton {
                     icon.name: "list-add"
                     visible: !row.modelData.parent
+                    text: i18n("Add subtask")
+                    display: QQC2.AbstractButton.IconOnly
+                    AssistantToolTip { text: parent.text; visible: parent.hovered }
                     Accessible.name: i18n("Add subtask to %1", row.modelData.text)
                     enabled: !view.busy
                     onClicked: view.edit(null, row.modelData.id)
                 }
                 ThemedControls.ToolButton {
                     icon.name: "document-edit"
+                    text: i18n("Edit")
+                    display: QQC2.AbstractButton.IconOnly
+                    AssistantToolTip { text: parent.text; visible: parent.hovered }
                     Accessible.name: i18n("Edit %1", row.modelData.text)
                     enabled: !view.busy
                     onClicked: view.edit(row.modelData)
                 }
                 ThemedControls.ToolButton {
                     icon.name: "edit-delete"
+                    text: i18n("Delete")
+                    display: QQC2.AbstractButton.IconOnly
+                    AssistantToolTip { text: parent.text; visible: parent.hovered }
                     Accessible.name: i18n("Delete %1", row.modelData.text)
                     enabled: !view.busy
                     onClicked: view.pendingDelete = row.modelData

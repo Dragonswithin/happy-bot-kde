@@ -68,6 +68,8 @@ Item {
     property alias robotStyle: icon.robotStyle
     property int widthInGridUnits: 11
     property bool voiceEnabled: false  // show the microphone at the bar's right end
+    // The logo's and the microphone's width: a fingertip (Look.touchTarget), so one layout suits touch too.
+    readonly property int buttonWidth: Look.touchTarget
     property bool listening: false
     property string voiceProblem: ""  // shown in place of the placeholder for a few seconds
     // Focused means the field has focus AND its panel window is the active
@@ -122,9 +124,10 @@ Item {
         placeholderText: bar.listening ? i18n("Listening… talk, then pause")
             : bar.voiceProblem.length > 0 ? bar.voiceProblem
             : bar.offline ? bar.statusText : i18n("Ask or search anything…")
-        leftPadding: icon.width + Kirigami.Units.smallSpacing * 2
+        // The logo and the microphone are pressed across a fingertip's width (Look.touchTarget), drawn small.
+        leftPadding: bar.buttonWidth
         rightPadding: (spinner.visible ? spinner.width + Kirigami.Units.smallSpacing : 0)
-            + (mic.visible ? mic.width + Kirigami.Units.smallSpacing : 0) + Kirigami.Units.smallSpacing
+            + (mic.visible ? bar.buttonWidth : Kirigami.Units.smallSpacing)
         Accessible.name: i18n("Ask or search anything")
 
         onTextEdited: bar.textEdited(text)
@@ -144,7 +147,7 @@ Item {
         PanelIcon {
             id: icon
             anchors.left: parent.left
-            anchors.leftMargin: Kirigami.Units.smallSpacing
+            anchors.leftMargin: Math.round((bar.buttonWidth - width) / 2)
             anchors.verticalCenter: parent.verticalCenter
             width: Kirigami.Units.iconSizes.small
             height: width
@@ -156,7 +159,7 @@ Item {
         MicrophoneIcon {
             id: mic
             anchors.right: parent.right
-            anchors.rightMargin: Kirigami.Units.smallSpacing
+            anchors.rightMargin: Math.round((bar.buttonWidth - width) / 2)
             anchors.verticalCenter: parent.verticalCenter
             width: Kirigami.Units.iconSizes.small
             height: width
@@ -197,7 +200,7 @@ Item {
         id: micButton
         visible: mic.visible
         x: field.x + field.width - width
-        width: mic.width + Kirigami.Units.smallSpacing * 2
+        width: bar.buttonWidth
         height: parent.height
         acceptedButtons: Qt.LeftButton
         hoverEnabled: true
@@ -221,7 +224,7 @@ Item {
         id: logoButton
         objectName: "panelLogo"
         x: field.x
-        width: icon.width + Kirigami.Units.smallSpacing * 2
+        width: bar.buttonWidth
         height: parent.height
         acceptedButtons: Qt.LeftButton
         hoverEnabled: true

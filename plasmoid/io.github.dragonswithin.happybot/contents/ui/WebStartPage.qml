@@ -312,7 +312,7 @@ Item {
                             topPadding: Kirigami.Units.smallSpacing
                             bottomPadding: topPadding
                             width: Math.min(implicitWidth, recentFlow.width)
-                            height: Math.max(implicitHeight, Kirigami.Units.gridUnit * 1.75)
+                            height: Math.max(implicitHeight, Look.touchTarget)  // a fingertip (roadmap Phase 27)
                             text: modelData
                             highlighted: page.selectedIndex === page.sites.length + index
                             Accessible.name: i18n("Search again for %1", text)

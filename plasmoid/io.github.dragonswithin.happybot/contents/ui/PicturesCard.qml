@@ -10,7 +10,8 @@ import org.kde.kirigami as Kirigami
  * Pictures Happy Bot made (src/happy_bot/pictures.py): under the chat's `make_picture` step
  * (TranscriptEntry.qml, the tool's card from tools/picture_tools.py) and on the start screen's
  * "Make a picture" page (MakePicture.qml). Each picture is shown from its kept file (`file`, private
- * to the user) at the card's width, with what it cost when it cost something, and four actions: Save
+ * to the user) at the card's width, with the description it was drawn from written under it
+ * (`pictureDrawnFrom`), what it cost when it cost something, and four actions: Save
  * (`POST /pictures/save`: a copy in the user's Pictures folder, whose path is then shown), Copy (the
  * picture on the clipboard, `POST /pictures/copy`), Open (the kept file in the user's picture viewer)
  * and Set as wallpaper (`POST /pictures/wallpaper`, which saves it first). `client` is anything with
@@ -66,13 +67,19 @@ ColumnLayout {
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
                 Accessible.name: shown.modelData.prompt || i18n("A picture Happy Bot made")
-                HoverHandler { id: hover }
-                AssistantToolTip {
-                    nativeLook: card.nativeLook
-                    accent: card.accent
-                    text: shown.modelData.prompt || ""
-                    visible: hover.hovered && !!shown.modelData.prompt
-                }
+            }
+            // What it was drawn from, shown rather than in a hover tooltip, so a finger sees it too (roadmap Phase 27).
+            QQC2.Label {
+                objectName: "pictureDrawnFrom"
+                visible: image.status === Image.Ready && !!shown.modelData.prompt
+                Layout.fillWidth: true
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                font: Kirigami.Theme.smallFont
+                opacity: 0.8
+                text: i18n("Drawn from: %1", shown.modelData.prompt || "")
             }
             QQC2.Label {
                 visible: image.status === Image.Error || (!shown.modelData.file)

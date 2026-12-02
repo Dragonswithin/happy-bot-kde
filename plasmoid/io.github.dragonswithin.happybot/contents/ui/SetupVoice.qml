@@ -44,7 +44,7 @@ SettingsSection {
     property bool advanced: false
     title: advanced ? i18n("Custom speech input") : i18n("Voice input")
     iconName: "audio-input-microphone"
-    description: advanced ? i18n("Configure an existing transcription service or a custom speech model.") : i18n("Click the microphone and speak. Pausing, or clicking it again, sends your words to the AI.")
+    description: advanced ? i18n("Configure an existing transcription service or a custom speech model.") : i18n("Press the microphone and speak. Pausing, or pressing it again, sends your words to the AI.")
 
     appearance: page.settings?.ui
     property var options: null
@@ -97,7 +97,7 @@ SettingsSection {
         section.busy = true;
         section.page.client.request("POST", "/voice/check", { voice: section.typed() }, function(data) {
             section.busy = false;
-            section.showResult(section.voice?.enabled ? i18n("The speech service answers. Click the microphone and talk.")
+            section.showResult(section.voice?.enabled ? i18n("The speech service answers. Press the microphone and talk.")
                 : i18n("The speech service answers. Turn on Show the microphone to start dictating."), false);
         }, function(data) {
             section.busy = false;
@@ -127,7 +127,7 @@ SettingsSection {
                 settings.voice.whisper_model = path;
                 settings.voice.enabled = true;
             }, function() {
-                section.showResult(i18n("Voice typing is ready. Click the microphone and speak."), false);
+                section.showResult(i18n("Voice typing is ready. Press the microphone and speak."), false);
                 section.configured();
             });
         }, function(data) {

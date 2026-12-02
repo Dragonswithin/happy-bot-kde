@@ -31,8 +31,8 @@ import org.kde.plasma.components as PlasmaComponents3
  * maintainer, 2026-11-30).
  *
  * Holding a button down starts edit mode (`editing`): clicks no longer open anything; every cell of the grid
- * shows as an outline; dragging a button drops it on the cells under it (`moveTile`, previewed while
- * dragging), dragging its corner grip resizes it by whole cells (`resizeTile`), and a button in the
+ * shows as an outline; dragging a button (with a mouse past the drag distance, with a finger after holding it,
+ * so a swipe still scrolls Home) drops it on the cells under it (`moveTile`, previewed while dragging), dragging its corner grip resizes it by whole cells (`resizeTile`), and a button in the
  * way moves to the first free spot (`settle`), unless that would leave one with no room, when the
  * change is refused; × hides it; the hidden ones are listed under the grid to add back while a cell is
  * free (`hasRoom`); "Reset to default" (asked once,
@@ -617,29 +617,42 @@ ColumnLayout {
                     }
                 }
 
-                // Edit mode: the whole button drags (to move it); the grip and × sit above.
+                // Edit mode: the whole button drags (to move it); the grip and × sit above. A mouse moves it once
+                // past the drag distance; a finger picks it up with a held press, so a swipe still scrolls Home
+                // (roadmap Phase 27). Until then the page may take the gesture.
                 MouseArea {
                     objectName: "startTileMove"
                     anchors.fill: parent
                     visible: tiles.editing
                     cursorShape: tile.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                    preventStealing: true
+                    preventStealing: tile.dragging
+                    property bool byFinger: false
                     onPressed: mouse => {
+                        byFinger = mouse.source !== Qt.MouseEventNotSynthesized;
                         tile.grab = Qt.point(mouse.x, mouse.y);
                         tile.pointer = mapToItem(grid, mouse.x, mouse.y);
-                        tile.dragging = true;
+                        tile.dragging = false;
                     }
+                    onPressAndHold: if (byFinger) tile.dragging = true
                     function target() {
                         const place = tiles.places[tile.tileId];
                         const cell = tiles.cellAt(tile.pointer.x - tile.grab.x, tile.pointer.y - tile.grab.y, place.columns, place.rows);
                         return { column: cell.column, row: cell.row, columns: place.columns, rows: place.rows };
                     }
                     onPositionChanged: mouse => {
-                        if (!tile.dragging) return;
-                        tile.pointer = mapToItem(grid, mouse.x, mouse.y);
+                        const point = mapToItem(grid, mouse.x, mouse.y);
+                        if (!tile.dragging) {
+                            if (byFinger || Math.abs(point.x - tile.pointer.x) + Math.abs(point.y - tile.pointer.y)
+                                    < Qt.styleHints.startDragDistance)
+                                return;
+                            tile.dragging = true;
+                        }
+                        tile.pointer = point;
                         if (tiles.columns > 1) dropPreview.target = target();
                     }
                     onReleased: {
+                        if (!tile.dragging)
+                            return;
                         if (tiles.columns > 1) {
                             const place = target();
                             tiles.moveTile(tile.tileId, place.column, place.row);
@@ -689,8 +702,11 @@ ColumnLayout {
                         isMask: true
                     }
                     MouseArea {
-                        anchors.fill: parent
-                        anchors.margins: -Kirigami.Units.smallSpacing  // a little easier to catch
+                        objectName: "startTileResizeArea"
+                        anchors.centerIn: parent
+                        // Drawn one grid unit square; caught across a fingertip (Look.touchTarget; roadmap Phase 27).
+                        width: Look.touchTarget
+                        height: Look.touchTarget
                         cursorShape: Qt.SizeFDiagCursor
                         preventStealing: true
                         property point start

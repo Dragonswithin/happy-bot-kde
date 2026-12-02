@@ -10,7 +10,8 @@ import org.kde.kirigami as Kirigami
  * The photos a chat answer found (the `search_photos` tool,
  * src/happy_bot/tools/photo_search.py), under the tool's step in the
  * conversation (TranscriptEntry.qml): their thumbnails in rows, each with its
- * date and place as a tooltip. A photo from the user's Immich (`immich_url`)
+ * date and place written under it (`when`; shown, not a hover tooltip, so a
+ * finger sees it too: roadmap Phase 27). A photo from the user's Immich (`immich_url`)
  * opens in Immich's web page, and its menu (right-click, or press and hold) adds "Open file" and
  * "Show in folder" when Immich keeps the file on this computer (`location`);
  * its thumbnail came with the daemon's result card (a `data:` image). A photo
@@ -44,7 +45,7 @@ Flow {
             required property int index
             objectName: "photoTile-" + index
             width: Kirigami.Units.gridUnit * 5
-            height: width
+            height: width + caption.height + Kirigami.Units.smallSpacing
             hoverEnabled: true
             Accessible.name: card.when(modelData)
             onClicked: card.open(modelData)
@@ -54,26 +55,45 @@ Flow {
                 onTapped: menu.popup()
             }
             contentItem: Item {
+                QQC2.Label {
+                    id: caption
+                    objectName: "photoCaption"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: fontMetrics.height * 2
+                    text: card.when(tile.modelData)
+                    font: Kirigami.Theme.smallFont
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    opacity: 0.8
+                    FontMetrics { id: fontMetrics; font: Kirigami.Theme.smallFont }
+                }
                 Image {
                     id: picture
-                    anchors.fill: parent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: caption.top
+                    anchors.bottomMargin: Kirigami.Units.smallSpacing
                     source: tile.modelData.thumbnail || ""
                     sourceSize.width: tile.width * 2
-                    sourceSize.height: tile.height * 2
+                    sourceSize.height: tile.width * 2
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                 }
                 Kirigami.Icon {
                     visible: picture.status !== Image.Ready
-                    anchors.centerIn: parent
+                    anchors.centerIn: picture
                     source: tile.modelData.video ? "video-x-generic" : "image-x-generic"
                     width: Kirigami.Units.iconSizes.large
                     height: width
                 }
                 Kirigami.Icon {
                     visible: !!tile.modelData.video
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
+                    anchors.right: picture.right
+                    anchors.bottom: picture.bottom
                     anchors.margins: Kirigami.Units.smallSpacing
                     source: "media-playback-start"
                     width: Kirigami.Units.iconSizes.small
@@ -85,12 +105,6 @@ Flow {
                 color: "transparent"
                 border.width: tile.hovered || tile.visualFocus ? 2 : 0
                 border.color: card.nativeLook ? Kirigami.Theme.highlightColor : card.accent
-            }
-            AssistantToolTip {
-                nativeLook: card.nativeLook
-                accent: card.accent
-                text: card.when(tile.modelData)
-                visible: tile.hovered || tile.visualFocus
             }
             AssistantMenu {
                 id: menu

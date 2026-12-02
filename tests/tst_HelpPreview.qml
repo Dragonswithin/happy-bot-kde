@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+// HelpPreview.qml, "Help with the current app" in a ResultsView: the first point keeps the marked screenshot in
+// view; the wheel zooms and a drag pans while marks land on the original pixels; Retake and the per-request
+// "Include screenshot" choice; Point, Crop and Undo (named buttons, wrapping when narrow); a click on the
+// preview then asking; the screenshot warning follows the allowed models and the theme; Back discards a capture
+// that arrives late. The session is a fake that answers captures and records what was sent.
 import QtQuick
 import QtTest
 import "../plasmoid/io.github.dragonswithin.happybot/contents/ui" as HappyBot
@@ -58,6 +63,14 @@ Item {
             wait(35);  // Flow and the popup resize on the next frame.
             const button = findVisible(view, item => item.text === label && typeof item.clicked === "function");
             verify(!!button);
+            // The tools scroll on their own when short; bring the button into view as a user would.
+            for (let at = button.parent; at; at = at.parent) {
+                if (at.contentY === undefined || at.contentHeight <= at.height) continue;
+                const top = button.mapToItem(at.contentItem, 0, 0).y;
+                at.contentY = Math.max(0, Math.min(at.contentHeight - at.height, top - 4));
+                break;
+            }
+            wait(35);
             mouseClick(button);
         }
 

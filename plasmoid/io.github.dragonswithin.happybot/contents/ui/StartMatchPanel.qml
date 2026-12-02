@@ -5,6 +5,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents3
@@ -18,6 +19,8 @@ import org.kde.plasma.components as PlasmaComponents3
  *   than asking (main.qml `openWebSearch`);
  * - an instant command (`command`, a quick result or null): Enter does it now rather than asking (main.qml,
  *   `commandDelay`);
+ * - both lines end in a button ("Search", "Do it") that does what Enter does (`enterChosen`), so a finger with
+ *   the on-screen keyboard closed needs no Enter (roadmap Phase 27);
  * - answers and characters (`answers`, quick results whose action copies them: a sum, conversion, date, time
  *   elsewhere or a character's name), each copied with a click (`answerChosen`, marked "Copied" by `copied`);
  *   Enter then opens the Calculate page with the text (main.qml);
@@ -37,6 +40,7 @@ Rectangle {
     property color accent: Kirigami.Theme.highlightColor
     property real maximumHeight: Infinity
     signal answerChosen(var hit)
+    signal enterChosen()  // "Search" or "Do it": what Enter in the box does now
     signal appChosen(var hit)
     onAnswersChanged: copied = ""
 
@@ -83,6 +87,13 @@ Rectangle {
                     elide: Text.ElideMiddle
                     textFormat: Text.PlainText
                 }
+                ThemedControls.ToolButton {  // the same as Enter, for a finger (roadmap Phase 27)
+                    objectName: "startWebAddressGo"
+                    icon.name: "go-next"
+                    text: i18n("Search")
+                    display: QQC2.AbstractButton.TextBesideIcon
+                    onClicked: panel.enterChosen()
+                }
             }
 
             // An instant command typed on the start screen ("timer 10m"): Enter runs it at once (main.qml, `commandDelay`).
@@ -107,6 +118,13 @@ Rectangle {
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
                 }
+                ThemedControls.ToolButton {  // the same as Enter, for a finger (roadmap Phase 27)
+                    objectName: "startCommandGo"
+                    icon.name: "go-next"
+                    text: i18n("Do it")
+                    display: QQC2.AbstractButton.TextBesideIcon
+                    onClicked: panel.enterChosen()
+                }
             }
 
             // Answers for the typed text ("12*7+3", "5 km in miles", "euro sign"), shown before Enter; a click copies one.
@@ -119,7 +137,7 @@ Rectangle {
                     readonly property bool justCopied: panel.copied === modelData.action.target
                     objectName: "startAnswer-" + index
                     Layout.fillWidth: true
-                    Accessible.name: i18n("%1. Click to copy.", modelData.title)
+                    Accessible.name: i18n("%1. Tap or click to copy.", modelData.title)
                     onClicked: {
                         panel.copied = modelData.action.target;
                         panel.answerChosen(modelData);
@@ -169,7 +187,7 @@ Rectangle {
                         }
                         PlasmaComponents3.Label {
                             objectName: "startAnswerHint"
-                            text: answerRow.justCopied ? i18n("Copied") : i18n("Click to copy")
+                            text: answerRow.justCopied ? i18n("Copied") : i18n("Tap or click to copy")
                             opacity: answerRow.justCopied ? 1 : 0.6
                             font: Kirigami.Theme.smallFont
                         }

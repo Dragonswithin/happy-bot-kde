@@ -39,8 +39,9 @@ function kind(item) {
         return "SpinBox";
     if (item.hasOwnProperty("handle") && item.hasOwnProperty("position") && item.hasOwnProperty("stepSize"))
         return "Slider";
+    // A text field, unless it is a SpinBox's own text, which is pressed within the (checked) box.
     if (item.hasOwnProperty("cursorPosition") && item.hasOwnProperty("echoMode"))
-        return "TextField";
+        return item.parent && item.parent.hasOwnProperty("stepSize") ? "" : "TextField";
     if (typeof item.clicked === "function" && item.hasOwnProperty("checkable"))
         return "Button";
     return "";

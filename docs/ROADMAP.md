@@ -1148,13 +1148,28 @@ its tests stay:
    tests); not yet on a touch screen.
 3. *Scrolling wins over moving.* The window-move area under the pages
    takes mouse and touchpad drags only, and the title row moves the window
-   for every pointer. File rows drag out with a mouse, or with a finger
-   after press-and-hold; a tile moves only past the drag distance. Nested
+   for every pointer. File rows drag out with a mouse (a finger's hold
+   opens their menu instead); a tile moves only past the drag distance. Nested
    scroll areas hand the gesture on at their ends or grow instead; Quick
    settings' sliders need a sideways start.
    *Exit:* a simulated touch swipe on empty space, a file row and an
    edit-mode tile scrolls the page; the same mouse drag still moves the
    window, drags the file and moves the tile.
+   *Built 2026-12-01.* `PopupDragArea.qml` lets a press made by a touch
+   screen through to the page (`source` synthesized), and the title row's
+   own area (`anyPointer`) moves the window for any pointer; without the
+   change a simulated swipe moved the window and the page stayed put
+   (`tests/tst_TouchScroll.qml`). File rows' drag-out takes mouse and
+   touchpad only (`FileResults.qml` `acceptedDevices`; a finger's hold
+   already opens the row's menu, so there is no finger drag-out). A Home
+   tile in edit mode moves past the drag distance with a mouse, or after a
+   held press with a finger, so a swipe scrolls Home (`tests/tst_StartTiles.qml`).
+   Behaviour's "Your instructions" box grows with its text instead of
+   scrolling inside the page. Measured, no change needed: a vertical swipe
+   starting on a Quick settings slider scrolls the page and leaves the
+   value. Left as they are: the model list in the online-service chooser
+   (a long filtered list; the page scrolls from outside it) and the Home
+   match panel (it scrolls only when taller than the room it has).
 4. *Sizes and visible labels everywhere.* The panel bar's buttons, title
    row, drawer handle, tile resize grip, power row (names under the icons,
    a gap between Lock and Sleep), task checkbox (the task's text toggles
@@ -1166,6 +1181,25 @@ its tests stay:
    scroll to zoom"); "Enter does this now" rows can be tapped or clicked.
    *Exit:* no interactive item under the minimum size on any page; Native
    and a non-default mascot both checked (`tests/test_theme_coverage.py`).
+   *Built 2026-12-01.* The panel bar's logo and microphone are pressed
+   across `Look.touchTarget`; Home's tile resize grip is caught across it;
+   the power row names each button under its icon with a gap between them;
+   a tap on a task's words completes it; Tasks' icon buttons are named;
+   web-source links, the "Ask Happy Bot" row and recent web searches are a
+   fingertip tall. Shown instead of hover tooltips: a picture's
+   description, a photo's date and place, a search service's error, a
+   recent item's folder (first in its menu), each tool server tool's
+   description, full suggested model names (wrapped), the Help toolbar's
+   names (always written; the row wraps), a project match's path and the
+   "Also change sounds" hint. Wording: "Tap or click", "Press the
+   microphone", "right-click (or press and hold)", "Scroll or use + and −
+   to zoom" until pinch (step 6). The Home lines "Enter searches the web
+   for …" and "Enter does this now: …" end in a "Search" or "Do it" button
+   that does what Enter does. `tests/tst_TouchTargets.qml` now also walks
+   Home's edit mode, "Find a file" with results, the empty "Search the
+   web" and the Fix selected text page. Left: the chat model picker's
+   "Automatic" explanation stays a tooltip (the word says enough), and the
+   settings pages and wizard are not yet walked by the test.
 5. *The on-screen keyboard.* Check first whether Plasma raises its keyboard
    only for a field focused by touch; if so, the field keeps taking focus
    on open for typing at once, and if not, a field focused on its own does

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // FileResults.qml's web and recent rows in a ResultsView: a recent file chip or a visited page is removed from
 // recent, and a bookmark is pinned, from its menu, opened by a right-click, a held press (a finger), the row's
-// "More actions" button or the Menu key; a web snippet wraps and an offline page names its archive; a bookmark
+// "More actions" button or the Menu key; a finger's swipe on a file's row does not drag it out; a web snippet wraps and an offline page names its archive; a bookmark
 // found by "Find a file" keeps its usual row. The session is a fake that records what was asked.
 import QtQuick
 import QtTest
@@ -89,7 +89,9 @@ Item {
             mouseClick(chip, 12, 12, Qt.RightButton);
             const recentMenu = findChild(view, "recentEntryMenu");
             tryCompare(recentMenu, "opened", true);
-            mouseClick(recentMenu.itemAt(0));
+            compare(recentMenu.itemAt(0).text, "In " + HappyBot.Look.hitWhere(file));  // where it is, as a mouse sees in the tooltip
+            verify(!recentMenu.itemAt(0).enabled);
+            mouseClick(recentMenu.itemAt(1));
             compare(view.session.removed, file);
             compare(opens.count, 0);
             hold(chip, 12, 12);  // a finger opens the same menu, and does not also open the file
@@ -167,6 +169,26 @@ Item {
             verify(!!childWithText(row(3), "Wikipedia · An article in Wikipedia."));
             mouseClick(row(3));
             compare(opens.signalArguments[0][0].kind, "article");
+        }
+
+        // A finger's swipe over a file's row does not start dragging the file out (roadmap Phase 27): it is the
+        // list's to scroll. (A mouse drag starts a real drag, which a test cannot finish, so it is not run here.)
+        function test_aFingerSwipeOnAFileDoesNotDragItOut() {
+            const hits = view.session.hits;
+            view.session.finder = "files";
+            view.session.hits = [{kind: "file", title: "Report", location: "/home/user/Report.txt"}, hits[1]];
+            const file = row(0);
+            tryVerify(() => file && file.width > 0);
+            let dragged = false;
+            const touch = touchEvent(file);
+            touch.press(0, file, 40, 14).commit();
+            for (let step = 1; step <= 6; ++step) {
+                touch.move(0, file, 40 + step * 25, 14 + step * 4).commit();
+                dragged = dragged || file.Drag.active;
+            }
+            touch.release(0, file, 190, 38).commit();
+            verify(!dragged);
+            view.session.hits = hits;
         }
 
         function test_bookmarkInTheFileFinderHasItsUsualRow() {

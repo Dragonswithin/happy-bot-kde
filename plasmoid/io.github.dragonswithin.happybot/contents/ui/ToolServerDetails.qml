@@ -234,23 +234,38 @@ ColumnLayout {
     Repeater {
         model: details.entry.tools !== null && details.entry.enabled ? details.tools : []
 
-        SetupCheckBox {
+        // Each tool with what it does written under it, not in a hover tooltip, so a finger reads it before
+        // allowing it (roadmap Phase 27).
+        ColumnLayout {
+            id: toolRow
             required property var modelData
-
             Layout.leftMargin: Kirigami.Units.gridUnit
-            text: String(modelData.name).replace(/_/g, " ")
-            checked: details.entry.tools !== null && details.entry.tools.indexOf(modelData.name) !== -1
-            AssistantToolTip {
-                text: parent.modelData.description
-                visible: parent.hovered && parent.modelData.description.length > 0
+            Layout.fillWidth: true
+            spacing: 0
+            SetupCheckBox {
+                readonly property var modelData: toolRow.modelData
+                text: String(modelData.name).replace(/_/g, " ")
+                checked: details.entry.tools !== null && details.entry.tools.indexOf(modelData.name) !== -1
+                onToggled: {
+                    const toolName = modelData.name;
+                    const wanted = checked;
+                    details.update(server => {
+                        const allowed = (server.tools || []).filter(item => item !== toolName);
+                        server.tools = wanted ? allowed.concat([toolName]) : allowed;
+                    });
+                }
             }
-            onToggled: {
-                const toolName = modelData.name;
-                const wanted = checked;
-                details.update(server => {
-                    const allowed = (server.tools || []).filter(item => item !== toolName);
-                    server.tools = wanted ? allowed.concat([toolName]) : allowed;
-                });
+            QQC2.Label {
+                objectName: "toolDescription"
+                visible: text.length > 0
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.leftMargin: Look.touchTarget
+                text: toolRow.modelData.description || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font: Kirigami.Theme.smallFont
+                opacity: 0.75
             }
         }
     }

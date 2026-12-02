@@ -45,7 +45,8 @@ import org.kde.plasma.components as PlasmaComponents3
  *
  * `selectedIndex` (owned by main.qml) is only drawn, and the scroll follows
  * it; new matches start at the top. A match can be clicked
- * (`resultActivated(hit)`), dragged into another application, or given a
+ * (`resultActivated(hit)`), dragged into another application with a mouse
+ * (a finger's swipe scrolls the list instead), or given a
  * menu action with a right-click, a press held on the row, its "More actions"
  * button (`resultMenu`, so a finger needs neither) or `openSelectedMenu` (the
  * Menu key): a
@@ -268,9 +269,11 @@ Item {
                                                           : "file://" + encodeURI(entry.modelData.location),
                                          "text/plain": entry.modelData.location })
                                 Drag.active: rowDrag.active
+                                // By mouse or touchpad only: a finger's swipe over the rows scrolls them (roadmap Phase 27).
                                 DragHandler {
                                     id: rowDrag
                                     enabled: entry.modelData.kind !== "quick"
+                                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                                     target: null
                                 }
 
@@ -499,17 +502,23 @@ Item {
                                 : results.web ? i18n("Web search is not responding. Try again in a moment.")
                                 : i18n("File search is not responding. Try again in a moment.")
                             wrapMode: Text.Wrap
-                            AssistantToolTip {
-                                nativeLook: results.nativeLook
-                                accent: results.accent
-                                text: results.session.searchError
-                                visible: errorHover.hovered && results.session.searchErrorCode !== "not_configured"
-                            }
-
-                            HoverHandler {
-                                id: errorHover
-                            }
                         }
+                    }
+                    // The service's own words, shown rather than in a hover tooltip (roadmap Phase 27).
+                    PlasmaComponents3.Label {
+                        objectName: "searchErrorDetail"
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.largeSpacing * 2 + Kirigami.Units.iconSizes.smallMedium
+                        Layout.rightMargin: Kirigami.Units.smallSpacing
+                        visible: results.hasSearchError && results.session.searchErrorCode !== "not_configured"
+                            && !!results.session.searchError
+                        text: results.session.searchError || ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.7
                     }
             }
         }
@@ -517,6 +526,8 @@ Item {
 
     PlasmaComponents3.ItemDelegate {
         id: askRow
+        objectName: "askRow"
+        implicitHeight: Math.max(Look.touchTarget, implicitContentHeight + topPadding + bottomPadding)
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -551,7 +562,7 @@ Item {
 
                 PlasmaComponents3.Label {
                     Layout.fillWidth: true
-                    text: askRow.highlighted ? i18n("Press Enter") : i18n("Click to ask")
+                    text: askRow.highlighted ? i18n("Press Enter") : i18n("Tap or click to ask")
                     font: Kirigami.Theme.smallFont
                     opacity: 0.65
                 }

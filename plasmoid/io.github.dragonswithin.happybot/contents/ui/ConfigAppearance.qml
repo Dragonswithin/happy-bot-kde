@@ -274,7 +274,7 @@ KCM.SimpleKCM {
             iconName: "preferences-desktop-plasma"
             description: page.onPanel
                 ? i18n("On a horizontal panel you can type directly into a search bar. Vertical panels always show the icon.")
-                : i18n("To add Happy Bot to your panel, right-click the panel, choose Add Widgets… and drag Happy Bot onto it.")
+                : i18n("To add Happy Bot to your panel, right-click (or press and hold) the panel, choose Add Widgets… and drag Happy Bot onto it.")
 
             Kirigami.FormLayout {
                 Layout.fillWidth: true

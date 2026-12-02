@@ -429,7 +429,7 @@ PlasmoidItem {
         robotStyle: root.robotStyle
         iconDescription: iconActivity.description()
         busy: session.busy
-        statusText: session.pendingApprovals > 0 ? i18n("Waiting for your approval — click here")
+        statusText: session.pendingApprovals > 0 ? i18n("Waiting for your approval — open Happy Bot")
             : session.needsSetup && session.status !== "offline" ? i18n("Type here, or press Enter to set up")
             : session.statusText
         offline: session.status === "offline" || session.pendingApprovals > 0 || session.needsSetup

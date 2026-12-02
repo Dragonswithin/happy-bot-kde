@@ -5,9 +5,9 @@
 //   (agent.app_context), must be separate. Qt Quick radio buttons with the same parent are one
 //   exclusive set unless given a ButtonGroup, so the two once acted as one in a shared form
 //   and choosing one setting cleared the other.
-// - The "Your instructions" box must keep its height when the text is long and scroll inside,
-//   with the character count below it: it once grew with the text and drew it over the count
-//   and the buttons.
+// - The "Your instructions" box grows with long text and pushes the character count and buttons
+//   down (it once grew and drew its text over them). It does not scroll inside the scrolling page,
+//   where it would catch a finger's swipe (roadmap Phase 27).
 // The page is given a stand-in settings dialog (`page`) whose save does nothing. Run with the Qt 6
 // runner:
 //   /usr/lib/qt6/bin/qmltestrunner -input tests/tst_BehaviourPage.qml
@@ -56,17 +56,16 @@ Item {
             return null;
         }
 
-        function test_longInstructionsScrollInsideTheirBox() {
+        function test_longInstructionsGrowTheBoxAboveTheCount() {
             const editor = find(behaviour, item => item instanceof QQC2.TextArea);
-            const box = find(behaviour, item => item instanceof QQC2.ScrollView);
             const count = find(behaviour, item => item instanceof QQC2.Label && item.text.indexOf("4000") >= 0);
-            verify(editor && box && count);
-            const height = box.height;
+            verify(editor && count);
+            verify(!find(behaviour, item => item instanceof QQC2.ScrollView));  // no box scrolling inside the page
+            const height = editor.height;
             editor.text = "A standing preference that wraps over more than one line of the box.\n".repeat(40);
-            tryVerify(() => editor.implicitHeight > height * 2);
-            compare(box.height, height);
-            verify(count.mapToItem(behaviour, 0, 0).y >= box.mapToItem(behaviour, 0, 0).y + box.height,
-                   "the character count is below the box");
+            tryVerify(() => editor.height > height * 2);  // it grows with the text, so the page scrolls instead
+            tryVerify(() => count.mapToItem(behaviour, 0, 0).y >= editor.mapToItem(behaviour, 0, 0).y + editor.height,
+                      2000, "the character count is below the box");
         }
 
         function test_eachSettingKeepsItsOwnChoice() {

@@ -11,7 +11,7 @@
  *   photos only when the text asks for them (`Look.asksForPhotos`).
  * - On the start screen the text is looked up as it is typed (`matchStart`, `/quick?scope=start`): an
  *   instant command gets the "Enter does this now" line (StartMatchPanel.qml `startCommand`, beside the input
- *   box), and an answer or characters show there at once, each copied with a click, and matching
+ *   box; a web address's line has a "Search" button that does what Enter does, for a finger), and an answer or characters show there at once, each copied with a click, and matching
  *   applications, each started with a click. What Enter does (run the command, open the Calculate page,
  *   start an application, or ask) is main.qml's, checked live.
  */
@@ -41,6 +41,7 @@ Item {
     }
 
     SignalSpy { id: activated; target: view; signalName: "resultActivated" }
+    SignalSpy { id: accepts; target: view; signalName: "accepted" }
 
     TestCase {
         name: "CalculateFinder"
@@ -136,7 +137,7 @@ Item {
             session.ui = Object.assign({}, session.ui, {start_screen_places: {field: [0, 2, 4, 1]}});
             tryVerify(() => field.mapToItem(view, 0, 0).y > view.height / 3);
             tryVerify(attached);
-            compare(row.Accessible.name, "= 87. Click to copy.");
+            compare(row.Accessible.name, "= 87. Tap or click to copy.");
             verify(!findChild(view, "startCommand").visible);  // an answer, not a command
             row.clicked();
             compare(latest("/quick/activate").body.action, answer.action);  // copied
@@ -173,6 +174,15 @@ Item {
             tryVerify(() => line.visible);
             compare(line.Accessible.name, "Enter searches the web for github.com");
             verify(findChild(view, "startMatchPanel").visible);
+            // Its "Search" button does what Enter does, for a finger (roadmap Phase 27).
+            const go = findChild(view, "startWebAddressGo");
+            tryVerify(() => go.visible && go.width > 0);
+            accepts.clear();
+            const panel = findChild(view, "startMatchPanel");
+            tryVerify(() => panel.height >= go.height);  // laid out round its button before it is pressed
+            mouseClick(go);
+            compare(accepts.count, 1);
+            compare(accepts.signalArguments[0][0], "github.com");
             view.setInput("tell me about github.com");
             tryVerify(() => !line.visible);
         }

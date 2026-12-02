@@ -306,13 +306,10 @@ Item {
                             id: matchButton
                             required property var modelData
                             Layout.fillWidth: true
-                            text: modelData.path.split("/").pop() + ":" + modelData.line + "  " + modelData.text
+                            // The path shown (shortened), not only in a hover tooltip (roadmap Phase 27).
+                            text: Look.shortPath(modelData.path) + ":" + modelData.line + "  " + modelData.text
                             onClicked: entry.client.request("POST", "/project/open",
                                 {path: modelData.path, line: modelData.line}, () => {}, data => entry.matchError = data.error)
-                            AssistantToolTip {
-                                text: matchButton.modelData.path
-                                visible: matchButton.hovered
-                            }
                         }
                     }
                     PlasmaComponents3.Label {
@@ -328,6 +325,8 @@ Item {
                                                              : Kirigami.Theme.linkColor
                             required property var modelData
                             Layout.maximumWidth: entry.width - entry.gutter
+                            Layout.minimumHeight: Look.touchTarget  // a fingertip tall, the text centred in it
+                            verticalAlignment: Text.AlignVCenter
                             elide: Text.ElideRight
                             text: modelData.title || modelData.url
                             onClicked: entry.linkActivated(modelData.url)

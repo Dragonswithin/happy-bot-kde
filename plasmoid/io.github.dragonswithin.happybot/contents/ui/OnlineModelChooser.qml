@@ -240,12 +240,16 @@ ColumnLayout {
                 model: chooser.selected ? chooser.selected.models : []
 
                 ThemedControls.RadioButton {
+                    id: suggested
                     required property var modelData
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    AssistantToolTip {
-                        text: parent.text
-                        visible: parent.hovered && parent.width < parent.implicitWidth
+                    // The whole name, wrapped, rather than cut off with the rest in a hover tooltip (roadmap Phase 27).
+                    contentItem: QQC2.Label {
+                        leftPadding: suggested.indicator.width + suggested.spacing
+                        text: suggested.text
+                        wrapMode: Text.Wrap
+                        verticalAlignment: Text.AlignVCenter
                     }
                     text: i18n("%1 (%2)", modelData.id, modelData.label)
                     checked: !chooser.otherModel && chooser.chosenId === modelData.id

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Every control on Happy Bot's main pages is big enough for a finger (Look.qml `touchTarget`; roadmap Phase 27,
-// one layout for mouse and touch): Home, a chat, the conversation list, the calendar, Quick settings, Tasks,
-// System info and Make a picture, walked with touchTargets.js; and "Fix selected text" is reachable from a Home
-// button, not only its keyboard shortcut. The daemon is a recording fake; nothing is sent.
+// one layout for mouse and touch): Home and its edit mode, a chat, the conversation list, the calendar, Quick
+// settings, Tasks, System info, Make a picture, "Find a file" with results, the empty "Search the web" and the
+// Fix selected text page, walked with touchTargets.js; the power row names its buttons; a tap on a task's words
+// completes it; and "Fix selected text" is reachable from a Home button, not only its keyboard shortcut. The
+// daemon is a recording fake; nothing is sent.
 import QtQuick
 import QtTest
 import "../plasmoid/io.github.dragonswithin.happybot/contents/ui" as HappyBot
@@ -19,6 +21,7 @@ Item {
     function i18np(one, many, count) { return (count === 1 ? one : many).replace("%1", count); }
     function i18nc(context, text, ...values) { return i18n(text, ...values); }
     property var sent: []  // every path the view asked the fake daemon for
+    property var posted: []  // every POST, as {path, ...body}
 
     HappyBot.ResultsView {
         id: view
@@ -27,6 +30,7 @@ Item {
             id: session
             function request(method, path, body, success, failure) {
                 page.sent.push(path);
+                if (method === "POST") page.posted.push(Object.assign({path}, body));
                 if (path === "/selection?fresh=1") success({ok: true, text: "teh cat", window: "w1", app: "Kate", title: "", terminal: false});
                 else if (path.indexOf("/calendar/events") === 0) success({ok: true, set_up: true, events: []});
                 else if (path === "/calendar/clocks") success({ok: true, clocks: [], limit: 4});
@@ -42,6 +46,8 @@ Item {
                     local: {model: "a", models: [{id: "a", title: "Model A", edits: true, downloaded: true, fits: true,
                                                   download_gb: 0, about: ""}]}});
                 else if (path === "/pictures/make") success({ok: true, state: "idle", pictures: []});
+                else if (path === "/web/start") success({ok: true, sites: [{host: "kde.org", title: "KDE", pinned: true},
+                    {host: "wikipedia.org", title: "Wikipedia"}], searches: ["plasma widgets"], history: true});
             }
         }
     }
@@ -51,6 +57,11 @@ Item {
         when: windowShown
 
         function init() {
+            const tiles = find(view, item => typeof item.stopEditing === "function");
+            if (tiles) tiles.stopEditing();
+            session.selectionFix.stop();
+            view.setInput("");
+            session.fileHits = [];
             session.stopFinding();
             view.historyOpen = false;
             session.entries.clear();
@@ -58,6 +69,15 @@ Item {
             session.ui = Object.assign({}, session.ui, {
                 start_screen: ["files", "web", "calculate", "help", "calendar", "quick", "tasks", "system", "pictures"],
                 start_screen_places: {}, start_field: true, start_model_picker: true, start_greeting: true});
+        }
+
+        function find(item, test) {
+            if (test(item)) return item;
+            for (const child of item.children) {
+                const found = find(child, test);
+                if (found) return found;
+            }
+            return null;
         }
 
         function check(where) {
@@ -81,11 +101,40 @@ Item {
                 {tag: "tasks", open: () => session.showTasks()},
                 {tag: "system info", open: () => session.showSystemInfo()},
                 {tag: "make a picture", open: () => session.showPictures("")},
+                {tag: "find a file, with results", open: () => {
+                    session.startFinding("files");
+                    view.setInput("report");
+                    session.fileHits = [{kind: "file", title: "Report.odt", location: "/home/user/Report.odt"},
+                                        {kind: "folder", title: "Reports", location: "/home/user/Reports"}];
+                }},
+                {tag: "search the web, empty", open: () => session.startFinding("web")},
+                {tag: "home edit mode", open: () => find(view, item => typeof item.startEditing === "function").startEditing()},
+                {tag: "fix selected text", open: () => session.startFixing(true)},
             ];
         }
         function test_pages(data) {
             data.open();
             check(data.tag);
+        }
+
+        // The power row names each button under its icon, with a gap, so a finger reads what it presses.
+        function test_power_buttons_are_named() {
+            session.showQuickSettings();
+            const lock = findChild(view, "power-lock");
+            tryVerify(() => lock && lock.visible && lock.width > 0);
+            compare([lock.text, lock.display], ["Lock", 3]);  // AbstractButton.TextUnderIcon
+            const sleep = findChild(view, "power-suspend");
+            verify(sleep.mapToItem(null, 0, 0).x >= lock.mapToItem(null, lock.width, 0).x + 1);
+        }
+
+        // A tap on a task's words completes it, not only on its small box.
+        function test_tapping_a_tasks_text_completes_it() {
+            session.showTasks();
+            let words = null;
+            tryVerify(() => (words = find(view, item => item.text === "Water the plants" && item.visible)) !== null);
+            page.posted = [];
+            mouseClick(words);
+            tryVerify(() => page.posted.some(item => item.path === "/tasks" && item.action === "complete" && item.id === "t1"));
         }
 
         // "Fix selected text" without its keyboard shortcut: a Home button reads the selection now.

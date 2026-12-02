@@ -449,6 +449,14 @@ AssistantSurface {
     Item {
         id: viewHeadingRow
 
+        // The title row moves the window for a finger too (PopupDragArea.qml `anyPointer`); elsewhere a finger scrolls.
+        PopupDragArea {
+            anchors.fill: parent
+            popup: view
+            anyPointer: true
+            z: -1
+        }
+
         readonly property var heading: {
             if (view.firstRunWizardOpen)
                 return { text: i18n("Happy Bot setup"), icon: view.assistantIcon };
@@ -885,6 +893,7 @@ AssistantSurface {
         apps: matchShown ? view.session.startMatch.apps : []
         accent: view.accent
         onAnswerChosen: hit => view.session.activateQuick(hit)
+        onEnterChosen: view.acceptField()  // its "Search" or "Do it" button: Enter in the box
         onAppChosen: hit => {
             view.setInput("");
             view.resultActivated(hit);  // started as from "Find a file" (main.qml openHit)

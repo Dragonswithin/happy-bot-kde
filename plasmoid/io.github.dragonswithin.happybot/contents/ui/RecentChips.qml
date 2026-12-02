@@ -23,7 +23,8 @@ import org.kde.plasma.components as PlasmaComponents3
  * Down/Up and Enter work on chips as on rows; the selected chip is drawn
  * highlighted. A click emits `activated(hit)`, which FileResults passes on
  * as `resultActivated`. A file, folder or visited page's chip has "Remove from
- * recent" on a right-click, a held press or the Menu key. A file chip's tooltip shows where it is. The
+ * recent" on a right-click, a held press or the Menu key; that menu starts with where the item is, which a
+ * mouse also sees in the chip's tooltip. The
  * component is purely visual and keeps no state of its own.
  */
 ColumnLayout {
@@ -43,6 +44,15 @@ ColumnLayout {
         objectName: "recentEntryMenu"
         accent: chips.accent
         property var hit: null
+        // Where it is, which a mouse sees in the chip's tooltip; here a finger's held press shows it too.
+        ThemedControls.MenuItem {
+            objectName: "recentEntryWhere"
+            visible: !!recentMenu.hit && Look.hitWhere(recentMenu.hit).length > 0
+            height: visible ? implicitHeight : 0
+            enabled: false
+            text: recentMenu.hit ? i18n("In %1", Look.hitWhere(recentMenu.hit)) : ""
+            icon.name: "folder"
+        }
         ThemedControls.MenuItem {
             text: i18n("Remove from recent")
             icon.name: "edit-clear-history"

@@ -12,7 +12,8 @@ import org.kde.kirigami as Kirigami
  * maintainer, 2026-11-30). Each sends `POST /quick-settings/session`
  * (src/happy_bot/quick_settings.py ``session``). Log out, restart and shut down close every application,
  * so they first turn the row into "Restart now? Restart / Cancel" (`confirming`) and only the second press
- * sends them, with `confirmed`. A refusal shows in place. `client` is anything with
+ * sends them, with `confirmed`. Each button names itself under its icon and they stand apart, so a finger
+ * reads what it presses and does not hit the neighbour (roadmap Phase 27). A refusal shows in place. `client` is anything with
  * `request(method, path, body, ok, fail)`.
  */
 ColumnLayout {
@@ -48,20 +49,19 @@ ColumnLayout {
     RowLayout {
         objectName: "powerButtons"
         visible: !row.waiting
-        Layout.alignment: Qt.AlignRight
-        spacing: 0
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
         Repeater {
             model: row.actions
             ThemedControls.ToolButton {
                 required property var modelData
                 objectName: "power-" + modelData.id
+                Layout.fillWidth: true
                 icon.name: modelData.icon
+                text: modelData.label
+                display: QQC2.AbstractButton.TextUnderIcon
                 Accessible.name: modelData.label
                 onClicked: row.press(modelData)
-                AssistantToolTip {
-                    text: parent.modelData.label
-                    visible: parent.hovered
-                }
             }
         }
     }

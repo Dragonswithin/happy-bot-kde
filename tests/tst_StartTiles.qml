@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // StartTiles.qml: Home's buttons on a 4 × 4 grid of equal cells (a large icon centred over its label), each where the user put it (gaps kept; a button without
 // a place, or whose place is taken, goes to the first free spot), and Home's edit mode: holding a button starts
-// it, clicks then open nothing, a drag drops a button on the cells under it and pushes a covered one aside, the
+// it, clicks then open nothing, a drag (by mouse, or by a finger after holding) drops a button on the cells under
+// it and pushes a covered one aside while a finger's quick swipe leaves it, the
 // corner resizes it (as big as the grid, whose size is chosen up to 4 × 4 with cards one size), × hides a button or the greeting and the list adds them
 // back, Reset to default asks first, and each change is reported once for saving. The Happy Bot card does nothing
 // when clicked. Mascot look and Native. Nothing is saved; `edited` is recorded.
@@ -229,6 +230,34 @@ Item {
             // Saved in reading order, row by row.
             compare(lastEdit()[0], ["web", "calendar", "help", "quick", "files"]);
             tryCompare(tile("files"), "x", tiles.rectOf("files").x);
+        }
+
+        // A finger (roadmap Phase 27): a quick swipe over a button leaves it be, so Home can scroll; a press
+        // held on it picks it up, and it then follows the finger.
+        function test_a_finger_holds_a_button_to_move_it_and_a_swipe_leaves_it() {
+            tiles.startEditing();
+            const grid = findChild(tiles, "welcomeShortcuts");
+            waitForItemPolished(tiles);
+            waitForRendering(tiles);
+            const from = tiles.rectOf("files");
+            tryCompare(tile("files"), "x", from.x);
+            const startX = from.x + 10, startY = from.y + 10;
+            const endX = 2 * (tiles.cellWidth + tiles.gap) + 10, endY = 2 * (tiles.cellHeight + tiles.gap) + 10;
+            let touch = touchEvent(grid);
+            touch.press(0, grid, startX, startY).commit();
+            touch.move(0, grid, (startX + endX) / 2, (startY + endY) / 2).commit();
+            touch.move(0, grid, endX, endY).commit();
+            touch.release(0, grid, endX, endY).commit();
+            compare(place("files"), [0, 0, 1, 1]);
+            compare(edits.count, 0);
+            touch = touchEvent(grid);
+            touch.press(0, grid, startX, startY).commit();
+            wait(Qt.styleHints.mousePressAndHoldInterval + 200);
+            touch.move(0, grid, (startX + endX) / 2, (startY + endY) / 2).commit();
+            touch.move(0, grid, endX, endY).commit();
+            touch.release(0, grid, endX, endY).commit();
+            compare(place("files"), [2, 2, 1, 1]);
+            compare(edits.count, 1);
         }
 
         function test_a_button_dropped_on_another_pushes_it_to_a_free_spot() {

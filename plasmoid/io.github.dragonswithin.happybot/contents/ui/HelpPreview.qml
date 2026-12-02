@@ -77,11 +77,10 @@ ColumnLayout {
                     visible: !!preview.draft
                     component EditButton: ThemedControls.ToolButton {
                         enabled: !preview.working
-                        // From the preview's width, not `controls.width`: the tools' scroll bar narrows that,
-                        // which switched to icons, which fit without the scroll bar, which widened it again:
-                        // a loop that hung the window at some heights.
-                        display: preview.width - 2 * Kirigami.Units.smallSpacing < Kirigami.Units.gridUnit * 29
-                            ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
+                        // Always named, the Flow wrapping them onto another line when narrow, rather than icons
+                        // named only by a hover tooltip (roadmap Phase 27). (Switching to icons by width once made
+                        // a loop with the tools' scroll bar; a fixed display cannot.)
+                        display: QQC2.AbstractButton.TextBesideIcon
                         AssistantToolTip {
                             nativeLook: preview.popup?.nativeLook ?? false
                             accent: preview.popup?.accent ?? Kirigami.Theme.highlightColor
@@ -157,7 +156,7 @@ ColumnLayout {
                         AssistantToolTip {
                             nativeLook: preview.popup?.nativeLook ?? false
                             accent: preview.popup?.accent ?? Kirigami.Theme.highlightColor
-                            text: i18n("Fit the entire screenshot. Scroll over the picture to zoom.")
+                            text: i18n("Fit the entire screenshot. Scroll over the picture, or use + and −, to zoom.")
                             visible: parent.hovered
                         }
                         onClicked: screenshot.fit()
@@ -171,12 +170,12 @@ ColumnLayout {
                         text: {
                             if (!preview.draft) return "";
                             if (preview.draft.loading) return i18n("Taking a screenshot…");
-                            if (preview.session.helpAction === "point") return i18n("Click the part you mean to circle it.");
+                            if (preview.session.helpAction === "point") return i18n("Tap or click the part you mean to circle it.");
                             if (preview.session.helpAction === "crop") return i18n("Drag across the part you want to keep.");
                             if (preview.session.helpEditProblem) return preview.session.helpEditProblem;
                             if (preview.draft.problem) return preview.draft.problem;
                             if (screenshot.imageStatus === Image.Error) return i18n("The screenshot preview couldn’t be opened.");
-                            return i18n("Scroll to zoom. Drag to pan.");
+                            return i18n("Scroll or use + and − to zoom. Drag to pan.");
                         }
                     }
                 }
