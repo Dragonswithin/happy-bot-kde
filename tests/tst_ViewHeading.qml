@@ -146,7 +146,12 @@ Item {
             verify(!view.sidebarVisible);
             compare(view.gradient, surface);
             compare(view.width, width);
-            compare(view.height, view.heightInGridUnits * Kirigami.Units.gridUnit);
+            // System info fits what it shows; the finders and help keep the height setting.
+            if (view.fitsContent)
+                tryVerify(() => Math.abs(view.height - Math.min(view.fitLimit, Math.round(view.naturalHeight))) <= 1);
+            else
+                compare(view.height, view.heightInGridUnits * Kirigami.Units.gridUnit);
+            compare(view.fitsContent, data.text === "System info");
             waitForRendering(view);
             const back = button(view, "Back");
             const position = back.mapToItem(view, 0, 0);

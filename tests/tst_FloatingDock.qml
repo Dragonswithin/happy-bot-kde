@@ -108,7 +108,8 @@ Item {
         }
 
         function test_expandsFromOneEdge(data) {
-            // A short start screen, so System info is taller and the window has to grow (from one edge).
+            // A short start screen, so the file finder (which keeps the height setting) is taller and the window has to
+            // grow (from one edge).
             const buttons = shortcut.session.ui.start_screen;
             shortcut.session.ui = Object.assign({}, shortcut.session.ui, {start_screen: ["files"]});
             shortcut.heightInGridUnits = 22;
@@ -118,7 +119,7 @@ Item {
             const initialHeight = shortcut.height;
             compare(shortcut.screenPosition.y, data.top);
 
-            shortcut.session.showingSystem = true;
+            shortcut.session.finder = "files";
             tryVerify(() => shortcut.height > initialHeight);
             if (data.up)
                 tryVerify(() => shortcut.screenPosition.y + shortcut.height === data.top + initialHeight);
@@ -132,7 +133,7 @@ Item {
             tryVerify(() => backPosition().x < shortcut.width / 4);
             tryVerify(() => backPosition().y + back.height > shortcut.height * 0.9);
 
-            shortcut.session.showingSystem = false;
+            shortcut.session.stopFinding();
             tryCompare(shortcut, "height", initialHeight);
             tryVerify(() => shortcut.screenPosition.y === data.top);
             shortcut.session.ui = Object.assign({}, shortcut.session.ui, {start_screen: buttons});

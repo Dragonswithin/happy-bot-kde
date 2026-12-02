@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// ResultsView.qml's height: the start screen (with every button), the calendar, the quick settings and Make a
-// picture fit their content even past the height setting, so they need no scroll bar (the maintainer,
-// 2026-11-30 and 2026-12-01), while a chat keeps the height setting. The daemon is a recording fake; nothing is sent.
+// ResultsView.qml's height: the start screen (with every button), the calendar, the quick settings, Make a
+// picture, Tasks and System info fit their content even past the height setting, so they need no scroll bar
+// (the maintainer, 2026-11-30 and 2026-12-01), while an article keeps the height setting. The daemon is a recording fake; nothing is sent.
 import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
@@ -34,6 +34,8 @@ Item {
                     local: {model: "a", models: [{id: "a", title: "Model A", edits: true, downloaded: true, fits: true,
                                                   download_gb: 0, about: "A model."}]}});
                 else if (path === "/pictures/make") success({ok: true, state: "idle", pictures: []});
+                else if (path === "/tasks") success({ok: true, tasks: Array.from({length: 20}, (_, n) => ({
+                    id: "t" + n, text: "Task " + n, done: false, priority: "none", repeat: "none", group: "", parent: ""}))});
             }
         }
     }
@@ -269,10 +271,24 @@ Item {
             session.stopFinding();
         }
 
+        // Tasks and System info fit what they show (the maintainer, 2026-12-01).
+        function test_tasks_and_system_info_fit_their_content_data() {
+            return [{tag: "tasks", open: () => session.showTasks(), tall: true},  // 20 tasks: past the height setting
+                    {tag: "system info", open: () => session.showSystemInfo(), tall: false}];
+        }
+        function test_tasks_and_system_info_fit_their_content(data) {
+            data.open();
+            verify(view.fitsContent);
+            tryVerify(() => Math.abs(view.height - Math.min(view.fitLimit, Math.round(view.naturalHeight))) <= 1);
+            if (data.tall) tryVerify(() => view.height > view.maximumHeight);
+            session.stopFinding();
+        }
+
         function test_other_pages_keep_the_height_setting() {
-            session.showSystemInfo();
+            session.reader.open("Moon", "Moon", "wiki");
             verify(!view.fitsContent);
             tryCompare(view, "height", view.maximumHeight);
+            session.reader.close();
         }
     }
 }

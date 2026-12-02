@@ -51,9 +51,9 @@ import "barInput.js" as BarInput
  * - ASSISTANT otherwise: the welcome screen or the conversation,
  *   whose rows are TranscriptEntry.qml. It sizes to its content up to
  *   `heightInGridUnits` and then scrolls, keeping the newest part in view.
- *   The start screen, the calendar, the quick settings and Make a picture
- *   size to their content past that too, up to the screen (`fitsContent`,
- *   `fitLimit`).
+ *   The start screen and the pages opened from its buttons (calendar, quick
+ *   settings, Make a picture, Tasks, System info) size to their content
+ *   past that too, up to the screen (`fitsContent`, `fitLimit`).
  *   The welcome becomes the setup wizard's theme step (AssistantWelcome.qml
  *   `firstRun`) while no model is chosen and setup was not skipped, or
  *   after `openSetup` (`revisitingSetup`); its "Start setup" opens
@@ -292,13 +292,14 @@ AssistantSurface {
     property int webStartIndex: -1
     onWebStartVisibleChanged: webStartIndex = -1
     readonly property int maximumHeight: Kirigami.Units.gridUnit * heightInGridUnits
-    // The start screen and the pages opened from its buttons (calendar, quick settings, Make a picture) fit their
-    // content, even past the height setting, up to the screen less a margin (`fitLimit`), so they need no scroll
-    // bar (the maintainer, 2026-11-30 and 2026-12-01). Chats and the other pages keep the user's height.
+    // The start screen and the pages opened from its buttons (calendar, quick settings, Make a picture, Tasks,
+    // System info) fit their content, even past the height setting, up to the screen less a margin (`fitLimit`),
+    // so they need no scroll bar (the maintainer, 2026-11-30 and 2026-12-01). Chats, search results, articles,
+    // help and the wizard keep the user's height: their content can run on without end.
     readonly property bool fitsContent: (welcomeVisible && !firstRunWizardOpen) || startPageVisible || picturesVisible
+        || tasksVisible || systemVisible
     readonly property int fitLimit: Math.max(maximumHeight, (Screen.height || 720) - Kirigami.Units.gridUnit * 4)
-    readonly property bool fullSizeTool: firstRunWizardOpen || session.finding || articleVisible || systemVisible || startPageVisible
-        || tasksVisible
+    readonly property bool fullSizeTool: firstRunWizardOpen || session.finding || articleVisible
         || helpVisible || (conversationVisible && !welcomeVisible && session.helpChat)
     readonly property real contentHeight: fixVisible
         ? fixCard.naturalHeight + inset * 2
@@ -310,6 +311,10 @@ AssistantSurface {
         ? quickSettingsPage.implicitHeight + inset * 2
         : picturesVisible
         ? picturesPage.implicitHeight + inset * 2
+        : tasksVisible
+        ? tasksPage.implicitHeight + inset * 2
+        : systemVisible
+        ? systemInfo.implicitHeight + inset * 2
         : welcomeVisible
             ? welcomeArea.contentHeight
             : transcriptColumn.implicitHeight + view.inset * 2
