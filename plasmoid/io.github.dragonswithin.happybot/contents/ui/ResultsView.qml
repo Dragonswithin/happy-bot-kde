@@ -540,7 +540,9 @@ AssistantSurface {
 
             PlasmaComponents3.Label {
                 objectName: "viewHeading"
-                Layout.maximumWidth: view.width * 0.5
+                // Half the main content's width, not the window's: with the conversation list open the window is
+                // wider, and a title that took half of it pushed the row's buttons out of the window.
+                Layout.maximumWidth: view.mainWidth * 0.5
                 elide: Text.ElideRight
                 text: viewHeadingRow.heading.text
                 textFormat: Text.PlainText
@@ -972,6 +974,7 @@ AssistantSurface {
             anchors.verticalCenter: content.verticalCenter
             // Drawn one grid unit wide at its left; pressed anywhere in a fingertip's width (Look.touchTarget).
             width: Look.touchTarget
+            implicitWidth: Look.touchTarget  // set, so its padding (from `width`) cannot feed back into it
             height: Kirigami.Units.gridUnit * 3
             leftPadding: 0
             rightPadding: width - Kirigami.Units.gridUnit

@@ -16,6 +16,11 @@ import QtQuick.Controls as QQC2
  * `tasksRequested`, then `quitRequested` ("Quit Happy Bot") when `standalone`, else
  * `removeRequested` ("Remove from panel", after a separator). It is drawn in the window's look
  * through AssistantMenu.qml (`nativeLook`, `accent`).
+ *
+ * It is its own popup window (`ownWindow`), so it can open beyond a small window such as the floating
+ * shortcut. A finger cannot open one: QtWayland shows a popup window only after a mouse button or key press,
+ * and one opened from a touch came up empty (seen with a virtual touchscreen, roadmap Phase 27). So main.qml
+ * keeps a second instance with `ownWindow` false, shown inside Happy Bot's open window after a held press.
  */
 AssistantMenu {
     id: menu
@@ -30,7 +35,8 @@ AssistantMenu {
     signal removeRequested()
     signal quitRequested()
 
-    popupType: QQC2.Popup.Window
+    property bool ownWindow: true
+    popupType: ownWindow ? QQC2.Popup.Window : QQC2.Popup.Item
 
     ThemedControls.MenuItem {
         text: menu.configureAction.text

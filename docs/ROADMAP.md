@@ -1253,9 +1253,33 @@ its tests stay:
    "Pinch, scroll or use + and −". No swipe gestures were added (the
    maintainer chose pinch only).
 
-*Phase exit:* on a real touch screen (the maintainer's device, or touch
-sent through the remote-desktop stream if it carries real touch events,
-to be confirmed), the panel bar, floating shortcut, Home and every page
+*Live check, 2026-12-01 (virtual touchscreen).* None of the maintainer's
+devices has a touch screen, so a uinput multitouch device (python-evdev,
+the user being in the `input` group; KWin's tablet mode left off) drove
+the running floating Happy Bot with real touch events, each checked with
+a screenshot, and was removed after every gesture. Working: a tap on the
+docked tab opens Happy Bot without focusing the field; Home's tiles,
+Back and the conversation list's handle answer taps; Quick settings'
+power row is named; the title row moves the window by finger; a finger's
+swipe scrolls a chat and leaves the window still; Pin and Delete show on
+every row. Found and fixed: a tap left its tool tip on screen, since Qt
+counts the touch as a hover that stays (`AssistantToolTip.qml` waits
+while the last press was a finger's); the floating shortcut's held-press
+menu came up empty, since QtWayland opens a popup window only after a
+mouse button or key press, so a held finger now opens Happy Bot and shows
+the menu inside it (`floatingTouchMenu`, and `panelTouchMenu` for the
+panel icon and bar, which could not be tried live: the panel here has no
+Happy Bot widget); a held press that opened Happy Bot now counts as a
+finger's (no keyboard); and, not touch's own, a chat opened with the
+conversation list showing pushed its title row's buttons out of the
+window, because the title could take half the window rather than half the
+chat (`viewHeading`). Noted, not changed: a press on a slider's track
+jumps it there, as with a mouse; and the drawer handle's wider area made
+a binding loop, fixed by setting its width outright. Still open: the field
+above the on-screen keyboard (needs plasma-keyboard started at login).
+
+*Phase exit:* on a real touch screen (none of the maintainer's devices
+has one, so the virtual touchscreen above stands in for it), the panel bar, floating shortcut, Home and every page
 opened from it, a chat, the conversation list, the wizard's steps and
 settings are each used with a finger and the on-screen keyboard alone,
 then with a mouse and keyboard, in Native and a mascot theme.

@@ -3,7 +3,7 @@
 // one layout for mouse and touch): Home and its edit mode, a chat, the conversation list, the calendar, Quick
 // settings, Tasks, System info, Make a picture, "Find a file" with results, the empty "Search the web" and the
 // Fix selected text page, walked with touchTargets.js. Also: the power row names its buttons; a tap on a task's
-// words completes it; a task gets a due date and reminder without typing them; after a finger's press the field is not focused on its own; and "Fix selected text" is
+// words completes it; a tap leaves no tool tip behind; a task gets a due date and reminder without typing them; after a finger's press the field is not focused on its own; and "Fix selected text" is
 // reachable from a Home button, not only its keyboard shortcut. The daemon is a recording fake; nothing is sent.
 import QtQuick
 import QtTest
@@ -172,6 +172,62 @@ Item {
             mouseClick(saveTask);
             const tomorrow = Qt.formatDate(new Date(Date.now() + 86400000), "yyyy-MM-dd");
             tryVerify(() => page.posted.some(item => item.action === "create" && item.due === tomorrow && item.reminder === "09:00"));
+        }
+
+        // A tap leaves no tool tip behind: Qt counts the touch as a hover that stays after the finger lifts
+        // (found with a virtual touchscreen); a mouse still gets its tip.
+        function test_a_tap_leaves_no_tool_tip() {
+            session.history = [{id: "c1", title: "A chat", updated: 1}];
+            const handle = findChild(view, "drawerHandle");
+            tryVerify(() => handle.visible && handle.width > 0);
+            let tip = null;
+            for (const item of handle.data)
+                if (item.delay !== undefined && item.text === "Show conversations") tip = item;
+            verify(!!tip);
+            const touch = touchEvent(handle);
+            touch.press(0, handle, handle.width / 2, handle.height / 2).commit();
+            touch.release(0, handle, handle.width / 2, handle.height / 2).commit();
+            tryVerify(() => view.historyOpen);
+            wait(1500);  // past the usual tool tip delay
+            verify(!tip.visible, "no tip after a tap");
+            verify(tip.afterFinger);
+            view.historyOpen = false;
+            session.history = [];
+        }
+
+        // Nothing sticks out of the window: a chat with the conversation list open, a long title and a long model
+        // name, at the default width (found with a virtual touchscreen: the title row's and the bottom row's
+        // buttons ran past the window's right edge once they were a fingertip wide).
+        function test_a_chat_with_the_list_open_fits_its_window() {
+            view.widthInGridUnits = 30;
+            session.history = [{id: "c1", title: "If I Buy 4 Seagate ironwolf pro 12 TB drives and put them in raid 5, how much space do I get in the end?", updated: 1}];
+            session.conversationId = "c1";
+            session.models = [{name: "openai-gpt-6.2-astra", online: true}, {name: "Local"}];
+            session.chatModel = "openai-gpt-6.2-astra";
+            session.appendEntry("user", "How much space do I get?");
+            session.appendEntry("assistant", "About 32.74 TiB.");
+            view.historyOpen = true;
+            tryVerify(() => view.sidebarVisible && findChild(view, "conversationDrawer").reveal === 1);
+            wait(100);
+            const out = [];
+            const visit = item => {
+                if (!item.visible || item.opacity === 0) return;
+                if (item.width > 0 && item.height > 0 && (item.hasOwnProperty("text") || typeof item.clicked === "function")) {
+                    const box = item.mapToItem(view, 0, 0, item.width, item.height);
+                    if (box.x + box.width > view.width + 1 || box.x < -1)
+                        out.push((item.objectName || item.text || String(item).split("(")[0]) + " " + Math.round(box.x) + "+" + Math.round(box.width));
+                }
+                if (!item.clip)
+                    for (const child of item.children) visit(child);
+            };
+            visit(view);
+            if (out.length) console.log("OUTSIDE: " + out.join("; "));
+            compare(out, []);
+            view.historyOpen = false;
+            session.entries.clear();
+            session.models = [];
+            session.chatModel = "";
+            session.history = [];
         }
 
         // The power row names each button under its icon, with a gap, so a finger reads what it presses.

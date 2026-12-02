@@ -181,6 +181,7 @@ Item {
             touch.release(0, shortcut.contentItem, shortcut.size / 2, shortcut.size / 2).commit();
             tryCompare(menus, "count", 2);
             compare(clicks.count, 0);
+            verify(shortcut.menuByFinger);  // main.qml opens Happy Bot and shows the menu inside it
             leave();
             wait(500);
             compare(shortcut.width, shortcut.size);

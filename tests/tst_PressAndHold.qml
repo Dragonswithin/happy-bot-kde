@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // What a finger reaches without a right button or hover (roadmap Phase 27, one mode for mouse and touch): a
 // press held on the panel icon or the panel bar's logo opens Happy Bot's menu (a right-click still does, and a
-// held press is not also a click); every saved row in the conversation list shows Pin and Delete, and Delete
+// held press is not also a click), and says it was a finger's, for main.qml to show the menu inside the popup
+// (a popup window cannot open from a touch); every saved row in the conversation list shows Pin and Delete, and Delete
 // asks in the row ("Delete" or "Keep") before deleting. Touch is simulated with TestCase.touchEvent; the
 // daemon is a fake that records what was asked.
 import QtQuick
@@ -62,6 +63,7 @@ Item {
         function test_the_panel_icon_menu_by_holding() {
             hold(compact, 20, 20);
             compare([compactMenus.count, compactClicks.count], [1, 0]);
+            verify(compact.pressedByFinger);  // main.qml shows this menu inside the popup
             mouseClick(compact, 20, 20, Qt.RightButton);
             compare(compactMenus.count, 2);
             mouseClick(compact, 20, 20);
@@ -73,6 +75,10 @@ Item {
             tryVerify(() => logo.width > 0);
             hold(logo, logo.width / 2, logo.height / 2);
             compare([barMenus.count, barClicks.count], [1, 0]);
+            verify(bar.menuByFinger);  // main.qml shows this menu inside the popup
+            mouseClick(bar, bar.width / 2, bar.height / 2, Qt.RightButton);
+            compare(barMenus.count, 2);
+            verify(!bar.menuByFinger);  // a right-click's menu is its own popup window
             mouseClick(logo);
             compare(barClicks.count, 1);
         }

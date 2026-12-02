@@ -114,7 +114,11 @@ import "barInput.js" as BarInput
  *
  * The floating button's right-click opens its own menu (settings, the setup
  * wizard, new conversation, send feedback, quit the app), without "Remove from panel",
- * which there would remove the floating button along with the widget. Both
+ * which there would remove the floating button along with the widget. A press
+ * held there by a finger opens Happy Bot and shows the same menu inside it
+ * (`floatingTouchMenu`; a popup window needs a mouse or key press); so does
+ * one held on the panel icon or the bar's logo, in the panel popup
+ * (`panelTouchMenu`, `showPanelTouchMenu`). Both
  * menus' "Send feedback…" opens `feedbackUrl` (metadata.json's
  * BugReportUrl) in the browser; nothing is sent from Happy Bot itself.
  * Settings: nearly all of Happy Bot's settings belong to the app. The
@@ -380,7 +384,7 @@ PlasmoidItem {
             popup.fingerInput = compactIcon.pressedByFinger;  // a finger: no on-screen keyboard until the field is tapped
             root.togglePopup();
         }
-        onMenuRequested: contextMenu.popup(compactIcon)
+        onMenuRequested: compactIcon.pressedByFinger ? root.showPanelTouchMenu() : contextMenu.popup(compactIcon)
     }
 
     // The floating Happy Bot over other windows (FloatingButton.qml): the app's whole interface.
@@ -399,11 +403,19 @@ PlasmoidItem {
             activity: iconActivity
             busy: session.busy
             useRobotMascot: session.ui.robot_mascot
-            menuOpen: floatingMenu.visible
+            menuOpen: floatingMenu.visible || floatingTouchMenu.visible
             widthInGridUnits: session.ui.popup_width
             heightInGridUnits: session.ui.popup_height
             onClicked: root.openForApplication()
-            onMenuRequested: floatingMenu.popup(floatingButton.contentItem)
+            // A held finger's menu opens inside Happy Bot's window (HappyBotMenu.qml `ownWindow`): open it first.
+            onMenuRequested: {
+                if (floatingButton.menuByFinger) {
+                    root.openForApplication();
+                    floatingTouchMenuDelay.restart();
+                } else {
+                    floatingMenu.popup(floatingButton.contentItem);
+                }
+            }
             onMoved: (x, y) => session.saveUi({ floating_x: x, floating_y: y })
             onQueryEdited: text => root.handleEdited(text)
             onAccepted: text => root.handleAccepted(text)
@@ -455,7 +467,7 @@ PlasmoidItem {
         onTextEdited: text => root.barEdited(text)
         onSelectionMove: delta => root.moveBarSelection(delta)
         onDismissed: root.closePopup()
-        onMenuRequested: contextMenu.popup(panelBar)
+        onMenuRequested: panelBar.menuByFinger ? root.showPanelTouchMenu() : contextMenu.popup(panelBar)
         onIconClicked: {
             session.captureApplication();
             root.togglePopup();
@@ -574,6 +586,62 @@ PlasmoidItem {
         feedbackAction: sendFeedback
         onTasksRequested: root.openTasks()
         onQuitRequested: root.quitStandalone()
+    }
+    // The same menu for a finger, inside the open floating window (a popup window needs a mouse or key press).
+    HappyBotMenu {
+        id: floatingTouchMenu
+        objectName: "floatingTouchMenu"
+        ownWindow: false
+        parent: root.floating ? root.floating.contentItem : null
+        standalone: true
+        nativeLook: !session.ui.robot_mascot
+        accent: root.assistantAccent
+        configureAction: configureHappyBot
+        wizardAction: setupWizard
+        newChatAction: newConversation
+        feedbackAction: sendFeedback
+        onTasksRequested: root.openTasks()
+        onQuitRequested: root.quitStandalone()
+    }
+    // The panel's menu for a finger, inside the open popup (a popup window needs a mouse or key press).
+    HappyBotMenu {
+        id: panelTouchMenu
+        objectName: "panelTouchMenu"
+        ownWindow: false
+        parent: popup.contentItem
+        nativeLook: !session.ui.robot_mascot
+        accent: root.assistantAccent
+        configureAction: configureHappyBot
+        wizardAction: setupWizard
+        newChatAction: newConversation
+        feedbackAction: sendFeedback
+        onTasksRequested: root.openTasks()
+        onRemoveRequested: Plasmoid.internalAction("remove").trigger()
+    }
+    function showPanelTouchMenu() {
+        popup.fingerInput = true;
+        root.openPopup();
+        panelTouchMenuDelay.restart();
+    }
+    Timer {
+        id: panelTouchMenuDelay
+        interval: Kirigami.Units.longDuration + 100  // the popup has opened
+        onTriggered: {
+            const host = panelTouchMenu.parent;
+            if (host)
+                panelTouchMenu.popup(host, Math.max(0, (host.width - panelTouchMenu.implicitWidth) / 2),
+                                     Kirigami.Units.gridUnit * 3);
+        }
+    }
+    Timer {
+        id: floatingTouchMenuDelay
+        interval: Kirigami.Units.longDuration + 100  // the window has grown open
+        onTriggered: {
+            const host = floatingTouchMenu.parent;
+            if (host)
+                floatingTouchMenu.popup(host, Math.max(0, (host.width - floatingTouchMenu.implicitWidth) / 2),
+                                        Kirigami.Units.gridUnit * 3);
+        }
     }
 
     function openTasks() {

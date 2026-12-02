@@ -70,6 +70,7 @@ Item {
     property bool voiceEnabled: false  // show the microphone at the bar's right end
     // The logo's and the microphone's width: a fingertip (Look.touchTarget), so one layout suits touch too.
     readonly property int buttonWidth: Look.touchTarget
+    property bool menuByFinger: false  // the last `menuRequested` came from a held finger (main.qml shows it in the popup)
     property bool listening: false
     property string voiceProblem: ""  // shown in place of the placeholder for a few seconds
     // Focused means the field has focus AND its panel window is the active
@@ -192,7 +193,7 @@ Item {
         anchors.fill: parent
         acceptedButtons: Qt.RightButton
         cursorShape: Qt.IBeamCursor
-        onClicked: bar.menuRequested()
+        onClicked: { bar.menuByFinger = false; bar.menuRequested(); }
     }
 
     // The microphone is a button of its own too, at the right end: talk instead of typing.
@@ -231,7 +232,10 @@ Item {
         cursorShape: Qt.PointingHandCursor
         onClicked: bar.iconClicked()
         // The menu by press and hold, for a finger (roadmap Phase 27); a held press is not also a click.
-        onPressAndHold: bar.menuRequested()
+        onPressAndHold: mouse => {
+            bar.menuByFinger = mouse.source !== Qt.MouseEventNotSynthesized;
+            bar.menuRequested();
+        }
         Accessible.role: Accessible.Button
         Accessible.name: i18n("Open Happy Bot")
         Accessible.description: bar.iconDescription

@@ -74,6 +74,7 @@ PositionedWindow {
     property bool expanded: false
     property bool toolOpened: false
     property bool menuOpen: false
+    property bool menuByFinger: false  // the last `menuRequested` came from a held finger, not a right-click
     readonly property alias inputText: view.inputText
 
     readonly property real shortcutScale: (session.ui.floating_size ?? 100) / 100
@@ -492,12 +493,13 @@ PositionedWindow {
                 dragging = false;
                 held = false;
             }
-            // The menu by press and hold, for a finger (roadmap Phase 27); right-click still opens it too.
+            // The menu by press and hold, for a finger (roadmap Phase 27); right-click still opens it too. It opens
+            // when the finger lifts, as a right-click's does on release: the menu is its own popup window, and
+            // one opened while a touch was still down came up empty (seen with a virtual touchscreen).
             onPressAndHold: event => {
                 if (dragging || event.button !== Qt.LeftButton)
                     return;
                 held = true;
-                floating.menuRequested();
             }
             onPositionChanged: event => {
                 if (!pressed || !(pressedButtons & Qt.LeftButton)) {
@@ -527,9 +529,13 @@ PositionedWindow {
                     }
                     floating.moved(currentX, currentY);
                 } else if (event.button === Qt.RightButton) {
+                    floating.menuByFinger = false;
                     floating.menuRequested();
                 } else if (held) {
                     held = false;
+                    floating.menuByFinger = event.source !== Qt.MouseEventNotSynthesized;
+                    view.fingerInput = floating.menuByFinger;  // Happy Bot opens for the menu: no keyboard for a finger
+                    floating.menuRequested();
                 } else {
                     // Opened by a finger: the field waits for a tap, so the on-screen keyboard does not rise at once.
                     view.fingerInput = event.source !== Qt.MouseEventNotSynthesized;
