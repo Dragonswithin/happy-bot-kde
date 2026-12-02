@@ -279,7 +279,7 @@ AssistantSurface {
     // and the scroll bar when Home is taller than the screen (edit mode). None of it depends on the width.
     readonly property real homeChrome: inset * 2
         + (drawerHandle.visible ? drawerHandle.width + drawerHandle.edgeGap : 0)
-        + (welcomeScroll.QQC2.ScrollBar.vertical.visible ? welcomeScroll.QQC2.ScrollBar.vertical.width : 0)
+        + welcomeScroll.scrollBarWidth
     readonly property string query: inputText.trim()
     readonly property bool webStartVisible: filesVisible && session.finder === "web" && !query.length
     property string setupFeature: ""
