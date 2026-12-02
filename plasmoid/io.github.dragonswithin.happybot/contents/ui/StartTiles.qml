@@ -588,13 +588,11 @@ ColumnLayout {
                         anchors.centerIn: parent
                         width: parent.width
                         spacing: Kirigami.Units.smallSpacing
-                        Kirigami.Icon {
+                        ActionIcon {
                             objectName: "startTileIcon"
                             source: tile.modelData.icon
                             fallback: "computer-symbolic"
-                            // An application's own icon keeps its colours; the symbolic ones take the accent.
-                            isMask: !tile.modelData.appIcon
-                            color: Qt.tint(Kirigami.Theme.textColor, Qt.alpha(tiles.accent, 0.55))
+                            accent: tiles.accent
                             Layout.preferredWidth: tiles.iconSize
                             Layout.preferredHeight: tiles.iconSize
                             Layout.alignment: Qt.AlignHCenter
@@ -615,11 +613,10 @@ ColumnLayout {
                         visible: tiles.columns === 1
                         anchors.fill: parent
                         spacing: Kirigami.Units.largeSpacing
-                        Kirigami.Icon {
+                        ActionIcon {
                             source: tile.modelData.icon
                             fallback: "computer-symbolic"
-                            isMask: !tile.modelData.appIcon
-                            color: Qt.tint(Kirigami.Theme.textColor, Qt.alpha(tiles.accent, 0.55))
+                            accent: tiles.accent
                             Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
                             Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
                         }
@@ -690,6 +687,9 @@ ColumnLayout {
                     anchors.top: parent.top
                     anchors.right: parent.right
                     anchors.margins: tiles.controlMargin
+                    // The input card is only one control tall. Put Hide beside its resize grip.
+                    anchors.rightMargin: tiles.controlMargin + (tile.modelData.field && tiles.columns > 1
+                        ? Look.touchTarget + Kirigami.Units.smallSpacing : 0)
                     icon.name: "window-close"
                     display: QQC2.AbstractButton.IconOnly
                     text: i18n("Hide %1", tile.modelData.name || tile.modelData.label)
@@ -707,8 +707,7 @@ ColumnLayout {
                     width: Look.touchTarget  // as big as the × above it
                     height: width
                     radius: Kirigami.Units.cornerRadius
-                    color: tiles.accent
-                    opacity: 0.6  // see-through, as it may sit over the card's label (the maintainer, 2026-12-01)
+                    color: Qt.alpha(tiles.accent, 0.36)  // leave the label visible behind the grip
                     Accessible.role: Accessible.Grip
                     Accessible.name: i18n("Resize %1", tile.modelData.name || tile.modelData.label)
                     Kirigami.Icon {
@@ -716,7 +715,7 @@ ColumnLayout {
                         width: Kirigami.Units.iconSizes.smallMedium  // as the ×'s icon
                         height: width
                         source: "transform-scale"
-                        color: Kirigami.Theme.highlightedTextColor
+                        color: Kirigami.Theme.textColor
                         isMask: true
                     }
                     MouseArea {

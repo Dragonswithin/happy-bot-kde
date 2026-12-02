@@ -74,6 +74,16 @@ QtObject {
         return useRobotMascot ? robotDesign(style).accent : desktopAccent;
     }
 
+    // Home and the page opened from it share the same action symbol.
+    function actionIcon(id: string, nativeLook: bool): string {
+        const desktopIcons = {
+            files: "folder-open-symbolic", web: "globe", calculate: "formula-symbolic",
+            help: "help-contents", calendar: "view-calendar", quick: "configure", tasks: "view-task",
+            system: "speedometer", pictures: "draw-brush", fix: "document-edit"
+        };
+        return nativeLook ? desktopIcons[id] : Qt.resolvedUrl("../images/actions/" + id + ".svg").toString();
+    }
+
     function robotImage(style: string): url {
         const id = robotDesign(style).id;
         return id === "pip" ? robotIcon : Qt.resolvedUrl("../images/robots/" + id + ".svg");

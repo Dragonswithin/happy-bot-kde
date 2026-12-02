@@ -254,10 +254,11 @@ AssistantSurface {
     // field still fit.
     // The width setting, or Home's four columns of fingertip-sized cards if they need more (the maintainer,
     // 2026-12-01: "the window will need to be a little bigger"), so every page shares it and nothing jumps.
+    // Reserve the edit viewport's scrollbar as well, so its rightmost controls stay inside.
     readonly property int setWidth: Math.max(Kirigami.Units.gridUnit * widthInGridUnits,
                                              Math.ceil(welcome.minimumFullWidth + inset * 2
-                                                       + Look.touchTarget + Kirigami.Units.smallSpacing))  // Home's
-                                                                                // margins and drawer handle
+                                                       + Look.touchTarget + Kirigami.Units.smallSpacing
+                                                       + welcomeScroll.QQC2.ScrollBar.vertical.implicitWidth))
     // Home's input box is a card on its grid (StartTiles.qml) while shown and placed there: the box itself
     // (`composer`) moves into the card and the band at the window's edge closes; hidden, the band stays
     // closed until the user types, and stays closed in edit mode (the maintainer, 2026-12-01). In chats the box is at the edge as before.
@@ -296,14 +297,14 @@ AssistantSurface {
     }
     property int webStartIndex: -1
     onWebStartVisibleChanged: webStartIndex = -1
-    readonly property int maximumHeight: Kirigami.Units.gridUnit * heightInGridUnits
+    readonly property int maximumHeight: Math.min(Kirigami.Units.gridUnit * heightInGridUnits, fitLimit)
     // The start screen and the pages opened from its buttons (calendar, quick settings, Make a picture, Tasks,
     // System info) fit their content, even past the height setting, up to the screen less a margin (`fitLimit`),
     // so they need no scroll bar (the maintainer, 2026-11-30 and 2026-12-01). Chats, search results, articles,
     // help and the wizard keep the user's height: their content can run on without end.
     readonly property bool fitsContent: (welcomeVisible && !firstRunWizardOpen) || startPageVisible || picturesVisible
         || tasksVisible || systemVisible
-    readonly property int fitLimit: Math.max(maximumHeight, (Screen.height || 720) - Kirigami.Units.gridUnit * 4)
+    readonly property int fitLimit: Math.max(1, (Screen.height || 720) - Kirigami.Units.gridUnit * 4)
     readonly property bool fullSizeTool: firstRunWizardOpen || session.finding || articleVisible
         || helpVisible || (conversationVisible && !welcomeVisible && session.helpChat)
     readonly property real contentHeight: fixVisible
@@ -490,27 +491,27 @@ AssistantSurface {
             if (view.firstRunWizardOpen)
                 return { text: i18n("Happy Bot setup"), icon: view.assistantIcon };
             if (view.fixVisible)
-                return { text: i18n("Fix selected text"), icon: "document-edit" };
+                return { text: i18n("Fix selected text"), icon: Look.actionIcon("fix", view.nativeLook) };
             if (view.articleVisible)
                 return { text: view.session.reader.article?.shelf || i18n("Offline library"), icon: "documentation" };
             if (view.tasksVisible)
-                return { text: i18n("Tasks"), icon: "view-task" };
+                return { text: i18n("Tasks"), icon: Look.actionIcon("tasks", view.nativeLook) };
             if (view.picturesVisible)
-                return { text: i18n("Make a picture"), icon: "draw-brush" };
+                return { text: i18n("Make a picture"), icon: Look.actionIcon("pictures", view.nativeLook) };
             if (view.systemVisible)
-                return { text: i18n("System info"), icon: "speedometer" };
+                return { text: i18n("System info"), icon: Look.actionIcon("system", view.nativeLook) };
             if (view.calendarVisible)
-                return { text: i18n("Date and calendar"), icon: "view-calendar" };
+                return { text: i18n("Date and calendar"), icon: Look.actionIcon("calendar", view.nativeLook) };
             if (view.quickSettingsVisible)
-                return { text: i18n("Quick settings"), icon: "configure" };
+                return { text: i18n("Quick settings"), icon: Look.actionIcon("quick", view.nativeLook) };
             if (view.filesVisible) {
-                return view.session.finder === "web" ? { text: i18n("Search the web"), icon: "globe" }
-                    : view.session.finder === "calculate" ? { text: i18n("Calculate"), icon: "formula-symbolic" }
-                    : { text: i18n("Find a file"), icon: "folder-open-symbolic" };
+                return view.session.finder === "web" ? { text: i18n("Search the web"), icon: Look.actionIcon("web", view.nativeLook) }
+                    : view.session.finder === "calculate" ? { text: i18n("Calculate"), icon: Look.actionIcon("calculate", view.nativeLook) }
+                    : { text: i18n("Find a file"), icon: Look.actionIcon("files", view.nativeLook) };
             }
             if (view.helpVisible || (!view.welcomeVisible && view.session.helpChat)) {
                 const app = view.session.helpWindow?.app;
-                return { text: app ? i18n("Help with %1", app) : i18n("Desktop help"), icon: "help-contents" };
+                return { text: app ? i18n("Help with %1", app) : i18n("Desktop help"), icon: Look.actionIcon("help", view.nativeLook) };
             }
             if (!view.welcomeVisible && view.session.hasTranscript) {
                 const chat = view.session.history.find(item => item.id === view.session.conversationId);
@@ -537,8 +538,10 @@ AssistantSurface {
             anchors.topMargin: view.inset
             spacing: Kirigami.Units.smallSpacing
 
-            Kirigami.Icon {
+            ActionIcon {
+                objectName: "viewHeadingIcon"
                 source: viewHeadingRow.heading.icon
+                accent: view.accent
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
                 Layout.preferredHeight: Kirigami.Units.iconSizes.small
             }

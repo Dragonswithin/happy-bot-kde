@@ -122,6 +122,44 @@ Item {
             return null;
         }
 
+        function test_action_icon_follows_theme_into_the_page() {
+            const originalUi = session.ui;
+            const originalMascot = view.useRobotMascot;
+            try {
+                session.ui = Object.assign({}, session.ui, {robot_style: "orbit"});
+                view.useRobotMascot = true;
+                const card = findChild(view, "startTile-files");
+                const icon = findChild(card, "startTileIcon");
+                tryVerify(() => icon.valid && String(icon.source).endsWith("/images/actions/files.svg"));
+                waitForRendering(icon);
+                const pixels = grabImage(view);
+                const origin = icon.mapToItem(view, 0, 0);
+                let inkPixels = 0;
+                for (let y = 0; y < icon.height; y++)
+                    for (let x = 0; x < icon.width; x++) {
+                        const sample = pixels.pixel(Math.round(origin.x + x), Math.round(origin.y + y));
+                        if (Math.abs(sample.r - icon.ink.r) < 0.035 && Math.abs(sample.g - icon.ink.g) < 0.035
+                                && Math.abs(sample.b - icon.ink.b) < 0.035) inkPixels++;
+                    }
+                verify(inkPixels > 4, "the icon renders in the active foreground colour");
+                mouseClick(card);
+                const titleIcon = findChild(view, "viewHeadingIcon");
+                tryVerify(() => titleIcon.valid && String(titleIcon.source) === String(icon.source));
+                verify(titleIcon.bundled);
+                view.useRobotMascot = false;
+                tryCompare(titleIcon, "source", "folder-open-symbolic");
+                verify(!titleIcon.bundled);
+                mouseClick(button(view, "Back"));
+                tryCompare(heading, "text", "Home");
+                mouseClick(card);
+                tryCompare(heading, "text", "Find a file");
+            } finally {
+                session.stopFinding();
+                session.ui = originalUi;
+                view.useRobotMascot = originalMascot;
+            }
+        }
+
         function test_startScreenTiles_data() {
             const cases = [];
             for (const saved of [false, true])

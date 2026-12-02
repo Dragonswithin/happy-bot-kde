@@ -96,18 +96,18 @@ ColumnLayout {
                                     "pictures", "fix", "mascot"]
         .map(id => {
         switch (id) {
-        case "files": return { id, label: i18n("Find a file"), icon: "folder-open-symbolic" };
-        case "web": return { id, label: i18n("Search the web"), icon: "globe" };
-        case "calculate": return { id, label: i18n("Calculate"), icon: "formula-symbolic" };
-        case "quick": return { id, label: i18n("Quick settings"), icon: "configure" };
+        case "files": return { id, label: i18n("Find a file"), icon: Look.actionIcon(id, welcome.nativeLook) };
+        case "web": return { id, label: i18n("Search the web"), icon: Look.actionIcon(id, welcome.nativeLook) };
+        case "calculate": return { id, label: i18n("Calculate"), icon: Look.actionIcon(id, welcome.nativeLook) };
+        case "quick": return { id, label: i18n("Quick settings"), icon: Look.actionIcon(id, welcome.nativeLook) };
         // The date and time button shows the time and date itself (`now`, kept current while shown).
-        case "calendar": return { id, name: i18n("Date and calendar"), icon: "view-calendar",
+        case "calendar": return { id, name: i18n("Date and calendar"), icon: Look.actionIcon(id, welcome.nativeLook),
                                   label: welcome.now.toLocaleTimeString(Qt.locale(), Locale.ShortFormat) + "\n"
                                       + Qt.formatDate(welcome.now, "ddd d MMM") };
-        case "tasks": return { id, label: i18n("Tasks"), icon: "view-task" };
-        case "pictures": return { id, label: i18n("Make a picture"), icon: "draw-brush" };
-        case "system": return { id, label: i18n("System info"), icon: "speedometer" };
-        case "fix": return { id, label: i18n("Fix selected text"), icon: "tools-check-spelling" };
+        case "tasks": return { id, label: i18n("Tasks"), icon: Look.actionIcon(id, welcome.nativeLook) };
+        case "pictures": return { id, label: i18n("Make a picture"), icon: Look.actionIcon(id, welcome.nativeLook) };
+        case "system": return { id, label: i18n("System info"), icon: Look.actionIcon(id, welcome.nativeLook) };
+        case "fix": return { id, label: i18n("Fix selected text"), icon: Look.actionIcon(id, welcome.nativeLook) };
         // An extra card with Happy Bot's picture, off unless added; it does nothing yet (the maintainer,
         // 2026-11-30).
         case "mascot": return { id, label: "", name: i18n("Happy Bot"), mascot: true };
@@ -118,7 +118,7 @@ ColumnLayout {
                                          : i18n("Preview a screenshot of your desktop, then ask a question.") },
             welcome.appName
             ? { label: i18n("Help with %1", welcome.appName), icon: welcome.helpWithIcon || welcome.helpWith["class"], appIcon: true }
-            : { label: i18n("Desktop help"), icon: "computer-symbolic" });
+            : { label: i18n("Desktop help"), icon: Look.actionIcon(id, welcome.nativeLook) });
         }
     })
     // Where each button sits on Home's grid (`ui.start_screen_places`) and whether the greeting shows

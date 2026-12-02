@@ -14,7 +14,7 @@ AssistantMenu {
     }
     ThemedControls.MenuItem {
         text: i18n("Never show in Frequent sites")
-        icon.name: "visibility-hidden"
+        icon.name: "view-hidden-symbolic"
         onTriggered: menu.siteActionRequested(menu.site, "hide")
     }
 }

@@ -149,7 +149,10 @@ Item {
             verify(lastEdit()[3].field);
             verify(lastEdit()[0].indexOf("field") < 0);  // not one of the buttons in `start_screen`
             compare(lastEdit()[1].field, [2, 3, 2, 1]);
-            findChild(tiles, "startTileHide-field").clicked();
+            const hide = findChild(tiles, "startTileHide-field");
+            const grip = findChild(tiles, "startTileResize-field");
+            verify(hide.x + hide.width <= grip.x);
+            mouseClick(hide);
             verify(!lastEdit()[3].field);
             verify(!!findChild(tiles, "startTileAdd-field"));
             // The model choice switch.

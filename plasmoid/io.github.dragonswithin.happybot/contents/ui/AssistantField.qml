@@ -89,7 +89,7 @@ PlasmaExtras.SearchField {
         }
         FieldButton {
             display: QQC2.AbstractButton.IconOnly
-            icon.name: "go-next"
+            icon.name: root.resultSelected ? "go-next" : "document-send-symbolic"
             text: root.resultSelected ? i18n("Open selected result") : i18n("Send request")
             enabled: root.text.trim().length > 0 && !root.session.helpPending
             onClicked: root.sendRequested()

@@ -197,6 +197,33 @@ Item {
             tryCompare(view, "width", view.setWidth);
         }
 
+        function test_tall_window_setting_fits_this_screen() {
+            const previous = view.heightInGridUnits;
+            try {
+                view.heightInGridUnits = 50;
+                session.startFinding("files");
+                tryCompare(view, "height", Math.min(50 * Kirigami.Units.gridUnit,
+                    view.Screen.height - 4 * Kirigami.Units.gridUnit));
+            } finally {
+                session.stopFinding();
+                view.heightInGridUnits = previous;
+            }
+        }
+
+        function test_scrolled_home_edit_grid_fits_its_viewport() {
+            const files = findChild(view, "startTile-files");
+            session.history = [{id: "c1", title: "A chat", updated: 1}];
+            files.pressAndHold();
+            const welcome = findChild(view, "assistantWelcome");
+            try {
+                const grid = findChild(welcome, "welcomeShortcuts");
+                tryVerify(() => grid.width > 0 && grid.width <= welcome.width + 1);
+            } finally {
+                welcome.stopEditing();
+                session.history = [];
+            }
+        }
+
         // Home's input box is a card on its grid: the box itself moves into it and the band at the edge closes;
         // hidden, the band opens once the user types; the model choice can be switched off on Home only.
         function test_the_input_box_card_the_tucked_box_and_the_model_choice() {
