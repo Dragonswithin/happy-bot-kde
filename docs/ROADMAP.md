@@ -1254,8 +1254,9 @@ its tests stay:
    maintainer chose pinch only).
 
 *Live check, 2026-12-01 (virtual touchscreen).* None of the maintainer's
-devices has a touch screen, so a uinput multitouch device (python-evdev,
-the user being in the `input` group; KWin's tablet mode left off) drove
+devices has a touch screen, so a uinput multitouch device
+(`scripts/virtual_touch.py`: python-evdev, the user being in the `input`
+group; KWin's tablet mode left off) drove
 the running floating Happy Bot with real touch events, each checked with
 a screenshot, and was removed after every gesture. Working: a tap on the
 docked tab opens Happy Bot without focusing the field; Home's tiles,

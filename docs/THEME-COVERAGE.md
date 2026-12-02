@@ -20,7 +20,9 @@ suits a finger and a mouse (roadmap Phase 27). The shared controls in `ThemedCon
 pages opened from Home for anything smaller. Give every right-click menu a press-and-hold too, keep what a
 tooltip says visible somewhere a finger reaches, and let a finger's swipe scroll (only the title row moves the
 window for a finger: `tests/tst_TouchScroll.qml`). Long drop-downs offer Find… and typed secrets can be shown
-and saved with a button (`tests/tst_TouchTyping.qml`).
+and saved with a button (`tests/tst_TouchTyping.qml`). QML tests' touch never reaches the compositor, so check
+touch changes live too, without a touch screen: `scripts/virtual_touch.py tap|hold|swipe|pinch|click …` makes a
+temporary uinput device for one gesture (needs the `input` group and python-evdev), with a screenshot after each.
 
 Use the controls in `ThemedControls.qml`, `AssistantComboBox.qml`, `AssistantMenu.qml`, `AssistantToolTip.qml`, `SetupButton.qml`, and `SetupCheckBox.qml`. A dropdown or menu opens in a separate visual tree, so its items need access to the opener’s appearance. A custom result row or appearance tile can draw its own themed background.
 
