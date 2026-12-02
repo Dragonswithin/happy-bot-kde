@@ -7,7 +7,8 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents3
 
-// The empty web finder. Sites and searches share the composer's selection order.
+// The empty web finder. Sites and searches share the composer's selection order. A site tile's menu (pin,
+// never show, search this site) opens on a right-click, a held press (for a finger) or the Menu key.
 Item {
     id: page
     property var popup: null
@@ -146,7 +147,7 @@ Item {
                             padding: Kirigami.Units.smallSpacing * 1.5
                             highlighted: page.selectedIndex === index
                             Accessible.name: text
-                            Accessible.description: modelData.pinned ? i18n("Pinned site. Open the context menu for options.") : i18n("Open the context menu to pin or hide this site.")
+                            Accessible.description: modelData.pinned ? i18n("Pinned site. Press and hold, or open the context menu, for options.") : i18n("Press and hold, or open the context menu, to pin or hide this site.")
                             AssistantToolTip {
                                 nativeLook: page.nativeLook
                                 accent: page.accent
@@ -158,6 +159,7 @@ Item {
                                 siteMenu.popup(tile, 0, tile.height);
                             }
                             onClicked: page.siteActivated(modelData)
+                            onPressAndHold: openMenu()  // for a finger (roadmap Phase 27); not also a click
                             onActiveFocusChanged: if (activeFocus) page.keepInView(tile)
                             Keys.onMenuPressed: openMenu()
                             Keys.onPressed: event => {

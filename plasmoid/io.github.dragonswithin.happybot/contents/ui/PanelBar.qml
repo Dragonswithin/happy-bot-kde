@@ -38,8 +38,9 @@ import org.kde.kirigami as Kirigami
  *   with nothing typed, so saved conversations are always one click away.
  * - `micClicked`: a click on the microphone at the bar's right end, shown
  *   when `voiceEnabled`; it reads "Listening…" while `listening`.
- * - `menuRequested`: a right-click anywhere on the bar. The text field
- *   would otherwise swallow it, so Plasma's own widget menu never appears.
+ * - `menuRequested`: a right-click anywhere on the bar, or a press held on
+ *   the logo (for a finger). The text field would otherwise swallow it, so
+ *   Plasma's own widget menu never appears.
  * - `inputFocusedChanged`: releases the panel's keyboard focus request.
  *
  * Its width is fixed at `widthInGridUnits` (the applet's `barWidth`
@@ -218,6 +219,7 @@ Item {
     // clicks fall through to the menu area below.
     MouseArea {
         id: logoButton
+        objectName: "panelLogo"
         x: field.x
         width: icon.width + Kirigami.Units.smallSpacing * 2
         height: parent.height
@@ -225,6 +227,8 @@ Item {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: bar.iconClicked()
+        // The menu by press and hold, for a finger (roadmap Phase 27); a held press is not also a click.
+        onPressAndHold: bar.menuRequested()
         Accessible.role: Accessible.Button
         Accessible.name: i18n("Open Happy Bot")
         Accessible.description: bar.iconDescription

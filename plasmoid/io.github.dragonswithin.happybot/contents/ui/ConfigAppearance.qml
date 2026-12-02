@@ -29,7 +29,9 @@ import org.kde.plasma.plasmoid
  * - The hotkey: this app copy's global shortcut (`Plasmoid.globalShortcut`),
  *   stored in `saveConfig` when the user applies, as on Plasma's Keyboard
  *   Shortcuts page. It opens the floating Happy Bot knowing which
- *   application the user is in.
+ *   application the user is in. Recording one needs a keyboard, so a few
+ *   ready shortcuts (`readyShortcuts`) can be chosen with a tap instead
+ *   (roadmap Phase 27); one Plasma already uses elsewhere does nothing.
  * - The panel widget's look (`GET`/`POST /panel`, src/happy_bot/panel_widget.py):
  *   the icon or a search bar, and the bar's width. They are that widget's own
  *   Plasma settings, changed at once through the Plasma shell, so Happy Bot
@@ -181,7 +183,7 @@ KCM.SimpleKCM {
             enabled: page.ui !== null
             title: i18n("Floating Happy Bot")
             iconName: "window-keep-above"
-            description: i18n("Drag the button to move it. When docked, hover over the tab at the screen edge to reveal the button.")
+            description: i18n("Drag the button to move it. When docked, hover over or tap the tab at the screen edge; press and hold it for the menu.")
 
             SetupCheckBox {
                 text: i18n("Start Happy Bot at login")
@@ -206,6 +208,24 @@ KCM.SimpleKCM {
                     keySequence: Plasmoid.globalShortcut
                     patterns: ShortcutPattern.Modifier | ShortcutPattern.ModifierAndKey
                     onKeySequenceModified: page.unsavedChanges = keySequence !== Plasmoid.globalShortcut
+                }
+                Flow {
+                    id: readyShortcuts
+                    objectName: "readyShortcuts"
+                    Kirigami.FormData.label: i18n("Or choose:")
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    Repeater {
+                        model: ["Meta+H", "Meta+Shift+Space", "Ctrl+Alt+H"]
+                        ThemedControls.Button {
+                            required property string modelData
+                            text: modelData
+                            onClicked: {
+                                hotkey.keySequence = modelData;
+                                page.unsavedChanges = hotkey.keySequence !== Plasmoid.globalShortcut;
+                            }
+                        }
+                    }
                 }
 
                 ThemedControls.SpinBox {

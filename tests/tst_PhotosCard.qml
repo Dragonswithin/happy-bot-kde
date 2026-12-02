@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // PhotosCard.qml, the photos a chat answer found: one tile per photo with its date and place as its accessible
 // name, a video marked as such, "Open file" offered only for a photo kept on this computer, and "Open in Immich"
-// only for a photo from Immich (one from Happy Bot's own photo search is a file here).
+// only for a photo from Immich (one from Happy Bot's own photo search is a file here); the menu opens on a
+// right-click or a held press.
 import QtQuick
 import QtTest
 import "../plasmoid/io.github.dragonswithin.happybot/contents/ui" as HappyBot
@@ -46,7 +47,14 @@ Item {
             verify(own.Accessible.name.indexOf("Paris, France") >= 0);
             const shown = [];
             for (const tile of [own, immich]) {  // a menu's items show only while it is open
-                mouseClick(tile, tile.width / 2, tile.height / 2, Qt.RightButton);
+                if (tile === own) {  // a finger holds; a mouse right-clicks
+                    const touch = touchEvent(tile);
+                    touch.press(0, tile, tile.width / 2, tile.height / 2).commit();
+                    wait(Qt.styleHints.mousePressAndHoldInterval + 200);
+                    touch.release(0, tile, tile.width / 2, tile.height / 2).commit();
+                } else {
+                    mouseClick(tile, tile.width / 2, tile.height / 2, Qt.RightButton);
+                }
                 tryVerify(() => findChild(tile, "photoOpenFile").visible);
                 shown.push(findChild(tile, "photoOpenInImmich").visible);
                 keyClick(Qt.Key_Escape);

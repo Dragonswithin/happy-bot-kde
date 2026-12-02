@@ -46,7 +46,9 @@ import org.kde.plasma.components as PlasmaComponents3
  * `selectedIndex` (owned by main.qml) is only drawn, and the scroll follows
  * it; new matches start at the top. A match can be clicked
  * (`resultActivated(hit)`), dragged into another application, or given a
- * menu action with a right-click or `openSelectedMenu` (the Menu key): a
+ * menu action with a right-click, a press held on the row, its "More actions"
+ * button (`resultMenu`, so a finger needs neither) or `openSelectedMenu` (the
+ * Menu key): a
  * file's `fileActionRequested(hit, action)` with "reveal", "copy", "phone"
  * (send it to the phone) or "ask"; an application's Update, Uninstall and
  * Start at login, which this component asks the daemon about and carries
@@ -272,7 +274,8 @@ Item {
                                     target: null
                                 }
 
-                                // A file's or an application's own actions, on right-click.
+                                // A file's or an application's own actions, on right-click, press and hold, or "More actions".
+                                onPressAndHold: if (entry.siteHost !== "" || entry.isFile || entry.isApp) row.openMenu(pressX, pressY)
                                 TapHandler {
                                     acceptedButtons: Qt.RightButton
                                     enabled: entry.siteHost !== "" || entry.isFile || entry.isApp
@@ -437,6 +440,23 @@ Item {
                                             maximumLineCount: 2
                                             elide: Text.ElideRight
                                             opacity: 0.85
+                                        }
+                                    }
+
+                                    // The row's own actions, shown, so a finger needs no right-click (roadmap Phase 27).
+                                    ThemedControls.ToolButton {
+                                        objectName: "resultMenu"
+                                        visible: entry.siteHost !== "" || entry.isFile || entry.isApp
+                                        icon.name: "overflow-menu"
+                                        text: i18n("More actions")
+                                        display: QQC2.AbstractButton.IconOnly
+                                        focusPolicy: Qt.NoFocus  // the keyboard has the Menu key
+                                        onClicked: row.openMenu(0, row.height)
+                                        AssistantToolTip {
+                                            nativeLook: results.nativeLook
+                                            accent: results.accent
+                                            text: parent.text
+                                            visible: parent.hovered
                                         }
                                     }
                                 }

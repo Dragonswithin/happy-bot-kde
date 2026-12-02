@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// A native Plasma checkbox with the wizard's mascot indicator when a mascot is selected.
+// A native Plasma checkbox with the wizard's mascot indicator when a mascot is selected. At least Look.qml's
+// `touchTarget` tall and wide, so a finger can press one without a label (roadmap Phase 27).
 pragma ComponentBehavior: Bound
 import QtQuick
 import org.kde.kirigami as Kirigami
@@ -10,6 +11,12 @@ PlasmaComponents3.CheckBox {
     readonly property var inheritedTheme: Look.controlTheme(parent, Kirigami.Theme.highlightColor)
     property color accent: inheritedTheme.accent
     property bool nativeLook: inheritedTheme.nativeLook
+    implicitWidth: Math.max(Look.touchTarget, implicitBackgroundWidth + leftInset + rightInset,
+                            implicitContentWidth + leftPadding + rightPadding,
+                            implicitIndicatorWidth + leftPadding + rightPadding)
+    implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                             implicitContentHeight + topPadding + bottomPadding,
+                             implicitIndicatorHeight + topPadding + bottomPadding)
 
     Binding { target: control.indicator; property: "opacity"; value: 0; when: !control.nativeLook }
     Rectangle {

@@ -601,10 +601,11 @@ Item {
         });
     }
 
-    /** Leaves any finder and shows the text noted by the "Fix selected text" shortcut (`selectionFix`). */
-    function startFixing() {
+    /** Leaves any finder and shows the text noted by the "Fix selected text" shortcut (`selectionFix`);
+     *  `fresh` (Home's button) reads the selection now instead. */
+    function startFixing(fresh) {
         stopFinding();
-        selectionFix.start();
+        selectionFix.start(fresh);
     }
 
     /** Opens a finder ("files" or "web"): typing now searches there, until `stopFinding`; until then,

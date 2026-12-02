@@ -17,13 +17,17 @@ import org.kde.plasma.extras as PlasmaExtras
  * the conversation; `attachRequested`), Send (or "Open selected result" while `resultSelected`;
  * `sendRequested`, offered only with text and no help request pending) and, when the session has voice
  * (`session.voiceEnabled`), the microphone, drawn as full-colour artwork rather than Plasma's monochrome
- * action icon (`talkRequested`, to start or stop listening).
+ * action icon (`talkRequested`, to start or stop listening). The field is tall enough for each button to be
+ * a fingertip square (Look.qml `touchTarget`).
  *
  * It only reports these presses. What the text means, its placeholder, and what Enter, the arrows,
  * Tab, the Menu key and Escape do belong to ResultsView.qml, which sets them on its instance.
  */
 PlasmaExtras.SearchField {
     id: root
+    // Tall enough that its buttons (the field's height, less its border) are a fingertip (Look.touchTarget).
+    implicitHeight: Math.max(Look.touchTarget + 2, implicitBackgroundHeight + topInset + bottomInset,
+                             contentHeight + topPadding + bottomPadding)
 
     required property var session
     property color accent: Kirigami.Theme.highlightColor

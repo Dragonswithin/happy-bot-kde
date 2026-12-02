@@ -22,7 +22,8 @@ import org.kde.plasma.components as PlasmaComponents3
  * chip's place in it is the index `selectedIndex` refers to, so main.qml's
  * Down/Up and Enter work on chips as on rows; the selected chip is drawn
  * highlighted. A click emits `activated(hit)`, which FileResults passes on
- * as `resultActivated`. A file chip's tooltip shows where it is. The
+ * as `resultActivated`. A file, folder or visited page's chip has "Remove from
+ * recent" on a right-click, a held press or the Menu key. A file chip's tooltip shows where it is. The
  * component is purely visual and keeps no state of its own.
  */
 ColumnLayout {
@@ -138,6 +139,7 @@ ColumnLayout {
                                 visible: parent.hovered && chip.modelData.kind !== "quick"
                             }
                             onClicked: chips.activated(chip.modelData)
+                            onPressAndHold: chip.openMenu(pressX, pressY)  // for a finger (roadmap Phase 27)
                             TapHandler {
                                 enabled: chip.removable
                                 acceptedButtons: Qt.RightButton

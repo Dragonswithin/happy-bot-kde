@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+// FileResults.qml's web and recent rows in a ResultsView: a recent file chip or a visited page is removed from
+// recent, and a bookmark is pinned, from its menu, opened by a right-click, a held press (a finger), the row's
+// "More actions" button or the Menu key; a web snippet wraps and an offline page names its archive; a bookmark
+// found by "Find a file" keeps its usual row. The session is a fake that records what was asked.
 import QtQuick
 import QtTest
 import "../plasmoid/io.github.dragonswithin.happybot/contents/ui" as HappyBot
@@ -47,6 +51,14 @@ Item {
     TestCase {
         name: "WebResultSites"
         when: windowShown
+        // A finger held still past the press-and-hold time, then lifted (roadmap Phase 27).
+        function hold(item, x, y) {
+            const touch = touchEvent(item);
+            touch.press(0, item, x, y).commit();
+            wait(Qt.styleHints.mousePressAndHoldInterval + 200);
+            touch.release(0, item, x, y).commit();
+            wait(50);
+        }
         function row(index) { return findChild(view, "resultRow-" + index); }
         function menu() { return findChild(view, "webResultMenu"); }
         function childWithText(item, text) {
@@ -80,6 +92,11 @@ Item {
             mouseClick(recentMenu.itemAt(0));
             compare(view.session.removed, file);
             compare(opens.count, 0);
+            hold(chip, 12, 12);  // a finger opens the same menu, and does not also open the file
+            tryCompare(recentMenu, "opened", true);
+            compare(opens.count, 0);
+            recentMenu.close();
+            tryCompare(recentMenu, "visible", false);
             view.session.showingRecent = false;
             view.session.hits = hits;
         }
@@ -93,6 +110,23 @@ Item {
             mouseClick(remove);
             tryVerify(() => view.session.removed !== null);
             compare(view.session.removed.action.target, view.session.hits[1].action.target);
+            compare(opens.count, 0);
+        }
+
+        // The same menus without a right button: a held press, or the row's "More actions" button.
+        function test_pressAndHoldOrMoreActionsOpensTheMenu() {
+            hold(row(0), 14, 14);
+            tryCompare(menu(), "opened", true);
+            compare(menu().itemAt(0).text, "Pin site");
+            compare(opens.count, 0);  // a held press is not also a click
+            menu().close();
+            tryCompare(menu(), "visible", false);
+            const more = findChild(row(0), "resultMenu");
+            verify(more.visible);
+            mouseClick(more);
+            tryCompare(menu(), "opened", true);
+            menu().close();
+            tryCompare(menu(), "visible", false);
             compare(opens.count, 0);
         }
 

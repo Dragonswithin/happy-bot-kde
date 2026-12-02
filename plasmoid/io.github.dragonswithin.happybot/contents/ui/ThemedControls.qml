@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Shared controls for the panel, popup and settings. Keep KDE's control and
-// input behavior, and draw mascot colors over the same geometry.
+// input behavior, and draw mascot colors over the same geometry. Every control
+// here is at least Look.qml's `touchTarget` in each direction it is pressed in
+// (a SpinBox's +/− too), so one layout suits a finger and a mouse (roadmap
+// Phase 27); `tests/tst_TouchTargets.qml` walks the pages for anything smaller.
 import QtQuick
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
@@ -38,14 +41,25 @@ QtObject {
 
     component Button: Plasma.Button {
         id: button
+        implicitWidth: Math.max(Look.touchTarget, implicitBackgroundWidth + leftInset + rightInset,
+                                implicitContentWidth + leftPadding + rightPadding)
+        implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                                 implicitContentHeight + topPadding + bottomPadding)
         Plate { control: button }
     }
     component ToolButton: Plasma.ToolButton {
         id: tool
+        implicitWidth: Math.max(Look.touchTarget, implicitBackgroundWidth + leftInset + rightInset,
+                                implicitContentWidth + leftPadding + rightPadding)
+        implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                                 implicitContentHeight + topPadding + bottomPadding)
         Plate { control: tool }
     }
     component MenuItem: QQC2.MenuItem {
         id: action
+        implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                                 implicitContentHeight + topPadding + bottomPadding,
+                                 implicitIndicatorHeight + topPadding + bottomPadding)
         Plate {
             control: action
             themeOwner: action.menu ?? action.parent
@@ -54,6 +68,9 @@ QtObject {
     }
     component ItemDelegate: QQC2.ItemDelegate {
         id: row
+        implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                                 implicitContentHeight + topPadding + bottomPadding,
+                                 implicitIndicatorHeight + topPadding + bottomPadding)
         property var themeOwner: parent
         Plate {
             themeOwner: row.themeOwner
@@ -91,6 +108,8 @@ QtObject {
     }
     component TextField: Plasma.TextField {
         id: input
+        implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                                 contentHeight + topPadding + bottomPadding)
         Field { field: input }
     }
     component PasswordField: PlasmaExtras.PasswordField {
@@ -165,6 +184,13 @@ QtObject {
     component SpinBox: Plasma.SpinBox {
         wheelEnabled: false  // scrolling a page over it must not change a saved number (tests/test_number_boxes.py)
         id: spin
+        // Plasma draws the +/− one grid unit wide: widen them, and the box with them, to a fingertip.
+        Binding { target: spin.up.indicator; property: "implicitWidth"; value: Look.touchTarget }
+        Binding { target: spin.down.indicator; property: "implicitWidth"; value: Look.touchTarget }
+        Binding { target: spin.up.indicator; property: "implicitHeight"; value: Look.touchTarget }
+        Binding { target: spin.down.indicator; property: "implicitHeight"; value: Look.touchTarget }
+        implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                                 implicitContentHeight + topPadding + bottomPadding)
         Plate { id: plate; control: spin; highlighted: spin.hovered || spin.activeFocus }
         Binding { target: spin.contentItem; property: "selectionColor"; value: plate.accent; when: !plate.nativeLook }
         Binding { target: spin.contentItem; property: "selectedTextColor"; value: Look.onMascotAccent; when: !plate.nativeLook }
@@ -201,14 +227,24 @@ QtObject {
     }
     component RadioButton: QQC2.RadioButton {
         id: radio
+        implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                                 implicitContentHeight + topPadding + bottomPadding,
+                                 implicitIndicatorHeight + topPadding + bottomPadding)
         ChoiceIndicator { control: radio }
     }
     component Switch: Plasma.Switch {
         id: toggle
+        implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                                 implicitContentHeight + topPadding + bottomPadding,
+                                 implicitIndicatorHeight + topPadding + bottomPadding)
         ChoiceIndicator { control: toggle; sliding: true }
     }
     component Slider: Plasma.Slider {
         id: slider
+        // The track stays thin; the area a finger presses is a fingertip tall.
+        implicitHeight: horizontal ? Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
+                                              implicitHandleHeight + topPadding + bottomPadding)
+                                   : implicitBackgroundHeight + topInset + bottomInset
         readonly property var theme: Look.controlTheme(parent, Kirigami.Theme.highlightColor)
         Binding { target: slider.background; property: "opacity"; value: 0; when: !slider.theme.nativeLook }
         Rectangle {

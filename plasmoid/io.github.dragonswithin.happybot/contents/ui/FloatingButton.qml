@@ -22,7 +22,10 @@ import org.kde.layershell as LayerShell
  * so a shortcut saved away from the top and bottom keeps docking on a side.
  * On the top or bottom the tab lies along the edge and the shortcut slides
  * down or up out of it. Hover reveals the shortcut and dragging it chooses its
- * new edge.
+ * new edge. The tab is drawn thin (`tabWidth`) but answers a fingertip-sized
+ * area at the edge (`tabReach` by `tabLength`, Look.qml `touchTarget`), so a
+ * tap opens Happy Bot and a press held there opens the menu, with no hover
+ * (roadmap Phase 27).
  *
  * It is a layer-shell surface (LayerShellQt, the protocol Plasma's own
  * panels use) on the "top" layer: above ordinary windows, below full-screen
@@ -34,8 +37,8 @@ import org.kde.layershell as LayerShell
  *
  * Closed: a click emits `clicked` (main.qml then calls `open`); dragging
  * more than a few pixels moves it, kept on the screen, and emits
- * `moved(x, y)` on release so main.qml can save the place; a right click
- * emits `menuRequested`. It is drawn at `idleOpacity`, fully under the
+ * `moved(x, y)` on release so main.qml can save the place; a right click,
+ * or a press held still (for a finger), emits `menuRequested`. It is drawn at `idleOpacity`, fully under the
  * pointer, with a ring turning while `busy`.
  *
  * Open (`expanded`): the window grows from the button toward the middle of
@@ -89,6 +92,10 @@ PositionedWindow {
     readonly property int shortcutY: horizontalDock ? (dockEdge === "bottom" ? screenHeight - size : 0) : placedY
     readonly property int tabWidth: Math.min(size, 8)
     readonly property int tabHeight: Math.min(48, Math.round(size * 2 / 3))
+    // The surface a resting tab leaves on the screen: wide and long enough for a finger, still small enough
+    // that the application under it keeps nearly all its edge.
+    readonly property int tabReach: Math.max(tabWidth, Math.min(size, Look.touchTarget))
+    readonly property int tabLength: Math.max(tabHeight, Look.touchTarget)
     property bool dockHovered: false
     property real dockSlide: !docked || dockHovered || mouse.pressed || menuOpen || expanded ? 1 : 0
     Behavior on dockSlide {
@@ -98,8 +105,8 @@ PositionedWindow {
     // Grow the input surface once on entry, then slide the face within it. At rest
     // the native surface is only the tab, so nearby application controls receive clicks.
     readonly property bool tabOnly: docked && dockSlide === 0 && !dockHovered && !expanded
-    readonly property int closedWidth: tabOnly ? (horizontalDock ? tabHeight : tabWidth) : size
-    readonly property int closedHeight: tabOnly ? (horizontalDock ? tabWidth : tabHeight) : size
+    readonly property int closedWidth: tabOnly ? (horizontalDock ? tabLength : tabReach) : size
+    readonly property int closedHeight: tabOnly ? (horizontalDock ? tabReach : tabLength) : size
 
     // 0 closed, 1 open; animated, so the field slides out of the button.
     property real reveal: expanded ? 1 : 0
@@ -447,6 +454,7 @@ PositionedWindow {
             property int currentX
             property int currentY
             property bool dragging: false
+            property bool held: false  // a press held still opened the menu; its release is not a click
 
             anchors.fill: parent
             enabled: !floating.expanded
@@ -482,6 +490,14 @@ PositionedWindow {
                 pressedAt = screenPoint(event);
                 dragOrigin = Qt.point(floating.shortcutX, floating.shortcutY);
                 dragging = false;
+                held = false;
+            }
+            // The menu by press and hold, for a finger (roadmap Phase 27); right-click still opens it too.
+            onPressAndHold: event => {
+                if (dragging || event.button !== Qt.LeftButton)
+                    return;
+                held = true;
+                floating.menuRequested();
             }
             onPositionChanged: event => {
                 if (!pressed || !(pressedButtons & Qt.LeftButton)) {
@@ -512,6 +528,8 @@ PositionedWindow {
                     floating.moved(currentX, currentY);
                 } else if (event.button === Qt.RightButton) {
                     floating.menuRequested();
+                } else if (held) {
+                    held = false;
                 } else {
                     floating.clicked();
                 }

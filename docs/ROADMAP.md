@@ -1116,11 +1116,36 @@ its tests stay:
    row. "Fix selected text" gets a Home button that uses the text selected
    in the other app. The shortcut setting offers a few ready shortcuts
    beside the recorder. The docked tab gets a finger-wide area (the drawn
-   tab stays thin, and a tap reveals it), and the shortcut is no longer
-   faded until hovered.
+   tab stays thin, and a tap opens Happy Bot).
    *Exit:* with taps alone, every menu entry, chat action and setting is
    reachable; a QML test per surface opens its menu by press-and-hold and
    by right-click.
+   *Built 2026-12-01 (steps 1 and 2).* `Look.touchTarget` (two grid
+   units, 36 px at the default font) is the minimum for every shared control
+   in `ThemedControls.qml` (buttons, tool buttons, menu items, rows, text
+   fields, SpinBox steppers, radio buttons, switches, sliders) and
+   `SetupCheckBox.qml`; the title row's buttons, the field's buttons and the
+   drawer handle (drawn thin, pressed a fingertip wide) were the last
+   offenders. `tests/tst_TouchTargets.qml` walks Home, a chat, the
+   conversation list, the calendar, Quick settings, Tasks, System info and
+   Make a picture with `tests/touchTargets.js` and fails on anything
+   smaller. Press-and-hold opens the floating shortcut's, panel icon's,
+   panel bar logo's, result rows', site tiles', recent chips' and photos'
+   menus (a held press is not also a click), and result rows have a ⋯
+   "More actions" button. The conversation list shows Pin and Delete on
+   every saved row, and Delete now asks in the row ("Delete" or "Keep"),
+   since a tap is easy to make by mistake. Home can have a "Fix selected
+   text" button (`ui_settings.START_BUTTONS` "fix"), which reads the
+   selection afresh (`GET /selection?fresh=1`) while the app the user was
+   in is still the active window. The shortcut setting offers Meta+H,
+   Meta+Shift+Space and Ctrl+Alt+H beside the recorder (one already taken
+   by Plasma does nothing). The docked tab rests as a fingertip-sized
+   surface with the thin tab drawn at its edge; a tap opens Happy Bot (no
+   separate reveal step) and a held press opens the menu. The shortcut's
+   idle fading stays: it is the user's own setting (Appearance), and a tap
+   works whatever it is. Checked with simulated touch
+   (`tests/tst_PressAndHold.qml` and the result, site, photo and dock
+   tests); not yet on a touch screen.
 3. *Scrolling wins over moving.* The window-move area under the pages
    takes mouse and touchpad drags only, and the title row moves the window
    for every pointer. File rows drag out with a mouse, or with a finger

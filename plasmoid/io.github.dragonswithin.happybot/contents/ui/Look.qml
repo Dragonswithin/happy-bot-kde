@@ -6,6 +6,7 @@ pragma Singleton
 
 import QtCore as QtCore
 import QtQuick
+import org.kde.kirigami as Kirigami
 
 /**
  * Shared presentation helpers for the applet: which icon stands for the
@@ -13,13 +14,18 @@ import QtQuick
  * when the `useRobotMascot` setting is on), which icon stands for a search
  * hit, which kind of result it is and its heading (`hitGroup`,
  * `hitGroupTitle`, `groupHits`), whether a search asks for photos (`asksForPhotos`), which folder tells two same-named recent
- * chips apart (`chipFolder`), how to show a path compactly, and the tint
- * used for cards. Pure
+ * chips apart (`chipFolder`), how to show a path compactly, the tint
+ * used for cards, and `touchTarget`: the smallest size anything that can be
+ * pressed has, so one layout suits a finger and a mouse alike (roadmap
+ * Phase 27; ThemedControls.qml applies it, `tests/tst_TouchTargets.qml`
+ * walks the pages for it). Pure
  * functions and constants only; no state and no requests. Registered as a
  * singleton in qmldir so every view formats things the same way.
  */
 QtObject {
     readonly property color onMascotAccent: "#142126"
+    // Two grid units (36 px at the default font): about a fingertip, and what Kirigami gives touch delegates.
+    readonly property int touchTarget: Kirigami.Units.gridUnit * 2
     readonly property string homePath: String(QtCore.StandardPaths.writableLocation(
         QtCore.StandardPaths.HomeLocation)).replace(/^file:\/\//, "")
 

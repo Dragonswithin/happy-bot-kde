@@ -14,7 +14,7 @@ import org.kde.plasma.components as PlasmaComponents3
  * icon (the other form, chosen with the `inputInPanel` setting, is the
  * search bar in PanelBar.qml). A left click opens or closes the popup
  * (ResultsPopup.qml), where all typing happens in this form; a right click
- * asks for the applet's menu. Both are reported as signals and
+ * or a held press (for a finger) asks for the applet's menu. Both are reported as signals and
  * main.qml decides what they do. The applet's activation shortcut does the
  * same as a left click.
  *
@@ -119,5 +119,7 @@ Item {
                 compact.clicked();
             }
         }
+        // The same menu by press and hold, for a finger (roadmap Phase 27); a held press is not also a click.
+        onPressAndHold: compact.menuRequested()
     }
 }

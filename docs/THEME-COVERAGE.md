@@ -4,7 +4,7 @@ Happy Bot owns the controls inside the panel widget, floating app, setup wizard,
 
 | Surface | Controls covered by the audit |
 | --- | --- |
-| Panel and floating shortcut | Search bar, microphone, result list, recent items, right-click menus and their actions (HappyBotMenu.qml, `tests/tst_HappyBotMenu.qml`) |
+| Panel and floating shortcut | Search bar, microphone, result list, recent items, right-click and press-and-hold menus and their actions (HappyBotMenu.qml, `tests/tst_HappyBotMenu.qml`, `tests/tst_PressAndHold.qml`) |
 | First run and model setup | Theme picker, Start setup, service discovery and retry, connect by address and key, model pickers, downloads, voice and read-aloud setup, hands-free (HandsFreeSetup.qml in SetupVoice.qml, `tests/tst_HandsFree.qml`), the offline library's tick list, edition and language pickers, updates and download progress (OfflineLibrarySetup.qml with OfflineArchiveChoices.qml, OfflineLibraryUpdates.qml and OfflineDownloadProgress.qml, `tests/tst_OfflineLibraryWizard.qml`), photo search (PhotoSetup.qml, `tests/tst_PhotoSetup.qml`), image generation (PictureSetup.qml, `tests/tst_PictureSetup.qml`), office apps (OfficeSetup.qml, `tests/tst_OfficeSetup.qml`), calendar & mail and Happy Bot's own calendar server (PimSetup.qml, RadicaleSetup.qml, `tests/tst_PimSetup.qml`), Home Assistant (HomeSetup.qml, `tests/tst_HomeSetup.qml`) |
 | Search and chat | Welcome actions (with the start screen's "Enter does this now" line and the Calculate page, `tests/tst_CalculateFinder.qml`; the date and calendar page, CalendarView.qml, `tests/tst_CalendarView.qml`; quick settings and the power buttons, QuickSettings.qml and PowerButtons.qml, `tests/tst_QuickSettings.qml`; the start screen's buttons and their edit mode, StartTiles.qml, `tests/tst_StartTiles.qml`; what the text typed on Home is, beside the input box, StartMatchPanel.qml, `tests/tst_CalculateFinder.qml`), web shortcuts, offline articles, file actions, photo results and the chat's photo card (PhotosCard.qml, `tests/tst_PhotosCard.qml`), pictures Happy Bot made (PicturesCard.qml, `tests/tst_PicturesCard.qml`), a route from directions (RouteCard.qml, `tests/tst_RouteCard.qml`) and the start screen's Make a picture page (MakePicture.qml, `tests/tst_MakePicture.qml`, with its model choice, PictureModelPicker.qml, `tests/tst_PictureModelPicker.qml`), answer choices and links, attachments, copy, microphone, playback and screenshot review |
 | Tasks and system information | Task editing, schedule and model dropdowns, confirmations, resource meters and progress |
@@ -13,6 +13,11 @@ Happy Bot owns the controls inside the panel widget, floating app, setup wizard,
 KDE draws the surrounding Settings window and its Apply button, system file and folder choosers, notification popups, the tray host’s own menu, and KRunner. Those surfaces use the desktop theme. The right-click menus Happy Bot opens from its own panel and floating shortcuts use the selected Happy Bot appearance.
 
 ## Checking a change
+
+Every control is at least `Look.touchTarget` (two grid units) in each direction it is pressed, so one layout
+suits a finger and a mouse (roadmap Phase 27). The shared controls in `ThemedControls.qml` and
+`SetupCheckBox.qml` apply it; `tests/tst_TouchTargets.qml` walks Home, a chat, the conversation list and the
+pages opened from Home for anything smaller. Give every right-click menu a press-and-hold too.
 
 Use the controls in `ThemedControls.qml`, `AssistantComboBox.qml`, `AssistantMenu.qml`, `AssistantToolTip.qml`, `SetupButton.qml`, and `SetupCheckBox.qml`. A dropdown or menu opens in a separate visual tree, so its items need access to the opener’s appearance. A custom result row or appearance tile can draw its own themed background.
 

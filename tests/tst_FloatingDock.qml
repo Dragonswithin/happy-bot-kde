@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+// FloatingButton.qml, the floating shortcut: the conversation list opens to the left without moving the chat;
+// the window grows from one edge; docked, it rests as a tab that hover (or a press) brings out and leaving tucks
+// away, its menu opening on a right-click or a held press (a finger) without also opening Happy Bot; a drag
+// across the desktop moves it to the other edge, and to the top or bottom only near them; it shows again after
+// the compositor closes its surface; a click opens Happy Bot.
 import QtQuick
 import QtTest
 import org.kde.layershell as LayerShell
@@ -151,7 +156,7 @@ Item {
             shortcut.posX = Math.round(shortcut.screenWidth * (data.right ? 0.7 : 0.2));
             shortcut.posY = 100;
             setMode(true, data.percent);
-            tryVerify(() => shortcut.width <= 12 && shortcut.height < shortcut.size);
+            tryVerify(() => shortcut.width === shortcut.tabReach && shortcut.height === shortcut.tabLength);
             const tabWidth = shortcut.width;
             const tabHeight = shortcut.height;
             verify(tabWidth > 0 && tabHeight > tabWidth);
@@ -169,12 +174,19 @@ Item {
             mouseClick(shortcut.contentItem, shortcut.size / 2, shortcut.size / 2, Qt.RightButton);
             compare(menus.count, 1);
             compare(clicks.count, 0);
+            // A finger held still opens the same menu, and is not also a click (roadmap Phase 27).
+            const touch = touchEvent(shortcut.contentItem);
+            touch.press(0, shortcut.contentItem, shortcut.size / 2, shortcut.size / 2).commit();
+            wait(Qt.styleHints.mousePressAndHoldInterval + 200);
+            touch.release(0, shortcut.contentItem, shortcut.size / 2, shortcut.size / 2).commit();
+            tryCompare(menus, "count", 2);
+            compare(clicks.count, 0);
             leave();
             wait(500);
             compare(shortcut.width, shortcut.size);
             shortcut.menuOpen = false;
             tryCompare(shortcut, "width", tabWidth);
-            compare(shortcut.height, tabHeight);
+            tryCompare(shortcut, "height", tabHeight);  // small, the resting width can equal the shortcut's
             compare(moves.count, 0);
 
             setMode(false, data.percent);
@@ -183,11 +195,24 @@ Item {
             tryVerify(() => shortcut.LayerShell.Window.margins.top === shortcut.posY);
         }
 
+        // Resting docked, the surface is a fingertip (Look.touchTarget) but the tab drawn in it stays thin.
+        function test_aRestingTabIsFingerWideButDrawnThin() {
+            shortcut.posX = 20;
+            shortcut.posY = 70;
+            setMode(true, 100);
+            tryVerify(() => shortcut.width === shortcut.tabReach);
+            verify(shortcut.tabReach >= Math.min(shortcut.size, HappyBot.Look.touchTarget));
+            verify(shortcut.height >= HappyBot.Look.touchTarget);
+            const tab = findChild(shortcut.contentItem, "dockTab");
+            compare(tab.width, shortcut.tabWidth * 2);  // half of it past the screen edge
+            verify(shortcut.tabWidth <= 8);
+        }
+
         function test_dragAcrossDesktopSnapsToOtherEdge() {
             shortcut.posX = 20;
             shortcut.posY = 70;
             setMode(true, 100);
-            tryVerify(() => shortcut.width <= 12);
+            tryVerify(() => shortcut.width === shortcut.tabReach);  // a fingertip wide, drawn thin
             const tabWidth = shortcut.width;
             mouseMove(shortcut.contentItem, tabWidth / 2, shortcut.height / 2);
             tryCompare(shortcut, "width", shortcut.size);
@@ -222,7 +247,7 @@ Item {
             shortcut.posY = data.bottom ? shortcut.screenHeight - shortcut.size - 10 : 10;  // inside `edgeZone`
             setMode(true, 100);
             compare(shortcut.dockEdge, data.bottom ? "bottom" : "top");
-            tryVerify(() => shortcut.height <= 12 && shortcut.width > shortcut.height);  // lying along the edge
+            tryVerify(() => shortcut.height === shortcut.tabReach && shortcut.width > shortcut.height);  // lying along the edge
             const tabHeight = shortcut.height;
             tryVerify(() => topMargin() === (data.bottom ? shortcut.screenHeight - tabHeight : 0));
             tryVerify(() => Math.abs(leftMargin() + shortcut.width / 2 - shortcut.posX - shortcut.size / 2) <= 0.5);
@@ -253,7 +278,7 @@ Item {
             shortcut.posX = 30;
             shortcut.posY = 30;
             setMode(true, 100);
-            tryVerify(() => shortcut.width <= 12);
+            tryVerify(() => shortcut.width === shortcut.tabReach);  // a fingertip wide, drawn thin
             const tabWidth = shortcut.width;
             mouseMove(shortcut.contentItem, tabWidth / 2, shortcut.height / 2);
             tryCompare(shortcut, "width", shortcut.size);

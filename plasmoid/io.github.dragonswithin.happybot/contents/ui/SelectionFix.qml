@@ -8,7 +8,8 @@ import QtQuick
  * "Fix selected text": the text the shortcut noted, the AI's rewrite of it, and putting the rewrite
  * back over the selection, for AssistantSession.qml (`selectionFix`), shown by SelectionFixCard.qml.
  *
- * `start` reads the selection the daemon noted (`GET /selection`) into `fixing` (`{text, window, app,
+ * `start` reads the selection the daemon noted (`GET /selection`; `start(true)` has it read the selection
+ * now, `?fresh=1`, for Home's "Fix selected text" button) into `fixing` (`{text, window, app,
  * title, terminal}`; `{loading: true}` until it arrives, `{text: ""}` with `problem` when it cannot be
  * read). `rewrite(style, instruction)` asks for a rewrite (`POST /selection/rewrite`: `style` "fix",
  * "shorter", "translate" or "explain", or the user's own `instruction`) into `result`, with `replaces`
@@ -38,14 +39,14 @@ QtObject {
     signal replaceFailed()
 
     /** Reads the selected text the "Fix selected text" shortcut noted (`/selection`) into `fixing`. */
-    function start() {
+    function start(fresh) {
         fix.sequence += 1;
         const sequence = fix.sequence;
         fix.fixing = { loading: true, text: "" };
         fix.result = "";
         fix.problem = "";
         fix.busy = false;
-        fix.client.request("GET", "/selection", null, function(data) {
+        fix.client.request("GET", "/selection" + (fresh ? "?fresh=1" : ""), null, function(data) {
             if (sequence === fix.sequence) {
                 fix.fixing = data;
             }

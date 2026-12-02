@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+// WebStartPage.qml, the empty web finder: a site's cached favicon shows; a site tile's menu (pin, never show,
+// search this site) opens on a right-click, a held press (a finger) or Shift+F10; sites and earlier searches
+// open on a click; a pinned site can be searched; the keyboard's selection scrolls into view; an empty page
+// keeps its height.
 import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
@@ -22,6 +26,14 @@ Item {
 
         readonly property var addresses: ["example.org", "docs.example.org", "kde.org", "planet.example.org", "maps.example.org"]
 
+        // A finger held still past the press-and-hold time, then lifted (roadmap Phase 27).
+        function hold(item, x, y) {
+            const touch = touchEvent(item);
+            touch.press(0, item, x, y).commit();
+            wait(Qt.styleHints.mousePressAndHoldInterval + 200);
+            touch.release(0, item, x, y).commit();
+            wait(50);
+        }
         function tile(index) { return findChild(page, "webSite-" + addresses[index]); }
         function menu() { return findChild(page, "webSiteMenu"); }
 
@@ -48,6 +60,15 @@ Item {
             const icon = findChild(tile(0), "siteFavicon");
             tryCompare(icon, "status", Image.Ready);
             compare(findChild(tile(1), "siteFavicon").status, Image.Null);
+        }
+
+        function test_pressAndHoldOpensTheMenu() {
+            hold(tile(0), 15, 15);
+            tryCompare(menu(), "opened", true);
+            compare(menu().itemAt(0).text, "Pin site");
+            compare(opened.count, 0);  // not also a click
+            menu().close();
+            tryCompare(menu(), "visible", false);
         }
 
         function test_contextMenu() {

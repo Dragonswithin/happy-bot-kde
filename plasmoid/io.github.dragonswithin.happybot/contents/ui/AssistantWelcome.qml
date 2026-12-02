@@ -31,8 +31,10 @@ import org.kde.plasma.components as PlasmaComponents3
  * "Calculate" emits `calculateChosen`, which ResultsView.qml turns into the
  * Calculate page (the "calculate" finder: sums, conversions, dates and
  * characters as the user types, nothing else);
- * "System info" emits `systemInfoChosen`, which opens SystemInfoView.qml, and
- * "Make a picture" `picturesChosen`, which opens MakePicture.qml.
+ * "System info" emits `systemInfoChosen`, which opens SystemInfoView.qml,
+ * "Make a picture" `picturesChosen`, which opens MakePicture.qml, and "Fix
+ * selected text" `fixChosen`, the shortcut's page without the shortcut, so a
+ * finger can reach it (roadmap Phase 27).
  * What the typed text is (an instant command, answers, matching applications) shows beside the input
  * box, wherever it is (StartMatchPanel.qml, placed by ResultsView.qml), not here.
  * The Help tile opens a screenshot preview and question field. It names the
@@ -74,6 +76,7 @@ ColumnLayout {
     signal calendarChosen()
     signal quickSettingsChosen()
     signal systemInfoChosen()
+    signal fixChosen()
     signal tasksChosen()
     signal picturesChosen()
 
@@ -90,7 +93,7 @@ ColumnLayout {
     // Every start screen button, in the default order (StartTiles.qml shows `buttons` of them, sized by
     // `sizes`, and lists the rest in its edit mode). `label` is what the button says, `name` its plain name.
     readonly property var catalog: ["field", "files", "web", "calculate", "help", "calendar", "quick", "tasks", "system",
-                                    "pictures", "mascot"]
+                                    "pictures", "fix", "mascot"]
         .map(id => {
         switch (id) {
         case "files": return { id, label: i18n("Find a file"), icon: "folder-open-symbolic" };
@@ -104,6 +107,7 @@ ColumnLayout {
         case "tasks": return { id, label: i18n("Tasks"), icon: "view-task" };
         case "pictures": return { id, label: i18n("Make a picture"), icon: "draw-brush" };
         case "system": return { id, label: i18n("System info"), icon: "speedometer" };
+        case "fix": return { id, label: i18n("Fix selected text"), icon: "tools-check-spelling" };
         // An extra card with Happy Bot's picture, off unless added; it does nothing yet (the maintainer,
         // 2026-11-30).
         case "mascot": return { id, label: "", name: i18n("Happy Bot"), mascot: true };
@@ -304,6 +308,7 @@ ColumnLayout {
             case "tasks": welcome.tasksChosen(); break;
             case "pictures": welcome.picturesChosen(); break;
             case "system": welcome.systemInfoChosen(); break;
+            case "fix": welcome.fixChosen(); break;
             default: welcome.findFilesChosen();
             }
         }

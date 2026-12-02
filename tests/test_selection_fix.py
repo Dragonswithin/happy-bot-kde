@@ -249,6 +249,16 @@ class RouteTests(unittest.TestCase):
             daemon_routes.app_show(self.server, {}, {"action": "open"})
             capture.assert_called_once_with()
 
+    def test_home_reads_the_selection_now_and_the_shortcut_uses_its_note(self) -> None:
+        note = {"text": "teh", "window": "{w1}", "app": "Kate", "title": "", "terminal": False}
+        with mock.patch.object(self.server.selection, "capture", return_value=note) as capture, \
+                mock.patch.object(self.server.selection, "current", return_value=note) as current:
+            self.assertEqual(daemon_routes.selection(self.server, {"fresh": ["1"]}, {})[1]["text"], "teh")
+            capture.assert_called_once_with()
+            daemon_routes.selection(self.server, {}, {})
+            current.assert_called_once_with()
+            capture.assert_called_once_with()
+
     def test_rewrite_and_replace_routes_report_problems_and_log_the_paste(self) -> None:
         status, reply = daemon_routes.selection_rewrite(self.server, {}, {"text": "", "style": "fix"})
         self.assertEqual((status, reply["code"]), (400, "invalid"))

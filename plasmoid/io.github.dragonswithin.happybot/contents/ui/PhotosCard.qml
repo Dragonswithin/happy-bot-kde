@@ -11,7 +11,7 @@ import org.kde.kirigami as Kirigami
  * src/happy_bot/tools/photo_search.py), under the tool's step in the
  * conversation (TranscriptEntry.qml): their thumbnails in rows, each with its
  * date and place as a tooltip. A photo from the user's Immich (`immich_url`)
- * opens in Immich's web page, and its right-click menu adds "Open file" and
+ * opens in Immich's web page, and its menu (right-click, or press and hold) adds "Open file" and
  * "Show in folder" when Immich keeps the file on this computer (`location`);
  * its thumbnail came with the daemon's result card (a `data:` image). A photo
  * from Happy Bot's own photo search is a file here: it opens as one, and its
@@ -48,6 +48,7 @@ Flow {
             hoverEnabled: true
             Accessible.name: card.when(modelData)
             onClicked: card.open(modelData)
+            onPressAndHold: menu.popup()  // for a finger (roadmap Phase 27); not also a click
             TapHandler {
                 acceptedButtons: Qt.RightButton
                 onTapped: menu.popup()

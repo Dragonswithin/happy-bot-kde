@@ -36,7 +36,8 @@ so the panel's popup looks and behaves like the app's. Only what concerns the pa
                                   #   in use, "calendar" the date and time (the calendar page), "quick"
                                   #   Quick settings (volume, Wi-Fi, Bluetooth... and the power buttons),
                                   #   "system" System info, "tasks" Tasks, "pictures" Make a
-                                  #   picture (added when picture making is set up), off unless added;
+                                  #   picture (added when picture making is set up), "fix" Fix selected
+                                  #   text (the shortcut's page, for a finger), off unless added;
                                   #   "mascot" an extra card with Happy Bot's picture, which does nothing
                                   #   yet, off unless added);
                                   #   [] shows none
@@ -97,7 +98,8 @@ UI_DEFAULTS: dict[str, Any] = {
     "start_screen_places": {}, "start_greeting": True, "start_field": True, "start_model_picker": True,
     "start_grid": [4, 4], "clock_zones": [],
 }
-START_BUTTONS = ("files", "web", "calculate", "help", "calendar", "quick", "system", "tasks", "pictures", "mascot")
+START_BUTTONS = ("files", "web", "calculate", "help", "calendar", "quick", "system", "tasks", "pictures", "fix",
+                 "mascot")
 # Home's input box has a place on the grid too, shown by "start_field" rather than listed in "start_screen".
 HOME_CARDS = (*START_BUTTONS, "field")
 MAX_CLOCK_ZONES = 4

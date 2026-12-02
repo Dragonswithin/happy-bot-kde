@@ -20,8 +20,10 @@ import org.kde.plasma.components as PlasmaComponents3
  *
  * A row's click opens a picture session in place (`session.showPictures`) or reports a chat with
  * `chatChosen(id)`, which ResultsView.qml answers by resuming it (`resumeChat`, draft included); a
- * chat other than the current one cannot be chosen while a reply is under way. Each row's pin and delete
- * buttons call `session.pinConversation` and `session.deleteConversation` directly. The highlighted row
+ * chat other than the current one cannot be chosen while a reply is under way. Every saved row shows its pin
+ * and delete buttons (no hover needed, so a finger reaches them; roadmap Phase 27): pin calls
+ * `session.pinConversation`; delete first asks in the row (`confirming`, "Delete" or "Keep"), then calls
+ * `session.deleteConversation`. The highlighted row
  * is the open chat, or the open picture session while `picturesVisible`.
  *
  * It follows the window's look through `accent` and `nativeLook` (tool tips, highlight, tint).
@@ -36,6 +38,8 @@ Rectangle {
     property color accent: Kirigami.Theme.highlightColor
     property bool nativeLook: true
     property bool picturesVisible: false  // a picture session is open, so its row is the highlighted one
+    property string confirming: ""  // the row whose Delete was pressed, asking before it deletes
+    onVisibleChanged: confirming = ""
     property int inset: Kirigami.Units.largeSpacing
     property int gap: 0  // the window's colour left round the drawer
     // The header and the whole list, unscrolled: what the drawer would need to show every row.
@@ -176,9 +180,7 @@ Rectangle {
                                 display: QQC2.AbstractButton.IconOnly
                                 checkable: true
                                 checked: saved.modelData.pinned === true
-                                visible: !!saved.modelData.updated && (saved.hovered || saved.highlighted || checked)
-                                Layout.preferredWidth: Kirigami.Units.iconSizes.medium
-                                Layout.preferredHeight: Kirigami.Units.iconSizes.medium
+                                visible: !!saved.modelData.updated && drawer.confirming !== saved.modelData.id
                                 AssistantToolTip {
                                     nativeLook: drawer.nativeLook
                                     accent: drawer.accent
@@ -189,19 +191,34 @@ Rectangle {
                             }
 
                             ThemedControls.ToolButton {
+                                objectName: "conversationDelete"
                                 icon.name: "edit-delete"
                                 text: saved.pictures ? i18n("Delete these pictures") : i18n("Delete this conversation")
                                 display: QQC2.AbstractButton.IconOnly
-                                visible: !!saved.modelData.updated && (saved.hovered || saved.highlighted)
-                                Layout.preferredWidth: Kirigami.Units.iconSizes.medium
-                                Layout.preferredHeight: Kirigami.Units.iconSizes.medium
+                                visible: !!saved.modelData.updated && drawer.confirming !== saved.modelData.id
                                 AssistantToolTip {
                                     nativeLook: drawer.nativeLook
                                     accent: drawer.accent
                                     text: parent.text
                                     visible: parent.hovered
                                 }
-                                onClicked: drawer.session.deleteConversation(saved.modelData.id)
+                                onClicked: drawer.confirming = saved.modelData.id
+                            }
+                            ThemedControls.Button {
+                                objectName: "conversationDeleteYes"
+                                visible: drawer.confirming === saved.modelData.id
+                                icon.name: "edit-delete"
+                                text: i18n("Delete")
+                                onClicked: {
+                                    drawer.confirming = "";
+                                    drawer.session.deleteConversation(saved.modelData.id);
+                                }
+                            }
+                            ThemedControls.Button {
+                                objectName: "conversationDeleteNo"
+                                visible: drawer.confirming === saved.modelData.id
+                                text: i18n("Keep")
+                                onClicked: drawer.confirming = ""
                             }
                         }
                     }

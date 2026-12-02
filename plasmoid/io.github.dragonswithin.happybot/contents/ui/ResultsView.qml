@@ -541,7 +541,6 @@ AssistantSurface {
             // A new chat from inside one (the maintainer, 2026-12-01); the one left stays in the drawer.
             ThemedControls.ToolButton {
                 objectName: "newChat"
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 1.5
                 icon.name: "list-add"
                 text: i18n("New conversation")
                 display: QQC2.AbstractButton.IconOnly
@@ -561,7 +560,6 @@ AssistantSurface {
 
             ThemedControls.ToolButton {
                 objectName: "windowPin"
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 1.5
                 icon.name: "pin"
                 text: checked ? i18n("Unpin window") : i18n("Pin window")
                 display: QQC2.AbstractButton.IconOnly
@@ -579,7 +577,6 @@ AssistantSurface {
             }
 
             ThemedControls.ToolButton {
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 1.5
                 objectName: "assistantClose"
                 icon.name: "window-close"
                 text: i18n("Close (Esc)")
@@ -940,10 +937,12 @@ AssistantSurface {
             readonly property int edgeGap: Kirigami.Units.smallSpacing
             x: view.sidebarShownWidth + edgeGap  // the open list's right edge at once, not as it slides
             anchors.verticalCenter: content.verticalCenter
-            width: Kirigami.Units.gridUnit
+            // Drawn one grid unit wide at its left; pressed anywhere in a fingertip's width (Look.touchTarget).
+            width: Look.touchTarget
             height: Kirigami.Units.gridUnit * 3
             leftPadding: 0
-            rightPadding: 0
+            rightPadding: width - Kirigami.Units.gridUnit
+            rightInset: width - Kirigami.Units.gridUnit
             icon.name: view.sidebarVisible ? "go-next" : "go-previous"
             icon.width: Kirigami.Units.iconSizes.small
             icon.height: Kirigami.Units.iconSizes.small
@@ -1530,6 +1529,7 @@ AssistantSurface {
                         onCalendarChosen: view.session.showCalendar()
                         onQuickSettingsChosen: view.session.showQuickSettings()
                         onSystemInfoChosen: view.session.showSystemInfo()
+                        onFixChosen: view.session.startFixing(true)
                         onPicturesChosen: view.session.showPictures()
                         onCalculateChosen: {
                             view.session.startFinding("calculate");

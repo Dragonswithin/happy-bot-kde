@@ -451,6 +451,10 @@ def check(server: "AssistantServer", query: dict[str, list[str]], body: dict[str
 
 
 def selection(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    # ``fresh=1``: read it now (Home's "Fix selected text" button, pressed with Happy Bot already open, where
+    # the app the user was in is still the active window); otherwise the note the shortcut made.
+    if query.get("fresh") == ["1"]:
+        return 200, {"ok": True, **server.selection.capture()}
     return 200, {"ok": True, **server.selection.current()}
 
 
