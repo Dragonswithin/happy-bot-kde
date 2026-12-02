@@ -226,11 +226,14 @@ Item {
             // The input box's buttons stay inside the box.
             const field = findChild(view, "assistantSearchField");
             const fieldBox = field.mapToItem(view, 0, 0, field.width, field.height);
-            for (const name of ["attachFiles"]) {
-                const button = findChild(field, name);
-                const at = button.mapToItem(view, 0, 0, button.width, button.height);
-                verify(at.x >= fieldBox.x - 1 && at.x + at.width <= fieldBox.x + fieldBox.width + 1, name + " inside the box");
-            }
+            // The box's buttons sit inside its border, clear of its outline on every side (the maintainer,
+            // 2026-12-01: they covered it), yet stay a fingertip tall.
+            const attach = findChild(field, "attachFiles");
+            const row = attach.parent.mapToItem(view, 0, 0, attach.parent.width, attach.parent.height);
+            // At least 2 px in: the border is 1 px, so less would sit on it.
+            verify(row.x >= fieldBox.x + 2 && row.x + row.width <= fieldBox.x + fieldBox.width - 2, "inside the box");
+            verify(row.y >= fieldBox.y + 2 && row.y + row.height <= fieldBox.y + fieldBox.height - 2, "clear of its border");
+            verify(attach.height >= HappyBot.Look.touchTarget - 1);
             verify(field.width >= field.minimumWidth - 1);
             view.historyOpen = false;
             session.entries.clear();

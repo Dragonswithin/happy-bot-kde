@@ -18,7 +18,8 @@ import org.kde.plasma.components as PlasmaComponents3
  * 1-`largestGrid` (4) each way, 4 × 4 by default). Cards are one size whatever the grid's size (the
  * maintainer, 2026-11-30): a smaller grid makes Home narrower or shorter. Every cell is square and the same
  * size whatever its label (the maintainer, 2026-12-01), each button's icon large and centred over its
- * centred label, with room for edit mode's fingertip-sized × and grip (`smallestCell`). Each shown
+ * centred label, and at least wide enough for edit mode's fingertip-sized × beside the icon (`smallestCell`);
+ * the × and the see-through resize grip may overlap the label. Each shown
  * button (`order`, `ui.start_screen`) has its own place on it (`cells`, `ui.start_screen_places`: id to
  * [column, row, columns, rows]), kept where the user put it, gaps included; a button covers up to the
  * whole grid. A smaller grid is refused while the buttons would not all fit on it (`setGridSize`,
@@ -121,21 +122,18 @@ ColumnLayout {
     readonly property int columns: fullWidth >= Kirigami.Units.gridUnit * 25 ? gridColumns : 1
     readonly property real gap: Kirigami.Units.largeSpacing
     // Edit mode's × and resize grip are fingertip-sized buttons (Look.touchTarget) in a card's top and bottom
-    // right corners, `controlMargin` in from its edges. Cards are made big enough that neither covers the icon or
-    // the label, and the window grows a little past its width setting when that needs it (the maintainer,
+    // right corners, `controlMargin` in from its edges. Cards are at least wide enough for the centred icon with
+    // a × beside it, and the window grows a little past its width setting when that needs it (the maintainer,
     // 2026-12-01: "we can't make the controls smaller, the window will need to be a little bigger").
     readonly property int controlMargin: Math.round(Kirigami.Units.smallSpacing / 2)
     // The centred icon with a × beside it on either side's room.
     readonly property real minimumCellWidth: iconSize + 2 * (Look.touchTarget + controlMargin + Kirigami.Units.smallSpacing)
     readonly property real padding: Kirigami.Units.largeSpacing * 1.5
     FontMetrics { id: metrics }
-    // With columns, the room under the label holds edit mode's resize grip (`gripRoom`), so cards are one size
-    // in and out of edit mode.
-    readonly property real gripRoom: Math.max(0, Look.touchTarget + controlMargin - padding)
-    // What a card's content needs top to bottom: the icon, two lines of label (the date and time takes two) and
-    // the grip's room.
+    // What a card's content needs top to bottom: the icon and two lines of label (the date and time takes two).
+    // Edit mode's × and grip may overlap the content (the maintainer, 2026-12-01); the grip is see-through.
     readonly property real contentHeight: Math.ceil(2 * padding + iconSize + Kirigami.Units.smallSpacing
-                                                    + 2 * metrics.height + gripRoom)
+                                                    + 2 * metrics.height)
     // Cards are square (the maintainer, 2026-12-01), so the smallest is as wide as the taller of the two needs.
     readonly property real smallestCell: Math.max(minimumCellWidth, contentHeight)
     // The width four columns of the smallest cards take (ResultsView.qml never sets the window narrower).
@@ -547,8 +545,6 @@ ColumnLayout {
                 Behavior on height { enabled: tiles.editing; NumberAnimation { duration: Kirigami.Units.shortDuration } }
 
                 padding: modelData.field ? Kirigami.Units.smallSpacing : tiles.padding
-                // The icon and label sit above the room kept for edit mode's corner grip (`gripRoom`).
-                bottomPadding: tiles.columns > 1 && !modelData.field ? padding + tiles.gripRoom : padding
                 text: modelData.label
                 enabled: tiles.editing || modelData.enabled !== false
                 Accessible.description: tiles.editing ? i18n("Editing Home") : (modelData.description || "")
@@ -712,6 +708,7 @@ ColumnLayout {
                     height: width
                     radius: Kirigami.Units.cornerRadius
                     color: tiles.accent
+                    opacity: 0.6  // see-through, as it may sit over the card's label (the maintainer, 2026-12-01)
                     Accessible.role: Accessible.Grip
                     Accessible.name: i18n("Resize %1", tile.modelData.name || tile.modelData.label)
                     Kirigami.Icon {

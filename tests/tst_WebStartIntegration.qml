@@ -672,6 +672,11 @@ Item {
         }
 
         function test_library_archives_can_be_updated_once_without_enabling_the_schedule() {
+            // Tall enough that the whole update section shows without scrolling: Qt does not deliver a click to
+            // the part of a button a scrolling page has clipped, and its foot sat just past it at the default
+            // height once the input box grew to hold fingertip-sized buttons.
+            const height = view.heightInGridUnits;
+            view.heightInGridUnits = 32;
             session.searchSetup = {web_search:true};
             view.setInput(query);
             const trigger = findChild(view, "setUpLibrary");
@@ -716,6 +721,7 @@ Item {
             latest("/library").success(Object.assign({}, status, {auto_update:true, download_monthly:true}));
             mouseClick(monthly);
             compare(latest("/library/auto-update").body.enabled, false);
+            view.heightInGridUnits = height;
         }
 
         function test_clearDropsOutstandingReadAndWriteResponses() {

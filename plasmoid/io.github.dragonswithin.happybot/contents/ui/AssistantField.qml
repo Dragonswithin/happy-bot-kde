@@ -25,8 +25,10 @@ import org.kde.plasma.extras as PlasmaExtras
  */
 PlasmaExtras.SearchField {
     id: root
-    // Tall enough that its buttons (the field's height, less its border) are a fingertip (Look.touchTarget).
-    implicitHeight: Math.max(Look.touchTarget + 2, implicitBackgroundHeight + topInset + bottomInset,
+    // Its buttons sit `buttonInset` inside the border, clear of its rounded outline, and the field is tall enough
+    // for them to stay a fingertip (Look.touchTarget) there.
+    readonly property int buttonInset: Math.max(2, Math.round(Kirigami.Units.smallSpacing * 0.75))
+    implicitHeight: Math.max(Look.touchTarget + 2 * buttonInset, implicitBackgroundHeight + topInset + bottomInset,
                              contentHeight + topPadding + bottomPadding)
 
     required property var session
@@ -45,8 +47,8 @@ PlasmaExtras.SearchField {
     background: Rectangle {
         readonly property bool buttonsOnLeft: root.effectiveHorizontalAlignment === TextInput.AlignRight
         readonly property var margins: ({
-            left: Kirigami.Units.smallSpacing + (buttonsOnLeft ? fieldButtons.width : 0),
-            right: Kirigami.Units.smallSpacing + (buttonsOnLeft ? 0 : fieldButtons.width),
+            left: Kirigami.Units.smallSpacing + (buttonsOnLeft ? fieldButtons.width + root.buttonInset : 0),
+            right: Kirigami.Units.smallSpacing + (buttonsOnLeft ? 0 : fieldButtons.width + root.buttonInset),
             top: 0, bottom: 0
         })
         color: Kirigami.Theme.backgroundColor
@@ -61,7 +63,7 @@ PlasmaExtras.SearchField {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.margins: 1
+        anchors.margins: root.buttonInset
         spacing: Kirigami.Units.smallSpacing
         LayoutMirroring.enabled: root.effectiveHorizontalAlignment === TextInput.AlignRight
 
