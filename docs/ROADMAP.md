@@ -1278,6 +1278,19 @@ chat (`viewHeading`). Noted, not changed: a press on a slider's track
 jumps it there, as with a mouse; and the drawer handle's wider area made
 a binding loop, fixed by setting its width outright. Still open: the field
 above the on-screen keyboard (needs plasma-keyboard started at login).
+*Icons and room, 2026-12-01* (the maintainer, after the bigger controls:
+the conversations handle's arrow looked small and off-centre, the input
+box's buttons spilled out of it, and edit mode's × and grip covered the
+cards' labels; "we can't make the controls smaller, the window will need
+to be a little bigger"). The handle is a full fingertip-sized tab showing
+the conversations icon over an arrow; the field's send and microphone
+icons match the attach icon; the field is never narrower than its buttons
+and some text (`AssistantField.qml` `minimumWidth`); Home's cards are at
+square and at least big enough for the icon with a fingertip-sized ×
+beside it and the grip under the label (`StartTiles.qml`
+`smallestCell`), and the window's width is the width setting or what
+four such cards need, whichever is more (`ResultsView.qml` `setWidth`).
+Checked live with `scripts/virtual_touch.py`.
 
 *Phase exit:* on a real touch screen (none of the maintainer's devices
 has one, so the virtual touchscreen above stands in for it), the panel bar, floating shortcut, Home and every page

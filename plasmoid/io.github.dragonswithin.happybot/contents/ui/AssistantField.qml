@@ -18,7 +18,7 @@ import org.kde.plasma.extras as PlasmaExtras
  * `sendRequested`, offered only with text and no help request pending) and, when the session has voice
  * (`session.voiceEnabled`), the microphone, drawn as full-colour artwork rather than Plasma's monochrome
  * action icon (`talkRequested`, to start or stop listening). The field is tall enough for each button to be
- * a fingertip square (Look.qml `touchTarget`).
+ * a fingertip square (Look.qml `touchTarget`); its owner keeps it at least `minimumWidth` wide.
  *
  * It only reports these presses. What the text means, its placeholder, and what Enter, the arrows,
  * Tab, the Menu key and Escape do belong to ResultsView.qml, which sets them on its instance.
@@ -34,6 +34,9 @@ PlasmaExtras.SearchField {
     property bool nativeLook: true
     property bool attachShown: false
     property bool resultSelected: false
+    // The narrowest the field may be: its buttons and a few words of text beside them. A row that squeezed it
+    // further let the fingertip-sized buttons spill out of the box (the maintainer, 2026-12-01).
+    readonly property real minimumWidth: fieldButtons.width + Kirigami.Units.gridUnit * 5
 
     signal attachRequested()
     signal sendRequested()
@@ -85,8 +88,6 @@ PlasmaExtras.SearchField {
         FieldButton {
             display: QQC2.AbstractButton.IconOnly
             icon.name: "go-next"
-            icon.width: Kirigami.Units.iconSizes.sizeForLabels
-            icon.height: Kirigami.Units.iconSizes.sizeForLabels
             text: root.resultSelected ? i18n("Open selected result") : i18n("Send request")
             enabled: root.text.trim().length > 0 && !root.session.helpPending
             onClicked: root.sendRequested()
@@ -100,7 +101,7 @@ PlasmaExtras.SearchField {
             Accessible.checked: root.session.listening
             onClicked: root.talkRequested()
             contentItem: Item {
-                implicitWidth: Kirigami.Units.iconSizes.sizeForLabels
+                implicitWidth: Kirigami.Units.iconSizes.smallMedium  // as big as its neighbours' icons
                 implicitHeight: implicitWidth
                 MicrophoneIcon {
                     anchors.centerIn: parent

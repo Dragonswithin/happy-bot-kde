@@ -252,7 +252,12 @@ AssistantSurface {
     // out of edit mode and with nothing typed, it fits the columns the cards use, as the height fits
     // (the maintainer, 2026-11-30), but never narrower than `narrowestHome`, where the title row and the
     // field still fit.
-    readonly property int setWidth: Kirigami.Units.gridUnit * widthInGridUnits
+    // The width setting, or Home's four columns of fingertip-sized cards if they need more (the maintainer,
+    // 2026-12-01: "the window will need to be a little bigger"), so every page shares it and nothing jumps.
+    readonly property int setWidth: Math.max(Kirigami.Units.gridUnit * widthInGridUnits,
+                                             Math.ceil(welcome.minimumFullWidth + inset * 2
+                                                       + Look.touchTarget + Kirigami.Units.smallSpacing))  // Home's
+                                                                                // margins and drawer handle
     // Home's input box is a card on its grid (StartTiles.qml) while shown and placed there: the box itself
     // (`composer`) moves into the card and the band at the window's edge closes; hidden, the band stays
     // closed until the user types, and stays closed in edit mode (the maintainer, 2026-12-01). In chats the box is at the edge as before.
@@ -758,7 +763,7 @@ AssistantSurface {
                 Layout.row: 0
                 Layout.column: 2
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
+                Layout.minimumWidth: minimumWidth  // never narrower than its buttons and some text
                 Layout.preferredHeight: Math.max(implicitHeight, Kirigami.Units.gridUnit * 2)
                 placeholderText: view.session.listening ? i18n("Listening… talk, then pause")
                     : view.session.voiceProblem.length > 0 ? view.session.voiceProblem
@@ -961,8 +966,9 @@ AssistantSurface {
         anchors.bottom: view.fieldAtBottom ? inputBar.top : bottomActions.top
         clip: true
 
-        // The drawer's handle: a small arrow tab, centred on the chat's left edge (or the drawer's right edge
-        // while it is open). It slides the conversation list out to the left and back; nothing else.
+        // The drawer's handle: a tab centred on the chat's left edge (or the drawer's right edge while it is
+        // open), a fingertip wide (Look.touchTarget), showing the conversations icon over an arrow that points
+        // the way the list will slide. It slides the conversation list out to the left and back; nothing else.
         ThemedControls.ToolButton {
             id: drawerHandle
             objectName: "drawerHandle"
@@ -972,17 +978,31 @@ AssistantSurface {
             readonly property int edgeGap: Kirigami.Units.smallSpacing
             x: view.sidebarShownWidth + edgeGap  // the open list's right edge at once, not as it slides
             anchors.verticalCenter: content.verticalCenter
-            // Drawn one grid unit wide at its left; pressed anywhere in a fingertip's width (Look.touchTarget).
             width: Look.touchTarget
-            implicitWidth: Look.touchTarget  // set, so its padding (from `width`) cannot feed back into it
+            implicitWidth: Look.touchTarget
             height: Kirigami.Units.gridUnit * 3
-            leftPadding: 0
-            rightPadding: width - Kirigami.Units.gridUnit
-            rightInset: width - Kirigami.Units.gridUnit
-            icon.name: view.sidebarVisible ? "go-next" : "go-previous"
-            icon.width: Kirigami.Units.iconSizes.small
-            icon.height: Kirigami.Units.iconSizes.small
+            padding: 0
             display: QQC2.AbstractButton.IconOnly
+            contentItem: Item {
+                Column {
+                    anchors.centerIn: parent
+                    spacing: 0
+                    Kirigami.Icon {
+                        objectName: "drawerHandleIcon"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Kirigami.Units.iconSizes.smallMedium
+                        height: width
+                        source: "dialog-messages"
+                    }
+                    Kirigami.Icon {
+                        objectName: "drawerHandleArrow"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Kirigami.Units.iconSizes.small
+                        height: width
+                        source: view.sidebarVisible ? "go-next" : "go-previous"
+                    }
+                }
+            }
             text: view.sidebarVisible ? i18n("Hide conversations") : i18n("Show conversations")
             Accessible.name: text
             onClicked: view.toggleDrawer()

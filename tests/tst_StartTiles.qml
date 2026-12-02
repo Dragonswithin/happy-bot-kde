@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// StartTiles.qml: Home's buttons on a 4 × 4 grid of equal cells (a large icon centred over its label), each where the user put it (gaps kept; a button without
+// StartTiles.qml: Home's buttons on a 4 × 4 grid of equal square cells (a large icon centred over its label), each where the user put it (gaps kept; a button without
 // a place, or whose place is taken, goes to the first free spot), and Home's edit mode: holding a button starts
 // it, clicks then open nothing, a drag (by mouse, or by a finger after holding) drops a button on the cells under
 // it and pushes a covered one aside while a finger's quick swipe leaves it, the
@@ -86,6 +86,14 @@ Item {
             for (const id of tiles.savedOrder) compare(tile(id).height, tiles.cellHeight, id);
             tryVerify(() => tile("quick").y > tile("files").y);  // the fifth goes on a second row
             verify(!tile("tasks").visible);  // not shown
+        }
+
+        // Cards are square, and big enough for edit mode's fingertip-sized × beside the icon (the maintainer,
+        // 2026-12-01).
+        function test_cards_are_square_with_room_for_their_controls() {
+            tryVerify(() => tile("files") && tile("files").width > 0);
+            compare(Math.round(tile("files").width), Math.round(tile("files").height));
+            verify(tiles.cellWidth >= tiles.minimumCellWidth && tiles.cellWidth >= tiles.contentHeight);
         }
 
         function test_icons_are_large_and_centred_over_a_centred_label() {

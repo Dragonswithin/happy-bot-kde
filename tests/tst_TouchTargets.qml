@@ -223,6 +223,15 @@ Item {
             visit(view);
             if (out.length) console.log("OUTSIDE: " + out.join("; "));
             compare(out, []);
+            // The input box's buttons stay inside the box.
+            const field = findChild(view, "assistantSearchField");
+            const fieldBox = field.mapToItem(view, 0, 0, field.width, field.height);
+            for (const name of ["attachFiles"]) {
+                const button = findChild(field, name);
+                const at = button.mapToItem(view, 0, 0, button.width, button.height);
+                verify(at.x >= fieldBox.x - 1 && at.x + at.width <= fieldBox.x + fieldBox.width + 1, name + " inside the box");
+            }
+            verify(field.width >= field.minimumWidth - 1);
             view.historyOpen = false;
             session.entries.clear();
             session.models = [];

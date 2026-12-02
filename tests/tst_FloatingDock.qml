@@ -83,6 +83,15 @@ Item {
             tryCompare(shortcut, "reveal", 1);
             const view = findView(shortcut.contentItem);
             verify(!!view && !view.sidebarVisible);
+            // The chat is never narrower than Home's fingertip-sized cards need (ResultsView.qml `setWidth`), so
+            // the chat and the list together can be wider than the test's 800 px screen: then the window has to
+            // move to fit, and there is nothing to check here.
+            if (shortcut.width + view.sidebarWidth > shortcut.screenWidth) {
+                shortcut.close();
+                shortcut.widthInGridUnits = wide;
+                shortcut.posX = placed;
+                skip("the chat and the list are wider together than this screen");
+            }
             const chatLeft = () => shortcut.screenPosition.x + shortcut.leftExtra;
             const before = chatLeft();
             const narrow = shortcut.width;

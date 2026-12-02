@@ -16,8 +16,9 @@ import org.kde.plasma.components as PlasmaComponents3
  *
  * The grid is `gridColumns` × `gridRows` cells, chosen at the top of edit mode (`gridSize`, `ui.start_grid`,
  * 1-`largestGrid` (4) each way, 4 × 4 by default). Cards are one size whatever the grid's size (the
- * maintainer, 2026-11-30): a smaller grid makes Home narrower or shorter. Every cell is the same
- * height whatever its label, each button's icon large and centred over its centred label. Each shown
+ * maintainer, 2026-11-30): a smaller grid makes Home narrower or shorter. Every cell is square and the same
+ * size whatever its label (the maintainer, 2026-12-01), each button's icon large and centred over its
+ * centred label, with room for edit mode's fingertip-sized × and grip (`smallestCell`). Each shown
  * button (`order`, `ui.start_screen`) has its own place on it (`cells`, `ui.start_screen_places`: id to
  * [column, row, columns, rows]), kept where the user put it, gaps included; a button covers up to the
  * whole grid. A smaller grid is refused while the buttons would not all fit on it (`setGridSize`,
@@ -119,20 +120,38 @@ ColumnLayout {
     // The chosen columns, one when the window is narrow.
     readonly property int columns: fullWidth >= Kirigami.Units.gridUnit * 25 ? gridColumns : 1
     readonly property real gap: Kirigami.Units.largeSpacing
-    // A quarter of the full width (a single column takes it all), whatever the grid's size: cards keep one size.
+    // Edit mode's × and resize grip are fingertip-sized buttons (Look.touchTarget) in a card's top and bottom
+    // right corners, `controlMargin` in from its edges. Cards are made big enough that neither covers the icon or
+    // the label, and the window grows a little past its width setting when that needs it (the maintainer,
+    // 2026-12-01: "we can't make the controls smaller, the window will need to be a little bigger").
+    readonly property int controlMargin: Math.round(Kirigami.Units.smallSpacing / 2)
+    // The centred icon with a × beside it on either side's room.
+    readonly property real minimumCellWidth: iconSize + 2 * (Look.touchTarget + controlMargin + Kirigami.Units.smallSpacing)
+    readonly property real padding: Kirigami.Units.largeSpacing * 1.5
+    FontMetrics { id: metrics }
+    // With columns, the room under the label holds edit mode's resize grip (`gripRoom`), so cards are one size
+    // in and out of edit mode.
+    readonly property real gripRoom: Math.max(0, Look.touchTarget + controlMargin - padding)
+    // What a card's content needs top to bottom: the icon, two lines of label (the date and time takes two) and
+    // the grip's room.
+    readonly property real contentHeight: Math.ceil(2 * padding + iconSize + Kirigami.Units.smallSpacing
+                                                    + 2 * metrics.height + gripRoom)
+    // Cards are square (the maintainer, 2026-12-01), so the smallest is as wide as the taller of the two needs.
+    readonly property real smallestCell: Math.max(minimumCellWidth, contentHeight)
+    // The width four columns of the smallest cards take (ResultsView.qml never sets the window narrower).
+    readonly property real minimumFullWidth: largestGrid * smallestCell + (largestGrid - 1) * gap
+    // A quarter of the full width (a single column takes it all), whatever the grid's size: cards keep one size;
+    // never smaller than `smallestCell`, so the grid may be wider than `fullWidth`.
     readonly property real cellWidth: columns === 1 ? Math.max(1, fullWidth)
-        : Math.max(1, (fullWidth - (largestGrid - 1) * gap) / largestGrid)
+        : Math.max(smallestCell, (fullWidth - (largestGrid - 1) * gap) / largestGrid)
     // The columns in use (all of them while editing, or in a single column) and their width.
     readonly property int usedColumns: editing || columns === 1 ? columns
         : Math.max(1, Object.values(places).reduce((most, place) => Math.max(most, place.column + place.columns), 0))
     readonly property real usedWidth: columns === 1 ? fullWidth : usedColumns * cellWidth + (usedColumns - 1) * gap
-    readonly property real padding: Kirigami.Units.largeSpacing * 1.5
-    FontMetrics { id: metrics }
-    // Room for the icon and two lines of label (the date and time takes two), stacked, or side by side in
-    // a single column.
-    readonly property real cellHeight: Math.ceil(2 * padding + (columns === 1
-        ? Math.max(Kirigami.Units.iconSizes.smallMedium, 2 * metrics.height)
-        : iconSize + Kirigami.Units.smallSpacing + 2 * metrics.height))
+    // Square with columns; in a single column, the icon beside two lines of label.
+    readonly property real cellHeight: columns === 1
+        ? Math.ceil(2 * padding + Math.max(Kirigami.Units.iconSizes.smallMedium, 2 * metrics.height))
+        : cellWidth
 
     // Where each shown button goes, {column, row, columns, rows}: its own place where that is free and fits,
     // else the first free spot, in order.
@@ -528,6 +547,8 @@ ColumnLayout {
                 Behavior on height { enabled: tiles.editing; NumberAnimation { duration: Kirigami.Units.shortDuration } }
 
                 padding: modelData.field ? Kirigami.Units.smallSpacing : tiles.padding
+                // The icon and label sit above the room kept for edit mode's corner grip (`gripRoom`).
+                bottomPadding: tiles.columns > 1 && !modelData.field ? padding + tiles.gripRoom : padding
                 text: modelData.label
                 enabled: tiles.editing || modelData.enabled !== false
                 Accessible.description: tiles.editing ? i18n("Editing Home") : (modelData.description || "")
@@ -672,7 +693,7 @@ ColumnLayout {
                     visible: tiles.editing
                     anchors.top: parent.top
                     anchors.right: parent.right
-                    anchors.margins: Kirigami.Units.smallSpacing
+                    anchors.margins: tiles.controlMargin
                     icon.name: "window-close"
                     display: QQC2.AbstractButton.IconOnly
                     text: i18n("Hide %1", tile.modelData.name || tile.modelData.label)
@@ -686,8 +707,8 @@ ColumnLayout {
                     visible: tiles.editing && tiles.columns > 1
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    anchors.margins: Kirigami.Units.smallSpacing
-                    width: Kirigami.Units.gridUnit
+                    anchors.margins: tiles.controlMargin
+                    width: Look.touchTarget  // as big as the × above it
                     height: width
                     radius: Kirigami.Units.cornerRadius
                     color: tiles.accent
@@ -695,7 +716,7 @@ ColumnLayout {
                     Accessible.name: i18n("Resize %1", tile.modelData.name || tile.modelData.label)
                     Kirigami.Icon {
                         anchors.centerIn: parent
-                        width: parent.width * 0.75
+                        width: Kirigami.Units.iconSizes.smallMedium  // as the ×'s icon
                         height: width
                         source: "transform-scale"
                         color: Kirigami.Theme.highlightedTextColor
@@ -703,10 +724,7 @@ ColumnLayout {
                     }
                     MouseArea {
                         objectName: "startTileResizeArea"
-                        anchors.centerIn: parent
-                        // Drawn one grid unit square; caught across a fingertip (Look.touchTarget; roadmap Phase 27).
-                        width: Look.touchTarget
-                        height: Look.touchTarget
+                        anchors.fill: parent
                         cursorShape: Qt.SizeFDiagCursor
                         preventStealing: true
                         property point start

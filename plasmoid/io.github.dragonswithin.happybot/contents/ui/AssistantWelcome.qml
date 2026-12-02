@@ -141,6 +141,7 @@ ColumnLayout {
     property real fullWidth: 0
     property real fieldHeight: 0  // the input box's own height, for its card's row (StartTiles.qml)
     readonly property real usedWidth: startTiles.usedWidth
+    readonly property real minimumFullWidth: startTiles.minimumFullWidth
     function stopEditing() { startTiles.stopEditing(); }
 
     spacing: Kirigami.Units.largeSpacing

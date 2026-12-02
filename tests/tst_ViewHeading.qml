@@ -473,7 +473,7 @@ Item {
             mouseClick(findChild(view, "conversation-a"));
             compare(heading.text, "Storage");
             compare(view.inputText, "And the second disk?");
-            compare(findChild(view, "drawerHandle").icon.name, "go-next");
+            compare(findChild(view, "drawerHandleArrow").source, "go-next");
             // Back, as on every other screen, returns to the start screen from a chat and closes the drawer.
             const back = findChild(view, "assistantBack");
             verify(back.visible);
@@ -496,7 +496,7 @@ Item {
             verify(!findChild(view, "conversationDrawer").visible);
             const width = view.width;
             const handle = findChild(view, "drawerHandle");
-            compare(handle.icon.name, "go-previous");
+            compare(findChild(handle, "drawerHandleArrow").source, "go-previous");
             mouseClick(button(view, "Show conversations"));
             verify(view.sidebarVisible);
             wait(250);
