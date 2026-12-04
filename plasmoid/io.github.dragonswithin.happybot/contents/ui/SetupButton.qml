@@ -45,7 +45,7 @@ PlasmaComponents3.Button {
             width: Kirigami.Units.iconSizes.small
             height: width
             isMask: true
-            color: button.mascotText
+            color: button.primary ? button.mascotText : Look.iconInk(button.mascotText, button.accent)
         }
         QQC2.Label {
             anchors.verticalCenter: parent.verticalCenter

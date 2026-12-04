@@ -130,6 +130,14 @@ ColumnLayout {
         }, data => {})
     }
     Component.onCompleted: load()
+    QQC2.Label {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        visible: context.info?.weights_gib > 0
+        text: [i18n("%1 GiB on disk", context.info?.weights_gib || 0),
+               context.info?.loaded === true ? i18n("Loaded in memory when checked")
+               : context.info?.loaded === false ? i18n("Loads on demand") : ""].filter(Boolean).join(" · ")
+    }
 
     ClosableMessage {
         objectName: "localEngineMessage"

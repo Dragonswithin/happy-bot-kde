@@ -51,9 +51,10 @@ QQC2.Control {
                     anchors.centerIn: parent
                     width: Kirigami.Units.iconSizes.smallMedium
                     height: width
-                    source: card.iconName
+                    source: card.iconName.endsWith("-symbolic") ? card.iconName : card.iconName + "-symbolic"
+                    fallback: card.iconName.replace(/-symbolic$/, "")
                     isMask: true
-                    color: Qt.tint(Kirigami.Theme.textColor, Qt.alpha(card.accent, 0.42))
+                    color: card.nativeLook ? Kirigami.Theme.textColor : Look.iconInk(Kirigami.Theme.textColor, card.accent)
                     Accessible.ignored: true
                 }
             }

@@ -462,16 +462,167 @@ ColumnLayout {
         }
 
         Card {
+            id: temperatureCard
             section: "temperatures"
             title: i18n("Temperatures")
-            available: view.info?.cpu?.temp_c != null || !!view.info?.gpus?.some(gpu => gpu.temp_c != null)
-            value: view.degrees(view.info?.cpu?.temp_c)
-                || view.degrees(view.info?.gpus?.find(gpu => gpu.temp_c != null)?.temp_c)
-            detail: view.info ? [view.info.cpu.temp_c != null ? i18n("Processor: %1", view.degrees(view.info.cpu.temp_c)) : "",
-                                 ...view.info.gpus.filter(gpu => gpu.temp_c != null)
-                                      .map(gpu => i18n("%1: %2", gpu.name, view.degrees(gpu.temp_c)))]
-                               .filter(label => label.length > 0).join("\n") : ""
-            graph: view.info?.cpu?.temp_c != null ? view.info.history.temp ?? null : null
+            readonly property var channels: (view.info?.health?.sensors ?? []).filter(row => row.unit === "°C")
+            readonly property var driveTemps: (view.info?.health?.drives ?? []).filter(d => d.temp != null)
+            available: channels.length > 0 || driveTemps.length > 0 || view.info?.cpu?.temp_c != null || !!view.info?.gpus?.some(g => g.temp_c != null)
+            value: channels.length ? i18np("%1 sensor", "%1 sensors", channels.length) : view.degrees(view.info?.cpu?.temp_c)
+                   || view.degrees(driveTemps[0]?.temp ?? view.info?.gpus?.find(g => g.temp_c != null)?.temp_c)
+            readonly property var rows: {
+                const rows = channels.slice();
+                if (!channels.length && view.info?.cpu?.temp_c != null)
+                    rows.push({device:i18n("Processor"), label:i18n("Processor temperature"), value:view.info.cpu.temp_c, high:view.info.cpu.high_c});
+                for (const gpu of view.info?.gpus || []) {
+                    if (gpu.temp_c != null) rows.push({device:gpu.name, label:i18n("GPU reported"), value:gpu.temp_c});
+                }
+                for (const d of driveTemps) {
+                    if (!channels.some(c => c.id && c.id === d.temperature_id))
+                        rows.push({device:d.label, label:i18n("Drive temperature"), value:d.temp, high:d.high, critical:d.critical});
+                }
+                return rows.sort((a,b) => String(a.device || "").localeCompare(String(b.device || "")));
+            }
+            // Bind delegates by index so the live refresh moves the markers in place.
+            detailContent: ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+                Repeater {
+                    model: temperatureCard.rows.length
+                    ColumnLayout {
+                        id: channel
+                        required property int index
+                        readonly property var row: temperatureCard.rows[index] || {}
+                        Layout.fillWidth: true
+                        Kirigami.Heading {
+                            level: 4
+                            visible: channel.index === 0 || channel.row.device !== temperatureCard.rows[channel.index - 1]?.device
+                            text: channel.row.device || ""
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                        }
+                        TemperatureGauge {
+                            Layout.fillWidth: true
+                            reading: channel.row
+                            title: channel.row.label || ""
+                        }
+                    }
+                }
+            }
+            graph: !expanded && view.info?.cpu?.temp_c != null ? view.info.history.temp ?? null : null
+        }
+        Card {
+            id: otherSensors
+            section: "sensors"
+            title: i18n("Other sensors")
+            readonly property var channels: (view.info?.health?.sensors ?? []).filter(row => row.unit !== "°C")
+                .sort((a,b) => String(a.device || "").localeCompare(String(b.device || "")))
+            available: channels.length > 0
+            value: i18np("%1 reading", "%1 readings", channels.length)
+            detailContent: ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+                Repeater {
+                    model: otherSensors.channels.length
+                    ColumnLayout {
+                        id: measurement
+                        required property int index
+                        readonly property var row: otherSensors.channels[index] || {}
+                        Layout.fillWidth: true
+                        Kirigami.Heading {
+                            level: 4
+                            visible: measurement.index === 0 || measurement.row.device !== otherSensors.channels[measurement.index - 1]?.device
+                            text: measurement.row.device || ""
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            PlasmaComponents3.Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: measurement.row.label || ""
+                            }
+                            PlasmaComponents3.Label {
+                                font.weight: Font.DemiBold
+                                text: measurement.row.value != null ? Number(measurement.row.value.toFixed(2)) + " " + measurement.row.unit
+                                    : measurement.row.mode === "ignore" ? i18n("Ignored") : i18n("Unavailable")
+                            }
+                        }
+                        PlasmaComponents3.Label {
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            wrapMode: Text.Wrap
+                            font: Kirigami.Theme.smallFont
+                            text: {
+                                const r = measurement.row;
+                                return [r.alarm, r.low != null ? i18n("Low warning set point %1", r.low + " " + r.unit) : "",
+                                    r.high != null ? i18n("High warning set point %1", r.high + " " + r.unit) : "",
+                                    r.critical != null ? i18n("Critical set point %1", r.critical + " " + r.unit) : ""].filter(Boolean).join("    ·    ");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Card {
+            id: healthCard
+            section: "drive-health"
+            title: i18n("Drive health")
+            readonly property var drives: view.info?.health?.drives ?? []
+            readonly property int warnings: drives.filter(d => Object.keys(d.issues).length > 0).length
+            value: warnings ? i18np("%1 drive warning", "%1 drive warnings", warnings)
+                 : drives.length ? i18n("SMART available on %1 of %2", drives.filter(d => d.known).length, drives.length)
+                 : view.info?.health?.sampled ? i18n("No drive health data") : i18n("Checking…")
+            detailContent: ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+                SmartAccess {
+                    Layout.fillWidth: true
+                    drives: healthCard.drives
+                    client: view.session
+                    onChanged: view.refresh()
+                }
+                Repeater {
+                    model: healthCard.drives.length
+                    ColumnLayout {
+                        id: diskHealth
+                        required property int index
+                        readonly property var drive: healthCard.drives[index] || {}
+                        readonly property var sensor: (view.info?.health?.sensors || []).find(s => s.id && s.id === drive.temperature_id)
+                        Layout.fillWidth: true
+                        Kirigami.Separator { Layout.fillWidth: true }
+                        Kirigami.Heading {
+                            level: 4
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: diskHealth.drive.label || ""
+                        }
+                        PlasmaComponents3.Label {
+                            objectName: "driveHealthStatus"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: {
+                                const d = diskHealth.drive;
+                                const issues = Object.entries(d.issues || {}).map(([name, count]) => name + " (" + count + ")");
+                                return issues.length ? issues.join(", ") : d.known ? i18n("No reported SMART warning")
+                                    : d.access_note || (d.can_grant ? i18n("Permission needed") : i18n("SMART unavailable"));
+                            }
+                        }
+                        TemperatureGauge {
+                            Layout.fillWidth: true
+                            reading: diskHealth.sensor || {value:diskHealth.drive.temp, high:diskHealth.drive.high, critical:diskHealth.drive.critical}
+                            title: i18n("Drive temperature")
+                        }
+                        PlasmaComponents3.Label {
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            wrapMode: Text.Wrap
+                            font: Kirigami.Theme.smallFont
+                            text: [diskHealth.drive.error_entries != null ? i18n("Error log entries: %1", diskHealth.drive.error_entries) : "",
+                                   diskHealth.drive.updated ? i18n("SMART report %1", new Date(diskHealth.drive.updated * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""].filter(Boolean).join("    ·    ")
+                        }
+                    }
+                }
+            }
         }
     }
 

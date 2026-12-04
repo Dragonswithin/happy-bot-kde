@@ -15,8 +15,7 @@ import org.kde.plasma.components as PlasmaComponents3
  * The conversations drawer: the saved chats and picture sessions (`chats`, the session's
  * `drawerChats` as ResultsView.qml passes them), newest first with pinned ones on top as the daemon
  * orders them, in a scrolling list under a "Conversations" heading. ResultsView.qml owns when it shows,
- * its width and its corner radius, and slides the chat right to make room; the drawer slides itself in
- * from the left each time it is shown (`reveal`).
+ * its width and its corner radius, and uses the animated reveal to resize the window and its drawer viewport together.
  *
  * A row's click opens a picture session in place (`session.showPictures`) or reports a chat with
  * `chatChosen(id)`, which ResultsView.qml answers by resuming it (`resumeChat`, draft included); a
@@ -39,27 +38,32 @@ Rectangle {
     property bool nativeLook: true
     property bool picturesVisible: false  // a picture session is open, so its row is the highlighted one
     property string confirming: ""  // the row whose Delete was pressed, asking before it deletes
-    onVisibleChanged: confirming = ""
     property int inset: Kirigami.Units.largeSpacing
     property int gap: 0  // the window's colour left round the drawer
     // The header and the whole list, unscrolled: what the drawer would need to show every row.
     readonly property real naturalHeight: historyHeader.height + historyColumn.implicitHeight
-    property real reveal: 0
+    property bool open: true
+    property real reveal: open ? 1 : 0
+    onOpenChanged: if (!open) confirming = ""
 
     signal chatChosen(string id)
 
     clip: true
-    color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.alpha(drawer.accent, 0.065))
-    // `gap` in from its parent's left edge; slides in from the left each time it is shown.
-    x: drawer.gap + (reveal - 1) * width
-    NumberAnimation on reveal {
-        running: drawer.visible
-        from: 0; to: 1
-        duration: Kirigami.Units.shortDuration
-        easing.type: Easing.OutCubic
+    color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(0, 0, 0, 0.12))
+    gradient: Gradient {
+        GradientStop { position: 0; color: Qt.darker(drawer.color, 1.22) }
+        GradientStop { position: Math.min(1, Kirigami.Units.smallSpacing / Math.max(1, drawer.height)); color: drawer.color }
     }
-    enabled: drawer.visible
-
+    border.width: 1
+    border.color: Qt.alpha(nativeLook ? Kirigami.Theme.textColor : accent, 0.32)
+    Behavior on reveal {
+        NumberAnimation {
+            duration: Kirigami.Units.longDuration
+            easing.type: Easing.InOutCubic
+        }
+    }
+    enabled: open
+    anchors.right: parent.right
     anchors.top: parent.top
     anchors.topMargin: drawer.gap
     anchors.bottom: parent.bottom
@@ -84,7 +88,8 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.rightMargin: 1
+        anchors.rightMargin: drawer.border.width
+        anchors.bottomMargin: drawer.radius
 
         Flickable {
 
@@ -142,7 +147,7 @@ Rectangle {
                             spacing: Kirigami.Units.smallSpacing
 
                             Kirigami.Icon {
-                                source: saved.pictures ? "draw-brush" : "dialog-messages"
+                                source: saved.pictures ? "draw-brush-symbolic" : "view-conversation-balloon-symbolic"
                                 Layout.alignment: Qt.AlignTop
                                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                 Layout.preferredHeight: Kirigami.Units.iconSizes.small

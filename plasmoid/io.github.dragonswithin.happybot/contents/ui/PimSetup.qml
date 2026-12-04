@@ -85,8 +85,8 @@ ColumnLayout {
         });
     }
     function mailBody() {
-        return {address: mailAddress.text.trim(), imap_host: imapHost.text.trim(), imap_port: imapPort.value,
-                imap_security: securities[imapSecurity.currentIndex], smtp_host: smtpHost.text.trim(),
+        return {read_only: readOnlyMail.checked, address: mailAddress.text.trim(), imap_host: imapHost.text.trim(), imap_port: imapPort.value,
+                imap_security: securities[imapSecurity.currentIndex], smtp_host: readOnlyMail.checked ? "" : smtpHost.text.trim(),
                 smtp_port: smtpPort.value, smtp_security: securities[smtpSecurity.currentIndex],
                 user: mailUser.text.trim(), password: mailPassword.text || null};
     }
@@ -107,6 +107,7 @@ ColumnLayout {
         editingDav = true;
     }
     function startMail() {
+        readOnlyMail.checked = info?.mail?.ready ? !!info.mail.read_only : true;
         mailAddress.text = info?.mail?.address || "";
         fillMail(info?.mail || {});
         mailUser.text = info?.mail?.user || "";
@@ -259,7 +260,8 @@ ColumnLayout {
         visible: !!pim.info?.mail?.ready && !pim.editingMail
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        text: i18n("Connected: %1 (%2).", pim.info?.mail?.address || pim.info?.mail?.user || "", pim.info?.mail?.imap_host || "")
+        text: pim.info?.mail?.read_only ? i18n("Connected (read-only): %1", pim.info.mail.address || pim.info.mail.user)
+                                      : i18n("Connected: %1 (%2).", pim.info?.mail?.address || pim.info?.mail?.user || "", pim.info?.mail?.imap_host || "")
     }
     RowLayout {
         visible: !pim.editingMail
@@ -283,6 +285,19 @@ ColumnLayout {
         objectName: "mailForm"
         visible: pim.editingMail
         Layout.fillWidth: true
+        SetupCheckBox {
+            id: readOnlyMail
+            objectName: "readOnlyMail"
+            accent: pim.accent
+            nativeLook: pim.nativeLook
+            text: i18n("Read-only access")
+        }
+        QQC2.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: readOnlyMail.checked ? i18n("Happy Bot can search and read your inbox.")
+                                       : i18n("Happy Bot can also save drafts and send messages you approve.")
+        }
         RowLayout {
             Layout.fillWidth: true
             ThemedControls.TextField {
@@ -315,8 +330,9 @@ ColumnLayout {
                 }
                 AssistantComboBox { id: imapSecurity; objectName: "imapSecurity"; nativeLook: pim.nativeLook; accent: pim.accent; model: ["SSL/TLS", "STARTTLS"] }
             }
-            ThemedControls.TextField { id: smtpHost; objectName: "smtpHost"; Kirigami.FormData.label: i18n("Outgoing (SMTP):"); Layout.fillWidth: true }
+            ThemedControls.TextField { id: smtpHost; visible: !readOnlyMail.checked; objectName: "smtpHost"; Kirigami.FormData.label: i18n("Outgoing (SMTP):"); Layout.fillWidth: true }
             RowLayout {
+                visible: !readOnlyMail.checked
                 Kirigami.FormData.label: i18n("Port and security:")
                 ThemedControls.SpinBox {
                     wheelEnabled: false
@@ -350,7 +366,7 @@ ColumnLayout {
                 primary: true
                 text: i18n("Use this mail account")
                 icon.name: "dialog-ok"
-                enabled: !pim.busy && imapHost.text.trim().length > 0 && smtpHost.text.trim().length > 0
+                enabled: !pim.busy && imapHost.text.trim().length > 0 && (readOnlyMail.checked || smtpHost.text.trim().length > 0)
                 onClicked: pim.request("/pim/mail", pim.mailBody(), data => {
                     pim.info = data;
                     pim.editingMail = false;

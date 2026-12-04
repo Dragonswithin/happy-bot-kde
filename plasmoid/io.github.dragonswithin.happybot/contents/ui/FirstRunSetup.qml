@@ -78,15 +78,15 @@ QQC2.Control {
     }, completedHere)
     readonly property bool featureReady: feature >= 0 && !!configured[features[feature].id]
     readonly property var features: [
-        {id:"chat", title:i18n("Chat"), icon:"dialog-messages", hint:i18n("Ask Happy Bot a question")},
-        {id:"voice", title:i18n("Voice typing"), icon:"audio-input-microphone", hint:i18n("Speak instead of typing")},
-        {id:"speech", title:i18n("Read aloud"), icon:"audio-speakers", hint:i18n("Listen to replies")},
-        {id:"files", title:i18n("File search"), icon:"folder-saved-search", hint:i18n("Find files on this computer")},
-        {id:"web", title:i18n("Web search"), icon:"internet-web-browser", hint:i18n("Find answers online")},
-        {id:"library", title:i18n("Offline library"), icon:"accessories-dictionary", hint:i18n("Read reference sites offline")},
-        {id:"photos", title:i18n("Photo search"), icon:"camera-photo", hint:i18n("Find photos by what, who, when or where")},
-        {id:"pictures", title:i18n("Image generation"), icon:"draw-brush", hint:i18n("Make pictures from a description")},
-        {id:"office", title:i18n("Office apps"), icon:"x-office-document", hint:i18n("Make documents, spreadsheets and presentations")},
+        {id:"chat", title:i18n("Chat"), icon:"view-conversation-balloon-symbolic", hint:i18n("Ask Happy Bot a question")},
+        {id:"voice", title:i18n("Voice typing"), icon:"audio-input-microphone-symbolic", hint:i18n("Speak instead of typing")},
+        {id:"speech", title:i18n("Read aloud"), icon:"audio-speakers-symbolic", hint:i18n("Listen to replies")},
+        {id:"files", title:i18n("File search"), icon:"edit-find-symbolic", hint:i18n("Find files on this computer")},
+        {id:"web", title:i18n("Web search"), icon:"globe-symbolic", hint:i18n("Find answers online")},
+        {id:"library", title:i18n("Offline library"), icon:"documentation-symbolic", hint:i18n("Read reference sites offline")},
+        {id:"photos", title:i18n("Photo search"), icon:"camera-photo-symbolic", hint:i18n("Find photos by what, who, when or where")},
+        {id:"pictures", title:i18n("Image generation"), icon:"draw-brush-symbolic", hint:i18n("Make pictures from a description")},
+        {id:"office", title:i18n("Office apps"), icon:"document-new-symbolic", hint:i18n("Make documents, spreadsheets and presentations")},
         {id:"pim", title:i18n("Calendar & mail"), icon:"view-calendar", hint:i18n("Your own calendar, contacts and mail servers")},
         {id:"home", title:i18n("Home Assistant"), icon:"go-home", hint:i18n("Lights, heating and sensors in your home")}
     ]
@@ -96,12 +96,12 @@ QQC2.Control {
         refreshing = true;
         session.request("GET", "/setup/options", null,
             data => {
+                wizard.options = data;
                 if (data.catalog_due && !store.settings?.agent?.local_only) {
                     wizard.session.request("POST", "/setup/options/refresh", {force:false},
                         updated => { wizard.options = updated; wizard.refreshing = false; },
                         () => { wizard.options = data; wizard.refreshing = false; });
                 } else {
-                    wizard.options = data;
                     wizard.refreshing = false;
                 }
             },
@@ -201,16 +201,16 @@ QQC2.Control {
                 width: scroll.availableWidth
                 spacing: Kirigami.Units.largeSpacing
                 DaemonSettings { id: store; Layout.fillWidth: true; client: wizard.session }
+                QQC2.Label {
+                    visible: (wizard.feature === 0 || wizard.feature === 1) && wizard.refreshing && !wizard.options
+                    text: i18n("Checking this computer’s memory, processor and disk space…")
+                }
                 Loader {
                     id: body
                     Layout.fillWidth: true
                     active: store.ready
                     sourceComponent: [hub, chat, voice, speech, files, web, offlineLibrary, photoSearch, pictureMaking, officeApps, calendarMail, homeAssistant][wizard.feature + 1]
                     onLoaded: scroll.contentItem.contentY = 0
-                }
-                QQC2.Label {
-                    visible: (wizard.feature === 0 || wizard.feature === 1) && wizard.refreshing && !wizard.options
-                    text: i18n("Checking what fits this computer…")
                 }
                 ThemedControls.Button {
                     visible: (wizard.feature === 0 || wizard.feature === 1) && !wizard.options && !wizard.refreshing
@@ -292,6 +292,8 @@ QQC2.Control {
     Component {
         id: chat
         SetupModels {
+            simpleSetup: true
+            onChatCleared: { wizard.justConfigured = false; wizard.markOff("chat"); }
             page: store
             guided: true
             options: wizard.options

@@ -24,18 +24,25 @@ import org.kde.kirigami as Kirigami
  * "Your models" (reorder, automatic ranking, Settings, Test, Remove;
  * `yourModels`; Settings opens the model's own settings under its row:
  * LocalEngine.qml for a model on Happy Bot's engine, then ModelDetails.qml)
- * shows on the wizard's Chat step below its choices; it is the only place
- * models are managed, since Settings has no AI Model page. */
+ * is shared by Settings → Chat Models and the Chat setup step. */
 ColumnLayout {
     id: section
     spacing: Kirigami.Units.largeSpacing
 
     property bool guided: false
+    property bool simpleSetup: false
     signal configured()
-    readonly property bool setupBusy: installingStarter || scanning || usingKey !== "" || !!onlineLoader.item?.adding
+    signal chatCleared()
+    property bool deletingModel: false
+    readonly property bool setupBusy: deletingModel || installingStarter || scanning || usingKey !== "" || !!onlineLoader.item?.adding
     readonly property color accent: Look.assistantAccent(page.settings?.ui?.robot_mascot ?? true,
         page.settings?.ui?.robot_style || "pip", Kirigami.Theme.highlightColor)
     function goBack() {
+        if (simpleSetup) {
+            if (!simpleForm.item?.browsing) return false;
+            simpleForm.item.closeBrowser();
+            return true;
+        }
         if (onlineLoader.item?.goBack()) return true;
         if (manualConnection.checked) { manualConnection.checked = false; return true; }
         if (!adding) return false;
@@ -49,6 +56,14 @@ ColumnLayout {
     signal optionsStale()  // the large-downloads folder changed: what fits must be worked out again
     readonly property var preferredChat: smaller.checked && options?.lighter ? options.lighter : options?.chat
     readonly property var fittingModels: options?.fitting_models || []
+    function timing(profile) {
+        if (profile?.first_text_ms)
+            return i18n("First words in %1 s on a short test prompt", (profile.first_text_ms / 1000).toLocaleString(Qt.locale(), "f", 2));
+        if (profile?.reply_ms)
+            return i18n("Short test reply completed in %1 s", (profile.reply_ms / 1000).toLocaleString(Qt.locale(), "f", 2));
+        return i18n("Reply speed hasn’t been measured");
+    }
+    property string routerSetupModel: ""
     property string selectedModel: ""
     // What a model can do, in words: the catalog's `vision` means it can be given a picture (a
     // screenshot or photo) as input. Every model answers in text; speech is Voice typing's and Read
@@ -70,7 +85,7 @@ ColumnLayout {
             selectedModel = "";
         if (options?.local_setup) {
             starterJob = options.local_setup;
-            if (guided && installingStarter) adding = "download";
+            if (guided && !simpleSetup && installingStarter) adding = "download";
         }
     }
     function starterRequest(method, path, body) {
@@ -98,6 +113,39 @@ ColumnLayout {
     readonly property var active: (activeName && models[activeName]) || null
     readonly property bool automatic: page.settings?.auto_rank_models !== false
     readonly property var order: automatic && page.rankedModels?.length ? page.rankedModels : (page.settings?.model_order || [])
+    readonly property string savedRouterName: modelNames.find(name => models[name]?.chat_router) || ""
+    readonly property string routerName: automatic ? savedRouterName : ""
+    // Compare local tool-capable models on this computer. Prefer compact models in the
+    // hardware planner's fitting list; compare the same timing metric for all candidates.
+    property var routerHardwareOptions: options
+    readonly property string recommendedRouter: {
+        const verified = modelNames.filter(name => {
+            const m = models[name];
+            return isLocal(m.base_url) && m.routing_profile?.tools === "verified" && !m.routing_profile.answer_failed;
+        });
+        const fitting = routerHardwareOptions?.fitting_models || [];
+        const compact = verified.filter(name => fitting.some(item =>
+            item.model === models[name].model && item.download_gb <= 4));
+        const pool = compact.length ? compact : verified;
+        const metric = pool.every(name => models[name].routing_profile.first_text_ms > 0) ? "first_text_ms" : "reply_ms";
+        return pool.sort((a, b) => (models[a].routing_profile[metric] || Infinity)
+                                 - (models[b].routing_profile[metric] || Infinity))[0] || "";
+    }
+    readonly property var routerDownload: {
+        const fitting = options?.fitting_models || [];
+        const candidates = [options?.quick, ...fitting.filter(item => item.download_gb <= 4), options?.chat, ...fitting];
+        return candidates.find(item => item && !modelNames.some(name => {
+            const model = models[name];
+            return isLocal(model.base_url) && model.model === item.model
+                && (model.routing_profile?.answer_failed || model.routing_profile?.tools === "limited");
+        })) || null;
+    }
+    function useRouter(name) {
+        page.save(settings => {
+            settings.auto_rank_models = true;
+            for (const key of Object.keys(settings.models)) settings.models[key].chat_router = key === name;
+        });
+    }
     property string testedName: ""
     readonly property bool showingFound: adding === "local" && found.length > 0
     property var found: []
@@ -116,7 +164,7 @@ ColumnLayout {
     function loadCosts() {
         page.client.request("GET", "/spend", null, data => { section.costs = data.models || {}; }, () => {});
     }
-    Component.onCompleted: loadCosts()
+    Component.onCompleted: if (!simpleSetup) loadCosts()
 
     function isLocal(address) {
         return /^https?:\/\/(127\.[0-9.]+|localhost|\[::1\])(:|\/|$)/.test(address || "");
@@ -204,27 +252,74 @@ ColumnLayout {
         });
     }
 
-    // The user's models, to reorder, test and remove: above "Add a model" outside the wizard, and in the
-    // wizard's Chat step below what it already shows, on its first screen (`adding` empty).
+    // Both entry points use the same saved model order and handoff controls.
     Component {
         id: yourModels
         SettingsSection {
             appearance: section.page.settings?.ui
             Layout.fillWidth: true
-            embedded: section.guided
             title: i18n("Your models")
             iconName: "view-list-details"
-            description: section.automatic
-                ? i18n("Happy Bot ranks models by tool capability, tested reply time and price. Images and long documents can change which model answers first.")
-                : i18n("Happy Bot tries compatible models in your chosen order.")
+            description: section.routerName ? i18n("%1 handles each eligible request first and can choose any suitable model below.", section.routerName)
+                : section.automatic
+                ? i18n("Happy Bot ranks available models at the start of each request. Tool support, reply speed, cost, pictures and context size can change the order. Turn off automatic ranking to choose the order yourself.")
+                : i18n("Manual order is active. Use the arrows to choose which model starts each chat.")
 
             SetupCheckBox {
                 objectName: "automaticModelOrder"
-                text: i18n("Rank models automatically")
+                text: i18n("Choose chat models automatically")
                 checked: section.automatic
-                onToggled: section.page.save(settings => { settings.auto_rank_models = checked; })
+                onToggled: {
+                    if (checked && !section.savedRouterName && section.recommendedRouter)
+                        section.useRouter(section.recommendedRouter);
+                    else section.page.save(settings => { settings.auto_rank_models = checked; })
+                }
             }
-
+            QQC2.Label {
+                visible: section.automatic
+                text: i18n("Chat router")
+                font.weight: Font.DemiBold
+            }
+            AssistantComboBox {
+                objectName: "chatRouterPicker"
+                visible: section.automatic
+                Layout.fillWidth: true
+                Accessible.name: i18n("Chat router")
+                accent: section.accent
+                nativeLook: !(section.page.settings?.ui?.robot_mascot ?? true)
+                model: [i18n("Rank by capability, speed and cost")].concat(section.modelNames.map(name =>
+                    name === section.recommendedRouter ? i18n("%1 (recommended)", name) : name))
+                currentIndex: section.modelNames.indexOf(section.routerName) + 1
+                onActivated: index => section.useRouter(section.modelNames[index - 1] || "")
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                visible: section.automatic && !!section.recommendedRouter
+                text: i18n("Recommended on this computer: %1. Tool use verified. %2.",
+                           section.recommendedRouter, section.timing(section.models[section.recommendedRouter]?.routing_profile))
+            }
+            SetupButton {
+                visible: section.automatic && !!section.recommendedRouter && section.recommendedRouter !== section.routerName
+                accent: section.accent
+                nativeLook: !(section.page.settings?.ui?.robot_mascot ?? true)
+                text: i18n("Use recommended router")
+                onClicked: section.useRouter(section.recommendedRouter)
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                visible: section.automatic
+                text: i18n("Choose a small, fast model with tool support. It can search your library or the web, open apps and create tasks itself. For harder questions it can send the conversation to a model you have connected.")
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                visible: !section.routerName
+                text: section.order.length === 1
+                    ? i18n("Add a second model to let a quick model start the answer and pass longer tasks to it.")
+                    : i18n("Each model gets its own turn. One step is one reply from that model, which can ask for several tools at once. If it gives a final answer, the task ends.")
+            }
             Repeater {
                 model: section.order
 
@@ -269,7 +364,7 @@ ColumnLayout {
 
                                 QQC2.Label {
                                     Layout.fillWidth: true
-                                    text: row.modelData
+                                    text: row.modelData === section.routerName ? i18n("%1 · Everyday assistant", row.modelData) : row.modelData
                                     elide: Text.ElideMiddle
                                     font.weight: row.index === 0 ? Font.Bold : Font.Normal
                                 }
@@ -283,7 +378,7 @@ ColumnLayout {
                                         : (row.local ? i18n("On this computer, port %1", (row.entry.base_url.match(/:(\d+)(?:\/|$)/) || ["", "?"])[1])
                                                      : i18n("Online at %1", section.hostOf(row.entry.base_url)))
                                           + (row.entry.vision ? i18n(" · reads pictures") : "")
-                                          + (row.entry.hand_over_long ? i18n(" · hands long requests on") : "")
+
                                 }
                                 QQC2.Label {
                                     Layout.fillWidth: true
@@ -293,7 +388,7 @@ ColumnLayout {
                                     readonly property var profile: row.entry?.routing_profile
                                     readonly property real rate: (4 * (row.entry?.input_price || 0) + (row.entry?.output_price || 0)) / 5
                                     text: [
-                                        profile?.answer_failed ? i18n("Reply test failed") : profile?.reply_ms ? i18n("%1 s test reply", (profile.reply_ms / 1000).toFixed(2)) : i18n("Speed untested"),
+                                        profile?.answer_failed ? i18n("Reply test failed") : section.timing(profile),
                                         profile?.tools === "verified" ? i18n("Tools verified") : profile?.tools === "limited" ? i18n("Tools limited") : i18n("Tools unverified"),
                                         rate > 0 ? i18n("$%1 / million tokens (blended)", Number(rate.toFixed(4))) :
                                             row.local || row.entry?.free_to_use ? i18n("No token charge") : i18n("Price unknown")
@@ -308,7 +403,7 @@ ColumnLayout {
                             spacing: Kirigami.Units.smallSpacing
 
                             ThemedControls.ToolButton {
-                                visible: !section.automatic
+                                visible: !section.automatic && !section.routerName
                                 icon.name: "arrow-up"
                                 text: i18n("Ask %1 earlier", row.modelData)
                                 display: QQC2.AbstractButton.IconOnly
@@ -321,7 +416,7 @@ ColumnLayout {
                             }
 
                             ThemedControls.ToolButton {
-                                visible: !section.automatic
+                                visible: !section.automatic && !section.routerName
                                 icon.name: "arrow-down"
                                 text: i18n("Ask %1 later", row.modelData)
                                 display: QQC2.AbstractButton.IconOnly
@@ -357,12 +452,34 @@ ColumnLayout {
                                 text: i18n("Remove %1", row.modelData)
                                 display: QQC2.AbstractButton.IconOnly
                                 AssistantToolTip {
-                                    text: i18n("Remove this AI")
+                                    text: i18n("Remove from Happy Bot and keep its downloaded files")
                                     visible: parent.hovered
                                 }
                                 onClicked: section.remove(row.modelData)
                             }
                         }
+                    }
+
+                    SetupCheckBox {
+                        visible: !section.routerName
+                        objectName: "modelHandoff-" + row.modelData
+                        text: i18n("Hand off after four unfinished steps")
+                        Accessible.name: i18n("Hand longer tasks from %1 to the next model", row.modelData)
+                        checked: row.entry?.hand_over_long ?? false
+                        onToggled: section.page.save(settings => { settings.models[row.modelData].hand_over_long = checked; })
+                    }
+
+                    QQC2.Label {
+                        visible: !section.routerName
+                        objectName: "handoffRoute-" + row.modelData
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font: Kirigami.Theme.smallFont
+                        text: section.order.length === 1 || (!section.automatic && row.index === section.order.length - 1)
+                            ? i18n("Last available model in this order. It uses the normal step limit.")
+                            : !row.entry?.hand_over_long ? i18n("Uses the normal step limit. Reaching it ends the task here.")
+                            : section.automatic ? i18n("If work remains, the next available model in this request’s ranking continues with the results so far.")
+                            : i18n("If work remains, %1 is next in line. An unavailable model is skipped.", section.order[row.index + 1])
                     }
 
                     // This model's own settings, under its row: the context size for a model on Happy Bot's
@@ -388,6 +505,8 @@ ColumnLayout {
                                 page: section.page
                                 name: row.modelData
                                 online: !row.local && row.entry?.own_server !== true
+                                showHandoff: false
+                                showRoutingHint: !section.guided && !!section.routerName && section.routerName !== row.modelData
                                 engine: rowEngine.available
                                 ownServer: row.entry?.own_server === true
                                 spent: section.costs[row.modelData]?.cost > 0 ? Number(section.costs[row.modelData].cost).toFixed(2) : ""
@@ -424,8 +543,39 @@ ColumnLayout {
         }
     }
     Loader {
+        id: simpleForm
+        active: section.simpleSetup
+        visible: active
         Layout.fillWidth: true
-        active: !section.guided && section.order.length > 0
+        sourceComponent: SimpleChatSetup {
+            setup: section
+            accent: section.accent
+            nativeLook: !(section.page.settings?.ui?.robot_mascot ?? true)
+        }
+    }
+    QQC2.Label {
+        objectName: "chatHardwareSummary"
+        Layout.fillWidth: true
+        visible: section.guided && (section.adding === "" || section.adding === "download") && text.length > 0
+        wrapMode: Text.Wrap
+        text: {
+            const info = section.options;
+            if (!info) return "";
+            const parts = [];
+            if (info.threads > 0) parts.push(i18n("%1 CPU threads", info.threads));
+            if (info.available_gib != null) parts.push(i18n("%1 GiB RAM available", info.available_gib));
+            if (info.gpu_name && info.gpu_budget_gib > 0)
+                parts.push(info.shared_budget
+                    ? i18n("%1 with %2 GiB of usable shared memory", info.gpu_name, info.gpu_budget_gib)
+                    : i18n("%1 with %2 GiB of usable GPU memory", info.gpu_name, info.gpu_budget_gib));
+            if (info.disk_free_gib != null) parts.push(i18n("%1 GiB free on the download drive", info.disk_free_gib));
+            return parts.length ? i18n("Checked this computer: %1", parts.join(" · ")) : "";
+        }
+    }
+    Loader {
+        objectName: "wizardYourModels"
+        Layout.fillWidth: true
+        active: !section.simpleSetup && section.order.length > 0 && (!section.guided || section.adding === "")
         visible: active
         sourceComponent: yourModels
     }
@@ -434,6 +584,7 @@ ColumnLayout {
         appearance: section.page.settings?.ui
         Layout.fillWidth: true
         embedded: section.guided
+        visible: !section.simpleSetup
         title: i18n("Add a model")
         iconName: "list-add"
         description: section.order.length === 0
@@ -447,8 +598,39 @@ ColumnLayout {
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: section.activeName ? i18n("Current model: %1", section.activeName) : i18n("Where should your chats run?")
+                text: section.routerName ? i18n("Chat router: %1", section.routerName)
+                    : section.activeName ? i18n("Current model: %1", section.activeName) : i18n("Start with a small model that can use tools. Once connected, you can choose it as your chat router and add models for harder questions.")
                 font.weight: Font.DemiBold
+            }
+            QQC2.Label {
+                visible: !!section.active
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: section.timing(section.models[section.routerName || section.activeName]?.routing_profile)
+            }
+            SetupChoice {
+                objectName: "downloadRecommendedRouter"
+                visible: !section.localOnly && !section.recommendedRouter && !!section.routerDownload
+                enabled: !section.setupBusy
+                readonly property bool downloaded: section.routerDownload?.downloaded === true
+                text: downloaded ? i18n("Use downloaded router") : i18n("Download recommended router")
+                hint: (downloaded ? i18n("%1 is downloaded.", section.routerDownload.model)
+                                  : i18n("%1 hasn’t been downloaded. Download size: %2 GB.",
+                                         section.routerDownload?.model || "", section.routerDownload?.download_gb || 0))
+                    + " " + (section.routerDownload?.use_gpu
+                        ? i18n("Fits in about %1 GiB of GPU memory.", section.routerDownload.memory_gib)
+                        : i18n("Fits in about %1 GiB of system RAM.", section.routerDownload?.memory_gib || 0))
+                    + " " + i18n("Setup tests its tools before using it as your router.")
+                symbol: downloaded ? "dialog-ok" : "download"
+                accent: section.accent
+                nativeLook: !(section.page.settings?.ui?.robot_mascot ?? true)
+                onClicked: {
+                    section.adding = "download";
+                    section.selectedModel = section.routerDownload.model;
+                    section.routerSetupModel = section.selectedModel;
+                    section.starterJob = {state:"working", message:i18n("Setting up the recommended router…")};
+                    section.starterRequest("POST", "/models/starter", {model:section.routerDownload.model, router:true});
+                }
             }
             SetupChoice {
                 objectName: "setupChatDownload"
@@ -458,7 +640,7 @@ ColumnLayout {
                 symbol: "download"
                 accent: section.accent
                 nativeLook: !(section.page.settings?.ui?.robot_mascot ?? true)
-                onClicked: section.adding = "download"
+                onClicked: { section.routerSetupModel = ""; section.adding = "download"; }
             }
             SetupChoice {
                 objectName: "setupChatOnline"
@@ -524,11 +706,25 @@ ColumnLayout {
                     ? i18n("Graphics: %1 can access shared system RAM. A compatible model server can use it for acceleration.", section.options.gpu_name)
                     : i18n("Graphics: %1. A compatible model server can use it for acceleration.", section.options?.gpu_name || "")
             }
+            SetupChoice {
+                objectName: "starterSpeedChoice"
+                visible: section.guided && !!section.options?.quick
+                enabled: !section.installingStarter
+                readonly property bool usingQuick: section.starterChat?.model === section.options?.quick?.model
+                text: usingQuick ? i18n("Use the general-purpose model") : i18n("Try a smaller model for quicker replies")
+                hint: usingQuick ? i18n("%1 · For more demanding questions", section.options?.chat?.model || "")
+                                 : i18n("%1 · %2 GB download. A smaller model can start sooner, but may struggle with complex requests.",
+                                        section.options?.quick?.model || "", section.options?.quick?.download_gb || 0)
+                symbol: "speedometer"
+                accent: section.accent
+                nativeLook: !(section.page.settings?.ui?.robot_mascot ?? true)
+                onClicked: section.selectedModel = usingQuick ? section.options.chat.model : section.options.quick.model
+            }
             SetupCheckBox {
                 id: moreChoices
                 objectName: "otherStarterChoices"
                 visible: section.guided && (section.fittingModels.length > 1 || (!!section.options?.lighter || !!section.options?.picture) && !section.fittingModels.length)
-                text: i18n("Other model options")
+                text: i18n("Browse all models that fit")
             }
             SetupCheckBox {
                 id: smaller
@@ -557,7 +753,7 @@ ColumnLayout {
             }
             QQC2.Label {
                 visible: section.guided
-                text: section.starterChat?.model === section.options?.chat?.model ? i18n("Recommended for this computer") : i18n("Your selection")
+                text: section.starterChat?.model === section.options?.chat?.model ? i18n("General-purpose choice for this computer") : i18n("Your selection")
                 font: Kirigami.Theme.smallFont
             }
             QQC2.Label {
@@ -595,6 +791,15 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 text: i18n("Replies run on this computer without an account or usage fees. Allow about %1 GiB of memory for the model. Setup contacts Ollama for the weights.", section.starterChat?.memory_gib || 0)
                     + (section.options?.engine_download_gb > 0 ? " " + i18n("The local engine adds a %1 GB download from GitHub.", section.options.engine_download_gb) : "")
+            }
+            QQC2.Label {
+                objectName: "starterHardwareFit"
+                Layout.fillWidth: true
+                visible: section.guided && !!section.starterChat
+                wrapMode: Text.Wrap
+                text: section.starterChat?.use_gpu
+                    ? i18n("Estimated to fit the %1 GiB available to your GPU. Loading the model and reading the desktop tools can delay the first words of a new chat.", section.options?.gpu_budget_gib ?? "—")
+                    : i18n("Estimated to fit the %1 GiB of available RAM for CPU use. A smaller model generally loads sooner. Setup measures the wait for the first words.", section.options?.available_gib ?? "—")
             }
             // What the recommended or selected model can do, and what no model here does.
             QQC2.Label {
@@ -641,7 +846,9 @@ ColumnLayout {
                 text: section.guided ? i18n("Download and set up") : i18n("Set up local chat")
                 onClicked: {
                     section.starterJob = {state:"working", message:i18n("Starting setup…")};
-                    section.starterRequest("POST", "/models/starter", {model:section.starterChat.model});
+                    const body = {model:section.starterChat.model};
+                    if (section.routerSetupModel === body.model) body.router = true;
+                    section.starterRequest("POST", "/models/starter", body);
                 }
             }
             QQC2.Label {
@@ -807,7 +1014,7 @@ ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
 
             QQC2.Label {
-                visible: !section.automatic
+                visible: !section.automatic && !section.routerName
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: i18n("The default model is the first one Happy Bot tries when you haven’t chosen a model for the chat.")
@@ -871,7 +1078,7 @@ ColumnLayout {
                             }
 
                             ThemedControls.Button {
-                                visible: !section.automatic
+                                visible: !section.automatic && !section.routerName
                                 objectName: "defaultModelButton"
                                 text: offer.isDefault ? i18n("Default model")
                                     : offer.configuredName ? i18n("Make default") : i18n("Add as default")
@@ -932,13 +1139,5 @@ ColumnLayout {
             type: section.testPassed ? Kirigami.MessageType.Positive : Kirigami.MessageType.Warning
             text: section.testResult
         }
-    }
-    Loader {
-        objectName: "wizardYourModels"
-        Layout.fillWidth: true
-        Layout.topMargin: Kirigami.Units.largeSpacing
-        active: section.guided && section.adding === "" && section.order.length > 0
-        visible: active
-        sourceComponent: yourModels
     }
 }

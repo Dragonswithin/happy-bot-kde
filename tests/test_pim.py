@@ -300,6 +300,25 @@ class MailTest(unittest.TestCase):
         self.assertNotIn("x", text.split("\n\n", 1)[1].replace("broken", ""))  # the script is dropped
         self.assertTrue(all(FakeImap.readonly))
 
+    def test_read_only_setup_uses_only_imap_and_revokes_write_tools(self):
+        server = SimpleNamespace(settings=self.settings, mutate_settings=lambda change: change(self.settings),
+                                 radicale_job=pim_routes.RadicaleJob())
+        body = {"imap_host": "imap.example.org", "user": "ken@example.org", "read_only": True, "smtp_host": ""}
+        with mock.patch.object(mail_client, "_smtp", side_effect=AssertionError("unexpected SMTP connection")):
+            self.assertEqual(pim_routes.mail_check(server, {}, body)[0], 200)
+            status, view = pim_routes.mail_save(server, {}, body)
+            self.assertEqual(status, 200)
+            self.assertTrue(view["mail"]["read_only"])
+            self.assertTrue(view["mail"]["ready"])
+            available = {tool.name for tool in pim_tools.pim_tools(lambda: self.settings)}
+            self.assertEqual(available, {"list_mail", "read_mail"})
+            for name in ("draft_mail", "send_mail"):
+                with self.assertRaisesRegex(ToolFailure, "read-only"):
+                    self.tools[name].handler({"to": ["sam@example.org"], "text": "Hi"})
+            self.assertIn("Heater", self.tools["list_mail"].handler({}))
+            self.assertTrue(all(FakeImap.readonly))
+        self.assertEqual(pim_routes.mail_save(server, {}, {**body, "read_only": False})[0], 400)
+
     def test_a_reply_draft_stays_in_its_thread_and_sending_shows_the_exact_message(self):
         drafted = self.tools["draft_mail"].handler({"reply_to": "1", "text": "I'll call a plumber."})
         self.assertIn("Saved a draft to Sam <sam@example.org> in Drafts: Re: Heater", drafted)

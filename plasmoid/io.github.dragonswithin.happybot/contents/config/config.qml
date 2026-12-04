@@ -15,10 +15,9 @@ import org.kde.plasma.plasmoid
  * the copy:
  *
  * - The app: Setup (ConfigSetup.qml: which features are set up, each opening
- *   the setup wizard on its step, since chat models, voice typing, read
- *   aloud, file search, web search and the offline library are set up and
- *   managed only there; and the setup check), Sounds, Appearance
- *   (ConfigAppearance.qml: the mascot, the hotkey, the floating Happy Bot,
+ *   the setup wizard on its step, and the setup check), Chat Models
+ *   (model order, handoff, discovery and connections), Sounds, Appearance
+ *   (ConfigAppearance.qml: the mascot, the floating Happy Bot,
  *   the popup's size, and the panel widget's icon or search bar and its
  *   width), and the pages for the app's other preferences that the daemon
  *   stores (src/happy_bot/settings.py, each loaded and saved at once through
@@ -41,15 +40,33 @@ ConfigModel {
         source: pages.app ? "ConfigSetup.qml" : "ConfigPanel.qml"
     }
     ConfigCategory {
+        name: i18n("Chat Models")
+        icon: "view-list-details"
+        source: "ConfigChatModels.qml"
+        visible: pages.app
+    }
+    ConfigCategory {
         name: i18n("Sounds")
         icon: "preferences-desktop-sound"
         source: "ConfigSounds.qml"
         visible: pages.app
     }
     ConfigCategory {
+        name: i18n("Notifications")
+        icon: "preferences-desktop-notification"
+        source: "ConfigNotifications.qml"
+        visible: pages.app
+    }
+    ConfigCategory {
         name: i18n("Appearance")
         icon: "preferences-desktop-theme"
         source: "ConfigAppearance.qml"
+        visible: pages.app
+    }
+    ConfigCategory {
+        name: i18n("Keyboard Shortcuts")
+        icon: "preferences-desktop-keyboard"
+        source: "ConfigKeyboardShortcuts.qml"
         visible: pages.app
     }
     ConfigCategory {

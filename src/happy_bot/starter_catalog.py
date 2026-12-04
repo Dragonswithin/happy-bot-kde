@@ -69,6 +69,8 @@ def checked(document):
         if not isinstance(tag, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", tag) or tag in seen:
             raise ValueError("Invalid model tag")
         seen.add(tag)
+        if type(entry.get("harder_questions", False)) is not bool:
+            raise ValueError("Invalid harder questions capability")
         for key, maximum in (("download_gb", 1024), ("memory_gib", 2048)):
             value = entry.get(key)
             if type(value) not in (int, float) or not 0 < value <= maximum:

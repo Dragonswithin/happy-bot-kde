@@ -40,7 +40,7 @@ KCM.SimpleKCM {
 
     SettingsSection {
         title: i18n("Panel widget")
-        iconName: "preferences-desktop-plasma"
+        iconName: "view-split-left-right"
         description: i18n("Choose an icon or a search bar for this panel in Happy Bot’s Appearance settings.")
 
         ThemedControls.Button {

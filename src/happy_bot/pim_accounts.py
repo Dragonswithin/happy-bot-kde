@@ -31,7 +31,7 @@ SECURITY = ("ssl", "starttls")
 DEFAULTS: dict[str, Any] = {
     "dav": {"url": "", "user": "", "password": "", "calendars": [], "address_books": [], "default_calendar": "",
             "certificate": ""},
-    "mail": {"address": "", "imap_host": "", "imap_port": 993, "imap_security": "ssl", "smtp_host": "",
+    "mail": {"read_only": False, "address": "", "imap_host": "", "imap_port": 993, "imap_security": "ssl", "smtp_host": "",
              "smtp_port": 465, "smtp_security": "ssl", "user": "", "password": "", "drafts_folder": ""},
 }
 
@@ -89,6 +89,9 @@ def validate_pim(raw: Any) -> dict[str, Any]:
         raise PimError("pim.dav.default_calendar must be one of the chosen calendars")
     mail = {key: _text(mail_raw[key], f"pim.mail.{key}", 500 if key == "password" else 300)
             for key in ("address", "imap_host", "smtp_host", "user", "password", "drafts_folder")}
+    if not isinstance(mail_raw["read_only"], bool):
+        raise PimError("pim.mail.read_only must be true or false")
+    mail["read_only"] = mail_raw["read_only"]
     for key in ("imap", "smtp"):
         mail[f"{key}_port"] = _port(mail_raw[f"{key}_port"], f"pim.mail.{key}_port")
         if mail_raw[f"{key}_security"] not in SECURITY:

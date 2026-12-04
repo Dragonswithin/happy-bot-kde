@@ -107,7 +107,9 @@ ColumnLayout {
         case "tasks": return { id, label: i18n("Tasks"), icon: Look.actionIcon(id, welcome.nativeLook) };
         case "pictures": return { id, label: i18n("Make a picture"), icon: Look.actionIcon(id, welcome.nativeLook) };
         case "system": return { id, label: i18n("System info"), icon: Look.actionIcon(id, welcome.nativeLook) };
-        case "fix": return { id, label: i18n("Fix selected text"), icon: Look.actionIcon(id, welcome.nativeLook) };
+        case "fix": return { id, label: i18n("Rewrite selected text"),
+            description: i18n("Fix grammar, shorten, translate, or explain text you highlight in another app."),
+            icon: Look.actionIcon(id, welcome.nativeLook) };
         // An extra card with Happy Bot's picture, off unless added; it does nothing yet (the maintainer,
         // 2026-11-30).
         case "mascot": return { id, label: "", name: i18n("Happy Bot"), mascot: true };

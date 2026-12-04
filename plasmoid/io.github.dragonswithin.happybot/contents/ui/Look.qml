@@ -74,12 +74,18 @@ QtObject {
         return useRobotMascot ? robotDesign(style).accent : desktopAccent;
     }
 
+    function iconInk(foreground: color, accent: color): color {
+        return Qt.tint(foreground, Qt.alpha(accent, 0.40));
+    }
+
     // Home and the page opened from it share the same action symbol.
     function actionIcon(id: string, nativeLook: bool): string {
         const desktopIcons = {
-            files: "folder-open-symbolic", web: "globe", calculate: "formula-symbolic",
-            help: "help-contents", calendar: "view-calendar", quick: "configure", tasks: "view-task",
-            system: "speedometer", pictures: "draw-brush", fix: "document-edit"
+            files: "folder-open-symbolic", web: "globe-symbolic", calculate: "formula-symbolic",
+            help: "help-contents-symbolic", calendar: "view-calendar-symbolic", quick: "configure-symbolic", tasks: "view-task-symbolic",
+            system: "speedometer-symbolic", pictures: "draw-brush-symbolic", fix: "document-edit-symbolic",
+            "conversations-show": "sidebar-collapse-left-symbolic",
+            "conversations-hide": "sidebar-expand-left-symbolic"
         };
         return nativeLook ? desktopIcons[id] : Qt.resolvedUrl("../images/actions/" + id + ".svg").toString();
     }

@@ -83,8 +83,7 @@ Item {
             verify(view.height <= view.fitLimit);
         }
 
-        // The open conversation list runs the window's whole height with only a small gap of the window's colour all
-        // round and round corners (the maintainer, 2026-11-30); the title, the field and Back move right of it.
+        // The drawer follows the window frame on three sides. Its right edge meets the page boundary.
         function test_the_open_list_runs_the_windows_height_data() {
             return [{tag: "start screen, field at the top", chat: false, fieldAtBottom: false},
                     {tag: "start screen, field at the bottom", chat: false, fieldAtBottom: true},
@@ -105,7 +104,7 @@ Item {
             tryVerify(() => Math.round(drawer.mapToItem(view, 0, drawer.height).y) === Math.round(view.height - edge));
             compare(Math.round(bottomRight.x), view.sidebarShownWidth);
             compare(drawer.radius, view.drawerRadius);
-            verify(view.drawerRadius >= Kirigami.Units.cornerRadius * 2);
+            compare(drawer.radius + edge, view.radius);
             // Nothing else sits over it.
             const heading = findChild(view, "viewHeading");
             verify(heading.mapToItem(view, 0, 0).x > view.sidebarShownWidth);

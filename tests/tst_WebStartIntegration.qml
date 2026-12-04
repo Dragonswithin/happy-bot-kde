@@ -80,6 +80,14 @@ Item {
             const finish = findChild(view, "finishFirstRunSetup");
             verify(finish.visible && !finish.enabled);  // always there, greyed out until something is set up
             function choose(id) { findChild(view, "setupChoice-" + id).clicked(); }
+            choose("pim");
+            latest("/pim").success({dav:{ready:false}, mail:{ready:false}, radicale:{set_up:false}});
+            findChild(view, "mailChange").clicked();
+            const mailAccess = findChild(view, "readOnlyMail");
+            verify(mailAccess.visible && mailAccess.checked);
+            compare(mailAccess.nativeLook, !theme.mascot);
+            verify(!findChild(view, "smtpHost").visible);
+            back.clicked();
             choose("library");
             latest("/library").success({set_up:false, archives:[], books:[], missing:[], download:{state:"idle"}});
             back.clicked();
@@ -314,53 +322,103 @@ Item {
             compare(stepCard.title, "What would you like to set up?");
             compare(findChild(view, "setupChoice-speech").hint, "Set up");
             choose("chat");
-            latest("/setup/options").success({catalog_due:true, chat:{model:"old"}});
+            latest("/setup/options").success({catalog_due:true, chat:{model:"old"}, threads:8, available_gib:20});
+            const hardware = findChild(view, "chatHardwareSummary");
+            verify(hardware.visible && hardware.text.includes("8 CPU threads") && hardware.text.includes("20 GiB RAM"));
             const refresh = latest("/setup/options/refresh");
             compare(refresh.body.force, false);
-            refresh.success({chat:{model:"example", memory_gib:4, download_gb:2}});
+            const general = {model:"example", harder_questions:true, vision:true, memory_gib:8, download_gb:4, use_gpu:true};
+            const light = {model:"small", memory_gib:4, download_gb:1, use_gpu:true};
+            refresh.success({chat:general, quick:light, fitting_models:[general, light, {model:"another", harder_questions:true, download_gb:5, memory_gib:10}], gpu_name:"Integrated graphics", shared_budget:true, gpu_budget_gib:12});
+            verify(hardware.text.includes("12 GiB of usable shared memory"));
             verify(!findChild(view, "installLocalStarter").visible);
-            findChild(view, "setupChatDownload").clicked();
-            const install = findChild(view, "installLocalStarter");
-            tryVerify(() => install.visible && install.height > 0 && install.width > 0);
-            compare(back.nativeLook, !theme.mascot);
+            const install = findChild(view, "simpleLocalSetup");
+            tryVerify(() => install.visible && install.width > 0);
             compare(install.nativeLook, !theme.mascot);
-            compare(back.accent, view.accent);
             compare(install.accent, view.accent);
-            if (theme.mascot) {
-                compare(install.background.color, view.accent);
-                compare(back.background, back.mascotSurface);
-            } else {
-                verify(install.background !== install.mascotSurface && back.background !== back.mascotSurface);
-            }
-            waitForRendering(install);
-            mouseClick(install);
+            verify(!findChild(view, "setupChatOnline").visible);
+            verify(!findChild(view, "wizardYourModels").active);
+            const browse = findChild(view, "browseChatModels");
+            tryVerify(() => browse.visible && !findChild(view, "modelBrowserSearch"));
+            browse.forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            back.clicked();
+            tryVerify(() => browse.visible && !findChild(view, "modelBrowserSearch"));
+            browse.clicked();
+            const search = findChild(view, "modelBrowserSearch");
+            const purpose = findChild(view, "modelBrowserPurpose");
+            const order = findChild(view, "modelBrowserOrder");
+            verify(search.visible && install.visible);
+            search.text = "missing";
+            verify(!findChild(view, "browseModel-example"));
+            search.text = "EXAM";
+            verify(findChild(view, "browseModel-example").visible);
+            search.text = "";
+            order.currentIndex = 1;
+            compare(order.parent.matches[0].model, "small");
+            purpose.currentIndex = 3;
+            compare(order.parent.matches.length, 2);
+            verify(findChild(view, "browseModel-example").text.includes("recommended"));
+            verify(findChild(view, "browseModel-another").visible);
+            verify(!findChild(view, "browseModel-small"));
+            purpose.currentIndex = 2;
+            verify(!findChild(view, "browseModel-small"));
+            latest("/settings").success({settings:Object.assign({}, settings, {ui:Object.assign({}, settings.ui, {robot_mascot:!theme.mascot})})});
+            const result = findChild(view, "browseModel-example");
+            compare(result.nativeLook, theme.mascot);
+            result.forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            verify(install.text.includes("selected") && install.hint.includes("example"));
+            install.clicked();
             compare(latest("/models/starter").body.model, "example");
+            verify(latest("/models/starter").body.router);
+            latest("/models/starter").failure({error:"Interrupted"});
+            findChild(view, "restoreRecommendedModel").clicked();
+            verify(install.text.includes("recommended"));
+            compare(install.nativeLook, theme.mascot);
+            install.forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            compare(latest("/models/starter").body.model, "small");
+            verify(latest("/models/starter").body.router);
             verify(!back.enabled);
             latest("/models/starter").failure({error:"Download interrupted"});
-            verify(back.enabled);
-            verify(!findChild(view, "setupChatOnline").visible);
-            back.clicked();
-            findChild(view, "setupChatOnline").clicked();
-            latest("/models/presets").success({presets:[{id:"example", title:"Example", models:[{id:"chat", label:"Chat"}],
-                description:"", privacy:"", key_steps:"", key_url:"", base_url:"https://example.org"}]});
-            const provider = findChild(view, "onlineProvider-example");
-            const key = findChild(view, "onlineProviderKey");
-            const pick = findChild(view, "onlineChooseModel");
-            const add = findChild(view, "onlineAddModel");
-            verify(provider.visible && !key.visible && !add.visible);
-            provider.clicked();
-            verify(!provider.visible && key.visible && !pick.enabled && !add.visible);
-            key.text = "example";
-            pick.clicked();
-            verify(!key.visible && add.visible && add.enabled);
-            back.clicked();
-            verify(key.visible);
-            back.clicked();
-            verify(provider.visible);
-            back.clicked();
-            findChild(view, "setupChatExisting").clicked();
-            latest("/models/discover").success({services:[]});
-            back.clicked();
+            compare(findChild(view, "simpleSetupProgress").text, "Download interrupted");
+            verify(back.enabled && install.visible);
+            install.clicked();
+            latest("/models/starter").success({state:"done"});
+            latest("/settings").success({settings:Object.assign({}, settings, {
+                models:{everyday:{model:"small", chat_router:true, base_url:"http://localhost:11434/v1"}},
+                active_model:"everyday", model_order:["everyday"]})});
+            tryVerify(() => install.visible && install.text.includes("stronger"));
+            install.clicked();
+            compare(latest("/models/starter").body.model, "example");
+            verify(latest("/models/starter").body.specialist);
+            latest("/models/starter").success({state:"done"});
+            latest("/settings").success({settings:Object.assign({}, settings, {
+                models:{everyday:{model:"small", chat_router:true, base_url:"http://localhost:11434/v1"},
+                        helper:{model:"example", base_url:"http://localhost:11434/v1"}},
+                active_model:"everyday", model_order:["everyday","helper"]})});
+            verify(!install.visible);
+            const installed = {model:"small", source:"managed", size:1000000000, digest:"123", deletable:true, router:true};
+            latest("/models/installed").success({models:[installed, {model:"outside-catalog", source:"managed", digest:"abc", deletable:true}]});
+            const remove = findChild(view, "deleteInstalled-outside-catalog");
+            verify(remove.visible);
+            remove.clicked();
+            const keep = findChild(view, "keepInstalled-outside-catalog");
+            verify(keep.visible);
+            keep.clicked();
+            compare(requestsAt("/models/installed/delete").length, 0);
+            remove.clicked();
+            latest("/settings").success({settings:Object.assign({}, settings, {ui:Object.assign({}, settings.ui, {robot_mascot:!theme.mascot})})});
+            const confirm = findChild(view, "confirmDelete-outside-catalog");
+            verify(confirm.visible);
+            confirm.forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            compare(latest("/models/installed/delete").body.digest, "abc");
+            compare(latest("/models/installed/delete").body.source, "managed");
+            latest("/models/installed/delete").success({chat_ready:true});
+            latest("/models/installed").success({models:[installed]});
+            verify(findChild(view, "deleteInstalled-small").visible);
             back.clicked();
             choose("files");
             compare(latest("/search/choices").body.role, "file_search");
@@ -519,7 +577,7 @@ Item {
                 compare(stepCard.title, "Web search");
                 const settings = {agent:{}, ui:Object.assign({}, session.ui, {search_bookmarks:true}), voice:{},
                                   models:{lab:{provider:"openai_compatible", base_url:"http://192.168.1.50:11434/v1", model:"qwen3:14b"}},
-                                  model_order:["lab"], auto_rank_models:false,
+                                  model_order:["lab"], auto_rank_models:true,
                                   roles:{web_search:{server:"web", tool:"search"}, file_search:{server:"files", tool:"find"}}};
                 latest("/settings").success({settings});
                 const shown = name => findVisible(stepCard, item => item.objectName === name);
@@ -531,7 +589,9 @@ Item {
                 verify(shown("turnOff-file_search"));
                 findChild(view, "firstRunBack").clicked();
                 findChild(view, "setupChoice-chat").clicked();
-                verify(shown("wizardYourModels"));
+                verify(!shown("wizardYourModels"));
+                verify(!shown("chatRouterPicker"));
+                verify(findVisible(stepCard, item => item.text === "Chat is ready"));
             } finally {
                 view.firstRunWizardOpen = false;
                 view.setupStep = "";

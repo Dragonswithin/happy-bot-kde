@@ -268,10 +268,29 @@ Item {
             page.sent = [];
             const button = findChild(view, "startTile-fix");
             tryVerify(() => button && button.visible && button.width > 0);
+            compare(button.text, "Rewrite selected text");
+            verify(button.Accessible.description.includes("highlight in another app"));
             mouseClick(button);
             tryVerify(() => page.sent.indexOf("/selection?fresh=1") >= 0);
             verify(view.fixVisible);
-            session.selectionFix.stop();
+            const mascot = view.useRobotMascot;
+            const ui = session.ui;
+            try {
+                session.ui = Object.assign({}, ui, {robot_style: "orbit"});
+                view.useRobotMascot = true;
+                const grammar = find(view, item => item.text === "Fix grammar" && item.visible);
+                verify(!!grammar);
+                view.useRobotMascot = false;
+                mouseClick(grammar);
+                verify(page.sent.includes("/selection/rewrite"));
+                session.selectionFix.fixing = {text: ""};
+                tryVerify(() => !!find(view, item => item.visible && typeof item.text === "string"
+                    && item.text.startsWith("Highlight a sentence in another app")));
+            } finally {
+                view.useRobotMascot = mascot;
+                session.ui = ui;
+                session.selectionFix.stop();
+            }
         }
     }
 }

@@ -16,10 +16,11 @@ Errors are ``{"ok": false, "error", "code": "invalid"}``.
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import system_monitor
+from . import smart_access, system_monitor
 from .permissions import append_audit
 
 if TYPE_CHECKING:
@@ -29,7 +30,30 @@ Reply = tuple[int, dict[str, Any]]
 
 
 def overview(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
-    return 200, {"ok": True, **system_monitor.overview(server.system_history)}
+    return 200, {"ok": True, **system_monitor.overview(server.system_history), "health": server.hardware_health.latest}
+
+
+def smart_permission(server, query, body) -> Reply:
+    enable = body.get("enable")
+    ids = body.get("drives", [body.get("drive")])
+    if not server.manage_units or type(enable) is not bool or not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+        return 400, {"ok": False, "error": "Choose an available local drive."}
+    inventory = {drive["id"]: drive for drive in server.hardware_health.latest["drives"]}
+    targets = [inventory.get(i) for i in dict.fromkeys(ids)]
+    if any(not d or not d.get("smart_link") for d in targets):
+        return 400, {"ok": False, "error": "The drive list changed. Refresh and try again."}
+    if enable and any(not (d["can_grant"] or d["access_granted"]) for d in targets):
+        return 400, {"ok": False, "error": "SMART readings are already available. Refresh and try again."}
+    changed = []
+    for drive in targets:
+        try:
+            smart_access.change(drive["smart_link"], enable)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            server.hardware_health.refresh_drives()
+            return 409, {"ok": False, "changed": changed, "error": f"{drive.get('label', 'Drive')}: {error}"}
+        changed.append(drive["id"])
+    server.hardware_health.refresh_drives()
+    return 200, {"ok": True, "access_granted": enable, "changed": changed}
 
 
 def programs(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
@@ -56,6 +80,7 @@ def stop(server: "AssistantServer", query: dict[str, list[str]], body: dict[str,
 
 ROUTES: dict[tuple[str, str], Callable[["AssistantServer", dict[str, list[str]], dict[str, Any]], Reply]] = {
     ("GET", "/system/overview"): overview,
+    ("POST", "/system/smart-access"): smart_permission,
     ("GET", "/system/programs"): programs,
     ("POST", "/system/stop"): stop,
 }

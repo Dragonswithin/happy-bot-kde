@@ -41,26 +41,36 @@ QtObject {
 
     component Button: Plasma.Button {
         id: button
+        icon.width: Kirigami.Units.iconSizes.small
+        icon.height: Kirigami.Units.iconSizes.small
+        icon.color: buttonPlate.nativeLook ? "transparent" : Look.iconInk(Kirigami.Theme.textColor, buttonPlate.accent)
         implicitWidth: Math.max(Look.touchTarget, implicitBackgroundWidth + leftInset + rightInset,
                                 implicitContentWidth + leftPadding + rightPadding)
         implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
                                  implicitContentHeight + topPadding + bottomPadding)
-        Plate { control: button }
+        Plate { id: buttonPlate; control: button }
     }
     component ToolButton: Plasma.ToolButton {
         id: tool
+        icon.width: Kirigami.Units.iconSizes.smallMedium
+        icon.height: Kirigami.Units.iconSizes.smallMedium
+        icon.color: toolPlate.nativeLook ? "transparent" : Look.iconInk(Kirigami.Theme.textColor, toolPlate.accent)
         implicitWidth: Math.max(Look.touchTarget, implicitBackgroundWidth + leftInset + rightInset,
                                 implicitContentWidth + leftPadding + rightPadding)
         implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
                                  implicitContentHeight + topPadding + bottomPadding)
-        Plate { control: tool }
+        Plate { id: toolPlate; control: tool }
     }
     component MenuItem: QQC2.MenuItem {
         id: action
+        icon.width: Kirigami.Units.iconSizes.small
+        icon.height: Kirigami.Units.iconSizes.small
+        icon.color: menuPlate.nativeLook ? "transparent" : Look.iconInk(Kirigami.Theme.textColor, menuPlate.accent)
         implicitHeight: Math.max(Look.touchTarget, implicitBackgroundHeight + topInset + bottomInset,
                                  implicitContentHeight + topPadding + bottomPadding,
                                  implicitIndicatorHeight + topPadding + bottomPadding)
         Plate {
+            id: menuPlate
             control: action
             themeOwner: action.menu ?? action.parent
             opacity: action.highlighted || action.hovered || action.down || action.visualFocus ? 1 : 0

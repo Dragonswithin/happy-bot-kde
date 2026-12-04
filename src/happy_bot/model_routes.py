@@ -63,10 +63,25 @@ def starter_options(server, query, body) -> Reply:
     return 200, {**setup_options.options(server.runtime_dir, chat_folder=local_chat_root(server)), "local_setup": server.local_chat_setup.status()}
 
 
+def installed_chat_models(server, query, body) -> Reply:
+    from . import installed_models
+    return 200, {"models": installed_models.inventory(server)}
+
+
+def delete_installed_model(server, query, body) -> Reply:
+    from . import installed_models
+    from .feature_runtime import SetupError
+    try:
+        return 200, installed_models.delete(server, body)
+    except (SetupError, OSError, ValueError, KeyError, TypeError) as error:
+        return _error(400, str(error) or "Could not delete this download.", "delete_failed")
+
+
 def local_starter(server, query, body) -> Reply:
     from .feature_runtime import SetupError
     try:
-        state = server.local_chat_setup.start(server, str(body.get("model") or ""))
+        state = server.local_chat_setup.start(server, str(body.get("model") or ""), router=body.get("router") is True,
+                                              specialist=body.get("specialist") is True)
     except SetupError as error:
         return _error(400, str(error), "setup_failed")
     return 200, {"ok": True, **state}
@@ -213,6 +228,8 @@ def use_model(server: "AssistantServer", query: dict[str, list[str]], body: dict
 
 
 ROUTES: dict[tuple[str, str], Route] = {
+    ("GET", "/models/installed"): installed_chat_models,
+    ("POST", "/models/installed/delete"): delete_installed_model,
     ("GET", "/setup/options"): starter_options,
     ("POST", "/models/starter"): local_starter,
     ("GET", "/models/starter"): starter_status,

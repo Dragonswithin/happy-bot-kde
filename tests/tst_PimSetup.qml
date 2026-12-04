@@ -162,6 +162,15 @@ Item {
         function test_mail_settings_are_found_and_saved() {
             waitForRendering(step);
             mouseClick(findChild(step, "mailChange"));
+            const access = findChild(step, "readOnlyMail");
+            verify(access.checked);
+            verify(!findChild(step, "smtpHost").visible);
+            step.nativeLook = true;
+            compare(access.nativeLook, true);
+            mouseClick(access);
+            verify(findChild(step, "smtpHost").visible);
+            step.nativeLook = false;
+            mouseClick(access);
             findChild(step, "mailAddress").text = "ken@example.org";
             waitForRendering(step);
             mouseClick(findChild(step, "mailGuess"));
@@ -173,7 +182,18 @@ Item {
             const saved = last("/pim/mail");
             compare([saved.imap_host, saved.smtp_security, saved.user, saved.password],
                     ["imap.example.org", "starttls", "ken@example.org", "secret"]);
-            verify(findChild(step, "mailConnected").visible);
+            compare(saved.read_only, true);
+            compare(saved.smtp_host, "");
+            verify(findChild(step, "mailConnected").text.includes("read-only"));
+            waitForRendering(step);
+            mouseClick(findChild(step, "mailChange"));
+            verify(access.checked);
+            mouseClick(access);
+            verify(!findChild(step, "mailSave").enabled);
+            findChild(step, "smtpHost").text = "smtp.example.org";
+            waitForRendering(step);
+            mouseClick(findChild(step, "mailSave"));
+            compare(last("/pim/mail").read_only, false);
         }
 
         function test_the_form_follows_the_look_and_still_works() {

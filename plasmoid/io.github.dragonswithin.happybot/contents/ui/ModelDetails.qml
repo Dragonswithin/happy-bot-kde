@@ -50,6 +50,8 @@ import org.kde.kirigami as Kirigami
 Kirigami.FormLayout {
     id: section
 
+    property bool showHandoff: true
+    property bool showRoutingHint: false
     required property var page
     required property string name
     property string spent: ""
@@ -195,6 +197,18 @@ Kirigami.FormLayout {
         onToggled: section.update("vision", checked)
     }
 
+    ThemedControls.TextField {
+        objectName: "routingHint-" + section.name
+        visible: section.showRoutingHint
+        Kirigami.FormData.label: i18n("Routing hint (optional):")
+        Accessible.name: i18n("Routing hint for %1", section.name)
+        Layout.fillWidth: true
+        placeholderText: i18n("For example, debugging code or comparing long documents")
+        maximumLength: 300
+        text: section.model?.routing_hint || ""
+        onEditingFinished: if (section.showRoutingHint) section.update("routing_hint", text.trim())
+    }
+
     AssistantComboBox {
         objectName: "modelThinking"
         Kirigami.FormData.label: i18n("Thinking:")
@@ -233,6 +247,7 @@ Kirigami.FormLayout {
     }
 
     SetupCheckBox {
+        visible: section.showHandoff
         Kirigami.FormData.label: i18n("Long requests:")
         text: i18n("Hand them to the next AI in the list")
         checked: section.model ? section.model.hand_over_long : false
@@ -245,7 +260,8 @@ Kirigami.FormLayout {
         wrapMode: Text.Wrap
         font: Kirigami.Theme.smallFont
         opacity: 0.7
-        text: i18n("Useful for a quick AI at the top of the list: it answers small requests, and when one needs more than a few steps the next AI finishes it.")
+        visible: section.showHandoff
+        text: i18n("After four model replies that still need tools, the next available model continues with the results so far. Each model has its own handoff setting. The last one uses the normal step limit.")
     }
 
     component Price: ThemedControls.TextField {

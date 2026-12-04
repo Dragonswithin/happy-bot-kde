@@ -12,8 +12,8 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents3
 
 /**
- * "Fix selected text": what ResultsView.qml shows while `session.selectionFix.fixing` is
- * set (the "Fix selected text" shortcut, `AssistantSession.startFixing`).
+ * "Rewrite selected text": what ResultsView.qml shows while `session.selectionFix.fixing` is
+ * set (the "Rewrite selected text" shortcut, `AssistantSession.startFixing`).
  *
  * From top to bottom: the selected text and the application it is in (a
  * few lines, the rest elided); one button per way to change it (Fix
@@ -74,7 +74,7 @@ ColumnLayout {
         wrapMode: Text.Wrap
         opacity: 0.8
         text: card.fixing.loading ? i18n("Reading the selected text…")
-            : i18n("Nothing is selected. Select some text in any application, then press the Fix selected text shortcut again.")
+            : i18n("Highlight a sentence in another app, then open Rewrite selected text from Home or with your shortcut. Happy Bot can fix its grammar, shorten it, translate it, or explain it.")
     }
 
     Flow {
@@ -106,7 +106,7 @@ ColumnLayout {
         wrapMode: Text.Wrap
         font: Kirigami.Theme.smallFont
         opacity: 0.7
-        text: i18n("Or type what to do with it below, for example “make it formal” or “translate into French”, and press Enter.")
+        text: i18n("Choose an action or type an instruction below, such as “make this email friendlier”. You can review the result before using it.")
     }
 
     RowLayout {

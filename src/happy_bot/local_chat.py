@@ -157,6 +157,16 @@ def stop_if_unused(unit_dir, previous, current):
         _systemctl("disable", "--now", UNIT)
 
 
+def model_loaded(endpoint, model):
+    """None means the engine could not report its state."""
+    try:
+        with urlopen(endpoint + "/api/ps", timeout=2) as response:
+            entries = json.load(response)["models"]
+        return any(model in (entry.get("model"), entry.get("name")) for entry in entries)
+    except (ValueError, KeyError, OSError):
+        return None
+
+
 def acceleration(endpoint, model):
     try:
         with urlopen(endpoint + "/api/ps", timeout=2) as response:
@@ -378,15 +388,18 @@ class StarterJob:
         with self.lock:
             return dict(self.state)
 
-    def start(self, server, model):
-        if server.settings["agent"]["local_only"]:
-            raise SetupError("Allow downloads in Privacy first, or choose an existing local model.")
+    def start(self, server, model, *, router=False, specialist=False):
+        if router and specialist:
+            raise SetupError("Choose one role for this model.")
         options = setup_options.options(server.runtime_dir, chat_folder=root(server.settings))
         choice = next((item for item in options["fitting_models"] if item["model"] == model), None)
         if not choice:
             raise SetupError(
                 "This model is no longer suggested for the available memory and disk space. Refresh suggestions."
             )
+        if server.settings["agent"]["local_only"] and not (choice.get("downloaded") and
+                existing_binary(options["amd_engine"], root(server.settings))):
+            raise SetupError("Allow downloads in Privacy first, or choose an existing local model.")
         with self.lock:
             if self.worker and self.worker.is_alive():
                 raise SetupError("Local chat setup is already running.")
@@ -402,16 +415,18 @@ class StarterJob:
             }
             self.worker = threading.Thread(
                 target=copy_context().run,
-                args=(self._run, server, choice, options),
+                args=(self._run, server, choice, options, router, specialist),
                 daemon=True,
                 name="local-chat-setup",
             )
             self.worker.start()
             return self.status()
 
-    def _run(self, server, choice, options):
+    def _run(self, server, choice, options, router=False, specialist=False):
+        offline = server.settings["agent"]["local_only"]
+
         def cancelled():
-            return self.stop.is_set() or server.settings["agent"]["local_only"]
+            return self.stop.is_set() or (server.settings["agent"]["local_only"] and not offline)
 
         def progress(message, done=0, total=0):
             if cancelled():
@@ -426,11 +441,17 @@ class StarterJob:
             progress("Preparing the local chat engine")
             location = root(server.settings)
             fresh = _own_unit(server.unit_dir) is None  # a new engine gets suggested settings; a kept one keeps the user's
-            binary = prepare_engine(options["amd_engine"], progress, location)
+            if offline:
+                binary = existing_binary(options["amd_engine"], location)
+                if not binary or not choice.get("downloaded"):
+                    raise SetupError("The local engine and model must be downloaded before offline setup.")
+            else:
+                binary = prepare_engine(options["amd_engine"], progress, location)
             progress("Starting the local chat engine")
             started = True
             endpoint = engine_service(server.unit_dir, binary, location)
-            pull(endpoint, model, progress, cancelled)
+            if not choice.get("downloaded"):
+                pull(endpoint, model, progress, cancelled)
             # The context size suggested for this model and this computer's memory (local_engine.py);
             # it is the engine's size for every model it runs, and can be changed in the model's settings.
             from . import local_engine
@@ -441,6 +462,8 @@ class StarterJob:
                 keep_alive = planned["suggested_keep_alive"] if fresh else None
             except local_engine.EngineError:
                 pass
+            if specialist and not fresh:
+                context = unit_context(server.unit_dir)
             if context != unit_context(server.unit_dir) or (
                     keep_alive and keep_alive != engine_settings(server.unit_dir)["keep_alive"]):
                 progress("Setting the context size")
@@ -451,8 +474,9 @@ class StarterJob:
                 progress("Saving the tested model")
                 _systemctl("enable", UNIT)
 
+            job = "none" if specialist else "router" if router else "main"
             result = model_setup.use(
-                server, {"model": model, "base_url": endpoint + "/v1", "job": "main"},
+                server, {"model": model, "base_url": endpoint + "/v1", "job": job},
                 before_save=finish, runtime_context=context
             )
             if not result["ok"]:
@@ -461,9 +485,10 @@ class StarterJob:
                        + f" Its context size is {context:,} tokens, suggested for this computer's memory;"
                        " change it in the model's Settings.")
             # Which GPU backend and how many CPU threads the engine needs here (engine_tuning.py), measured once.
-            progress("Tuning the engine to this computer (several minutes)")
+            if not specialist:
+                progress("Tuning the engine to this computer (several minutes)")
             tuning = getattr(server, "engine_tuning", None)
-            found = tuning.run(server) if tuning is not None else None
+            found = tuning.run(server) if tuning is not None and not specialist else None
             if found:
                 from .engine_tuning import summary
                 message += " " + summary(found)

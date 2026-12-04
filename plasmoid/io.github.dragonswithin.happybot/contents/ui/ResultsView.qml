@@ -44,7 +44,7 @@ import "barInput.js" as BarInput
  *   "Make a picture" button): MakePicture.qml, whose "Set up picture
  *   making…" opens the wizard's Image generation step. Back or Escape
  *   returns to the start screen.
- * - FIX while `session.selectionFix.fixing` is set (the "Fix selected text" shortcut):
+ * - FIX while `session.selectionFix.fixing` is set (the "Rewrite selected text" shortcut):
  *   SelectionFixCard.qml, the selected text with its rewrite buttons and
  *   the result. The field then takes an instruction for the text (main.qml),
  *   and Back or Escape ends it.
@@ -60,7 +60,7 @@ import "barInput.js" as BarInput
  *   FirstRunSetup.qml in its place (`firstRunWizardOpen`).
  *
  * The conversations drawer (ConversationDrawer.qml) slides out to the left of the chat when the user
- * presses its handle, a small arrow tab centred on the chat's left edge
+ * presses the conversations button at the start of the title row
  * (`drawerHandle`); the handle, or Escape, slides it back (`toggleDrawer`;
  * `drawerStandIn` catches a second click made without moving the mouse,
  * which Wayland reports at the handle's old place). It stays closed
@@ -185,8 +185,8 @@ AssistantSurface {
             session.saveChatDraft(session.chatParked ? "" : session.conversationId, inputText);
     }
     // Slide the conversations drawer out or back (its handle, `drawerHandle`, and `drawerStandIn`).
-    function toggleDrawer() {
-        const from = drawerHandle.mapToItem(drawerStandIn.parent, 0, 0);
+    function toggleDrawer(button = drawerHandle) {
+        const from = button.mapToItem(drawerStandIn.parent, 0, 0);
         drawerStandIn.x = from.x;
         drawerStandIn.y = from.y;
         drawerStandIn.width = drawerHandle.width;
@@ -242,11 +242,10 @@ AssistantSurface {
     readonly property int sidebarWidth: Kirigami.Units.gridUnit * 15
     // The width the conversation list takes in the window now (its item below), for the windows that keep the
     // chat still while it slides out (PositionedWindow.qml `leftExtra`).
-    readonly property int sidebarShownWidth: sidebarVisible ? sidebarWidth : 0
-    // The open conversation list (`sidebar`) keeps this much of the window's own colour all round it, and its
-    // corners follow the window's (the maintainer, 2026-11-30).
-    readonly property int drawerGap: Kirigami.Units.smallSpacing
-    readonly property real drawerRadius: Math.max(Kirigami.Units.cornerRadius * 2, radius - border.width - drawerGap)
+    readonly property int sidebarShownWidth: Math.round(sidebar.reveal * sidebarWidth)
+    // Inset the three edges beside the window frame. Home supplies the spacing on the fourth edge.
+    readonly property int drawerGap: Math.max(1, Math.round(Kirigami.Units.smallSpacing / 2))
+    readonly property real drawerRadius: Math.max(0, radius - border.width - drawerGap)
     // The chat's own width, without the list. It never changes as the list opens or closes, so where the
     // chat starts can be worked out from it at any moment, even half way through that change. On Home, once
     // out of edit mode and with nothing typed, it fits the columns the cards use, as the height fits
@@ -257,7 +256,6 @@ AssistantSurface {
     // Reserve the edit viewport's scrollbar as well, so its rightmost controls stay inside.
     readonly property int setWidth: Math.max(Kirigami.Units.gridUnit * widthInGridUnits,
                                              Math.ceil(welcome.minimumFullWidth + inset * 2
-                                                       + Look.touchTarget + Kirigami.Units.smallSpacing
                                                        + welcomeScroll.QQC2.ScrollBar.vertical.implicitWidth))
     // Home's input box is a card on its grid (StartTiles.qml) while shown and placed there: the box itself
     // (`composer`) moves into the card and the band at the window's edge closes; hidden, the band stays
@@ -275,11 +273,8 @@ AssistantSurface {
     readonly property int mainWidth: homeFitsWidth
         ? Math.min(setWidth, Math.max(narrowestHome, Math.ceil(welcome.usedWidth + homeChrome)))
         : setWidth
-    // What sits beside Home's grid across the window: the margins, the conversation drawer's handle on the left
-    // and the scroll bar when Home is taller than the screen (edit mode). None of it depends on the width.
-    readonly property real homeChrome: inset * 2
-        + (drawerHandle.visible ? drawerHandle.width + drawerHandle.edgeGap : 0)
-        + welcomeScroll.scrollBarWidth
+    // Home needs its normal side margins and room for a scrollbar in edit mode.
+    readonly property real homeChrome: inset * 2 + welcomeScroll.scrollBarWidth
     readonly property string query: inputText.trim()
     readonly property bool webStartVisible: filesVisible && session.finder === "web" && !query.length
     property string setupFeature: ""
@@ -324,9 +319,8 @@ AssistantSurface {
         : welcomeVisible
             ? welcomeArea.contentHeight
             : transcriptColumn.implicitHeight + view.inset * 2
-    readonly property real bodyHeight: sidebarVisible
-        ? Math.max(contentHeight, Math.min(sidebar.naturalHeight, Kirigami.Units.gridUnit * 16))
-        : contentHeight
+    readonly property real bodyHeight: contentHeight + sidebar.reveal
+        * Math.max(0, Math.min(sidebar.naturalHeight, Kirigami.Units.gridUnit * 16) - contentHeight)
 
     property var windowPosition: null
     signal windowMoved(point position)
@@ -403,7 +397,7 @@ AssistantSurface {
 
     width: implicitWidth
     height: implicitHeight
-    implicitWidth: mainWidth + (sidebarVisible ? sidebarWidth : 0)
+    implicitWidth: mainWidth + sidebarShownWidth
     // Rounded, and computed only from exact sizes (plain columns, never a
     // ListView's estimated contentHeight): the popup window resizes to this,
     // and anything that changed with the window's size would make it jump.
@@ -491,7 +485,7 @@ AssistantSurface {
             if (view.firstRunWizardOpen)
                 return { text: i18n("Happy Bot setup"), icon: view.assistantIcon };
             if (view.fixVisible)
-                return { text: i18n("Fix selected text"), icon: Look.actionIcon("fix", view.nativeLook) };
+                return { text: i18n("Rewrite selected text"), icon: Look.actionIcon("fix", view.nativeLook) };
             if (view.articleVisible)
                 return { text: view.session.reader.article?.shelf || i18n("Offline library"), icon: "documentation" };
             if (view.tasksVisible)
@@ -537,6 +531,37 @@ AssistantSurface {
             anchors.rightMargin: view.inset
             anchors.topMargin: view.inset
             spacing: Kirigami.Units.smallSpacing
+
+            ThemedControls.ToolButton {
+                id: drawerHandle
+                objectName: "drawerHandle"
+                visible: view.chatNavigationVisible
+                Layout.preferredWidth: Look.touchTarget
+                Layout.preferredHeight: Look.touchTarget
+                padding: 0
+                display: QQC2.AbstractButton.IconOnly
+                contentItem: Item {
+                    ActionIcon {
+                        objectName: "drawerHandleIcon"
+                        anchors.centerIn: parent
+                        width: Kirigami.Units.iconSizes.smallMedium
+                        height: width
+                        source: Look.actionIcon(view.sidebarVisible ? "conversations-hide" : "conversations-show", view.nativeLook)
+                        accent: view.accent
+                        fallback: "view-conversation-balloon"
+                        Accessible.ignored: true
+                    }
+                }
+                text: view.sidebarVisible ? i18n("Hide conversations") : i18n("Show conversations")
+                Accessible.name: text
+                onClicked: view.toggleDrawer()
+                AssistantToolTip {
+                    accent: view.accent
+                    nativeLook: view.nativeLook
+                    text: parent.text
+                    visible: parent.hovered || parent.visualFocus
+                }
+            }
 
             ActionIcon {
                 objectName: "viewHeadingIcon"
@@ -771,7 +796,7 @@ AssistantSurface {
                 placeholderText: view.session.listening ? i18n("Listening… talk, then pause")
                     : view.session.voiceProblem.length > 0 ? view.session.voiceProblem
                     : view.helpVisible ? i18n("Ask your question…")
-                    : view.fixVisible ? i18n("Or say what to do with the text…")
+                    : view.fixVisible ? i18n("How would you like to change this text?")
                     : view.session.finder === "web" ? i18n("Search the web…")
                     : view.session.finder === "calculate" ? i18n("A sum, conversion or date…")
                     : view.session.finding ? i18n("Type an app or file name…") : i18n("Ask or search anything…")
@@ -877,19 +902,16 @@ AssistantSurface {
     }
 
     // --- sidebar: saved conversations ---------------------------------------
-    // The whole window's height, left of the title row, the page and the field (each moves right by
-    // `sidebarShownWidth`), with only `drawerGap` of the window's colour around it and round corners (the
-    // maintainer, 2026-11-30). The clip keeps it inside the window's 1-pixel border (AssistantSurface.qml)
-    // while it slides in.
+    // Clip the sliding list at the boundary where the page begins.
     Item {
         id: drawerArea
         z: 2
-        x: view.border.width
+        x: view.border.width + view.drawerGap
         y: view.border.width
-        width: Math.max(0, view.width - view.border.width * 2)
+        width: Math.max(0, view.sidebarShownWidth - x)
         height: Math.max(0, view.height - view.border.width * 2)
         clip: true
-        visible: view.sidebarVisible
+        visible: view.sidebarShownWidth > 0
 
         ConversationDrawer {
             id: sidebar
@@ -903,9 +925,9 @@ AssistantSurface {
             inset: view.inset
             gap: view.drawerGap
             radius: view.drawerRadius
-            // Its right edge stays where the window keeps the chat still (`sidebarShownWidth`).
-            width: Math.max(0, view.sidebarShownWidth - view.border.width - view.drawerGap)
-            visible: view.sidebarVisible
+            // Keep the rows laid out at full width while the viewport reveals them.
+            width: view.sidebarWidth - drawerArea.x
+            open: view.sidebarVisible
             onChatChosen: id => view.resumeChat(id)
         }
     }
@@ -959,6 +981,33 @@ AssistantSurface {
         y: above ? box.y - Kirigami.Units.smallSpacing - height : box.y + box.height + Kirigami.Units.smallSpacing
     }
 
+    // Wayland gives a click no position of its own: the app uses the last pointer position the compositor
+    // sent, measured from the window's corner. The drawer grows or shrinks the window on its left, which
+    // moves that corner, so a click with the mouse held still lands where the handle was, not where it is.
+    // This stand-in keeps the handle's old place until the pointer next moves (`drawerPointer`), so a
+    // second click without moving the mouse still toggles the drawer. If the compositor does report the
+    // new position, the stand-in turns itself off at once.
+    MouseArea {
+        id: drawerStandIn
+        objectName: "drawerStandIn"
+        property bool armed: false
+        property point pointerAt
+        z: 4
+        visible: armed && drawerHandle.visible
+        acceptedButtons: Qt.LeftButton
+        onClicked: view.toggleDrawer(drawerStandIn)
+    }
+    HoverHandler {
+        id: drawerPointer
+        onPointChanged: {
+            const at = point.position;
+            if (drawerStandIn.armed && (Math.abs(at.x - drawerStandIn.pointerAt.x) > 0.5
+                    || Math.abs(at.y - drawerStandIn.pointerAt.y) > 0.5))
+                drawerStandIn.armed = false;
+        }
+        onHoveredChanged: if (!hovered) drawerStandIn.armed = false
+    }
+
     // --- body -----------------------------------------------------------------
     Item {
         id: body
@@ -969,86 +1018,12 @@ AssistantSurface {
         anchors.bottom: view.fieldAtBottom ? inputBar.top : bottomActions.top
         clip: true
 
-        // The drawer's handle: a tab centred on the chat's left edge (or the drawer's right edge while it is
-        // open), a fingertip wide (Look.touchTarget), showing the conversations icon over an arrow that points
-        // the way the list will slide. It slides the conversation list out to the left and back; nothing else.
-        ThemedControls.ToolButton {
-            id: drawerHandle
-            objectName: "drawerHandle"
-            z: 3
-            visible: view.chatNavigationVisible
-            // Clear of the window's rounded border; the same gap open or closed, so the handle stays put.
-            readonly property int edgeGap: Kirigami.Units.smallSpacing
-            x: view.sidebarShownWidth + edgeGap  // the open list's right edge at once, not as it slides
-            anchors.verticalCenter: content.verticalCenter
-            width: Look.touchTarget
-            implicitWidth: Look.touchTarget
-            height: Kirigami.Units.gridUnit * 3
-            padding: 0
-            display: QQC2.AbstractButton.IconOnly
-            contentItem: Item {
-                Column {
-                    anchors.centerIn: parent
-                    spacing: 0
-                    Kirigami.Icon {
-                        objectName: "drawerHandleIcon"
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: Kirigami.Units.iconSizes.smallMedium
-                        height: width
-                        source: "dialog-messages"
-                    }
-                    Kirigami.Icon {
-                        objectName: "drawerHandleArrow"
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: Kirigami.Units.iconSizes.small
-                        height: width
-                        source: view.sidebarVisible ? "go-next" : "go-previous"
-                    }
-                }
-            }
-            text: view.sidebarVisible ? i18n("Hide conversations") : i18n("Show conversations")
-            Accessible.name: text
-            onClicked: view.toggleDrawer()
-            AssistantToolTip {
-                accent: view.accent
-                text: parent.text
-                visible: parent.hovered || parent.visualFocus
-            }
-        }
-
-        // Wayland gives a click no position of its own: the app uses the last pointer position the compositor
-        // sent, measured from the window's corner. The drawer grows or shrinks the window on its left, which
-        // moves that corner, so a click with the mouse held still lands where the handle was, not where it is.
-        // This stand-in keeps the handle's old place until the pointer next moves (`drawerPointer`), so a
-        // second click without moving the mouse still toggles the drawer. If the compositor does report the
-        // new position, the stand-in turns itself off at once.
-        MouseArea {
-            id: drawerStandIn
-            objectName: "drawerStandIn"
-            property bool armed: false
-            property point pointerAt
-            z: 4
-            visible: armed && drawerHandle.visible
-            acceptedButtons: Qt.LeftButton
-            onClicked: view.toggleDrawer()
-        }
-        HoverHandler {
-            id: drawerPointer
-            onPointChanged: {
-                const at = point.position;
-                if (drawerStandIn.armed && (Math.abs(at.x - drawerStandIn.pointerAt.x) > 0.5
-                        || Math.abs(at.y - drawerStandIn.pointerAt.y) > 0.5))
-                    drawerStandIn.armed = false;
-            }
-            onHoveredChanged: if (!hovered) drawerStandIn.armed = false
-        }
-
         // --- files or conversation -----------------------------------------
         Item {
             id: content
 
-            // Room for the drawer's handle on the left, so it never covers the chat.
-            anchors.leftMargin: view.sidebarShownWidth + (drawerHandle.visible ? drawerHandle.width + drawerHandle.edgeGap : 0)
+            objectName: "pageContent"
+            anchors.leftMargin: view.sidebarShownWidth
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top

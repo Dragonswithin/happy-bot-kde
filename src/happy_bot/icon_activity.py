@@ -49,6 +49,7 @@ class IconActivity:
         self._state = dict(recording=False, hot=False, busy=False, low_memory=False, downloading=False, uploading=False,
                            nudges=[], search_clear_revision=str(search_cleared) if search_cleared else "",
                            conversation_clear_revision=str(conversations_cleared) if conversations_cleared else "")
+        self._enabled_nudges = frozenset(NUDGE_KINDS)
         self._dismissed_nudges: set[str] = set()
         self._last_known_nudges: dict[str, bool] = {}
         self._hot = _Sustained(10, 20)
@@ -72,13 +73,20 @@ class IconActivity:
         with self._changed:
             self._update(recording=active)
 
+    def configure_nudges(self, enabled: frozenset[str]) -> None:
+        """Withdraw disabled cues immediately, even if an older sensor reading is in flight."""
+        with self._changed:
+            self._enabled_nudges = enabled
+            self._last_known_nudges = {k: v for k, v in self._last_known_nudges.items() if k in enabled}
+            self._update(nudges=[k for k in self._state["nudges"] if k in enabled])
+
     def observe_nudges(self, **conditions: bool | None) -> bool:
         """Publish the display cues. Return True when a known condition becomes active."""
         with self._changed:
             new_nudge = False
             if not conditions:  # Sampling is switched off. Re-enabling starts with a quiet baseline.
                 self._last_known_nudges.clear()
-            for kind in NUDGE_KINDS:
+            for kind in self._enabled_nudges:
                 active = conditions.get(kind)
                 if active is None:
                     continue
@@ -88,7 +96,8 @@ class IconActivity:
                 if not active:
                     self._dismissed_nudges.discard(kind)
             self._update(nudges=[kind for kind in NUDGE_KINDS
-                                 if conditions.get(kind) is True and kind not in self._dismissed_nudges])
+                                 if kind in self._enabled_nudges and conditions.get(kind) is True
+                                 and kind not in self._dismissed_nudges])
             return new_nudge
 
     def dismiss_nudge(self, kind: str) -> bool:

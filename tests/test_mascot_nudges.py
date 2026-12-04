@@ -86,9 +86,23 @@ class NudgeTests(unittest.TestCase):
                     self.assertIs(nudges.cached_updates(), expected)
                     self.assertEqual(run.call_args.args[0], query)
 
+    def test_updates_can_be_muted_while_other_nudges_stay_active(self):
+        enabled = nudges.enabled_nudges({"nudge_updates": False})
+        self.assertEqual(enabled, {"battery", "disk", "restart"})
+        state = IconActivity()
+        state.observe_nudges(updates=True, disk=True)
+        state.configure_nudges(enabled)
+        self.assertEqual(state.wait("")["nudges"], ["disk"])
+        self.assertFalse(state.observe_nudges(updates=False, disk=True))
+        self.assertFalse(state.observe_nudges(updates=True, disk=True))
+        self.assertEqual(state.wait("")["nudges"], ["disk"])
+        with patch.object(nudges, "cached_updates") as packages, patch.object(nudges, "low_disk", return_value=True):
+            self.assertEqual(nudges.NudgeReadings(lambda: frozenset({"disk"})).snapshot(), {"disk": True})
+            packages.assert_not_called()
+
     def test_package_check_cadence_and_disabled_sampler(self):
         enabled = False
-        source = nudges.NudgeReadings(lambda: enabled)
+        source = nudges.NudgeReadings(lambda: nudges.enabled_nudges({"mascot_nudges": enabled}))
         with patch.object(nudges, "cached_updates", side_effect=[True, None, False]) as packages, \
                 patch.object(nudges, "low_battery", return_value=False) as battery, \
                 patch.object(nudges, "low_disk", return_value=False), patch.object(nudges, "pending_reboot", return_value=""), \

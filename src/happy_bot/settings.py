@@ -10,7 +10,7 @@ only writer, and the settings page and CLI change it through the daemon.
 Schema (version 1)::
 
     {
-      "version": 1,
+      "version": 2,
       "tool_servers": {
         "<name>": {
           "command": "/path/to/executable",   # required unless "url" is given: a program to start
@@ -44,6 +44,8 @@ Schema (version 1)::
           "output_price": 0,                  #   currency, for spending totals and the limit (spend.py)
           "monthly_cap": 0,                   # default 0 = no limit; once this model has cost this much this
                                               #   month, requests skip it and go to the next model in the order
+          "chat_router": false,               # preferred first model while automatic model selection is on
+          "routing_hint": "",                 # optional description of what this specialist handles well
           "hand_over_long": false,            # default false; true: when a request needs more than
                                               #   ask_stream.HAND_OVER_STEPS steps, the next model in the order
                                               #   finishes it (a quick model first, a strong one after it)
@@ -227,7 +229,7 @@ from .tools.workspace import LayoutError, validate_layouts
 from .runtime_paths import APP_DIR_NAME, write_private_file
 from .tools.shell import DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, SUPPORTED_TERMINALS
 
-SETTINGS_VERSION = 1
+SETTINGS_VERSION = 2
 PROVIDER_KINDS = ("openai_compatible", "openai_responses")  # see providers/__init__.py
 DEFAULT_CONTEXT_WINDOW = 0
 APPROVAL_POLICIES = ("danger", "changes", "everything")
@@ -432,7 +434,7 @@ def _validate_model(name: str, raw: Any) -> dict[str, Any]:
     _require(isinstance(raw, dict), f"{where} must be an object")
     _reject_unknown(set(raw) - {"provider", "base_url", "model", "api_key", "headers", "context_window", "vision",
                                 "input_price", "output_price", "monthly_cap", "hand_over_long", "routing_profile", "free_to_use",
-                                "own_server", "thinking", "max_reply_tokens"}, f"{where}: ")
+                                "own_server", "thinking", "max_reply_tokens", "chat_router", "routing_hint"}, f"{where}: ")
     for price in ("input_price", "output_price"):
         value = raw.get(price, 0)
         _require(isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 10000,
@@ -464,6 +466,9 @@ def _validate_model(name: str, raw: Any) -> dict[str, Any]:
              f"{where}: 'monthly_cap' must be a number, 0 for no limit")
     _require(isinstance(raw.get("free_to_use", False), bool), f"{where}: free_to_use must be true or false")
     _require(isinstance(raw.get("own_server", False), bool), f"{where}: own_server must be true or false")
+    _require(isinstance(raw.get("chat_router", False), bool), f"{where}: chat_router must be true or false")
+    hint = raw.get("routing_hint", "")
+    _require(isinstance(hint, str) and len(hint) <= 300, f"{where}: routing_hint must be at most 300 characters")
     thinking = raw.get("thinking", "")
     _require(isinstance(thinking, str) and re.fullmatch(r"(?:|off|[a-z]{1,16})", thinking) is not None,
              f"{where}: thinking must be empty, \"off\" or a level name")
@@ -484,7 +489,10 @@ def _validate_model(name: str, raw: Any) -> dict[str, Any]:
         failed = profile.get("answer_failed", False)
         _require(picture in ("pass", "skip", "warn", "fail") and isinstance(failed, bool),
                  f"{where}: invalid compatibility result")
-        profile = {"identity": current, "reply_ms": elapsed, "tools": tools, "picture": picture, "answer_failed": failed}
+        first_text = _whole_number(profile.get("first_text_ms", 0), 0, 86_400_000, f"{where}: invalid first text time")
+        timings = {key: _whole_number(profile[key], 0, 86_400_000, f"{where}: invalid first text time")
+                   for key in ("cold_first_text_ms", "warm_first_text_ms") if key in profile}
+        profile = {**timings, "identity": current, "first_text_ms": first_text, "reply_ms": elapsed, "tools": tools, "picture": picture, "answer_failed": failed}
     return {
         "provider": raw["provider"],
         "base_url": base_url.rstrip("/"),
@@ -499,6 +507,8 @@ def _validate_model(name: str, raw: Any) -> dict[str, Any]:
         "routing_profile": profile,
         "free_to_use": raw.get("free_to_use", False),
         "own_server": raw.get("own_server", False),
+        "chat_router": raw.get("chat_router", False),
+        "routing_hint": hint.strip(),
         "thinking": thinking,
         "max_reply_tokens": reply,
         "hand_over_long": raw.get("hand_over_long", False),
@@ -538,7 +548,7 @@ def validate_settings(raw: Any) -> dict[str, Any]:
                                 "history_days", "agent", "routines", "layouts", "personal", "ui", "voice",
                                 "wikipedia", "library", "semantic_search", "storage", "photos",
                                 "pictures", "office", "pim", "home"}, "")
-    _require(raw.get("version", SETTINGS_VERSION) == SETTINGS_VERSION, "unsupported settings version")
+    _require(raw.get("version", SETTINGS_VERSION) in (1, SETTINGS_VERSION), "unsupported settings version")
     raw_servers = raw.get("tool_servers", {})
     raw_roles = raw.get("roles", {})
     raw_models = raw.get("models", {})
@@ -552,9 +562,14 @@ def validate_settings(raw: Any) -> dict[str, Any]:
     legacy = {key: raw_agent.pop(key) for key in ("fallback_model", "quick_model", "monthly_spend_cap")
               if isinstance(raw_agent, dict) and key in raw_agent}
     models = {name: _validate_model(name, value) for name, value in raw_models.items()}
+    _require(sum(model["chat_router"] for model in models.values()) <= 1, "Choose one chat router")
     _require(isinstance(active_model, str), "'active_model' must be a model name")
     _require(not active_model or active_model in models, f"'active_model': model '{active_model}' is not set up")
     _require(isinstance(raw.get("auto_rank_models", True), bool), "auto_rank_models must be true or false")
+    automatic = raw.get("auto_rank_models", True)
+    # In version 1 a chosen router always started chats, even in manual order.
+    if raw.get("version") == 1 and any(model["chat_router"] for model in models.values()):
+        automatic = True
     order = _model_order(raw.get("model_order"), active_model, models, legacy)
     folders = raw.get("folders", {})
     _require(isinstance(folders, dict), "'folders' must be an object")
@@ -574,7 +589,7 @@ def validate_settings(raw: Any) -> dict[str, Any]:
         "roles": roles,
         "models": models,
         "model_order": order,
-        "auto_rank_models": raw.get("auto_rank_models", True),
+        "auto_rank_models": automatic,
         "active_model": order[0] if order else "",
         "approval_policy": policy,
         "folders": {name: os.path.expanduser(path) for name, path in folders.items()},

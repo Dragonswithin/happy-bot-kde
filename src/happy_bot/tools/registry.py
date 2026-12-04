@@ -105,6 +105,7 @@ class Tool:
     # Hands the turn back to the user once it has run (tools/choices.py: buttons the user answers),
     # so the agent loop stops instead of asking the model again.
     ends_turn: bool = False
+    requires_separate_call: bool = False
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)

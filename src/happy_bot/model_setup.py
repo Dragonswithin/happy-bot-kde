@@ -38,7 +38,7 @@ from . import network
 if TYPE_CHECKING:
     from .daemon_http import AssistantServer
 
-JOBS = ("main", "backup", "none")
+JOBS = ("main", "backup", "none", "router")
 _PROBE_TOOL = ToolSpec("confirm_ready", "Call this to confirm you can use tools.",
                        {"type": "object", "properties": {}, "required": []})
 
@@ -146,18 +146,31 @@ def _use(server, body, job, before_save, runtime_context):
         candidate = settings_store.validate_settings({"models": {name: {**kept, **entry}}})["models"][name]
     except settings_store.SettingsError as error:
         return {"ok": False, "error": str(error)}
-    results = model_check.run(candidate)
+    if runtime_context:
+        from . import local_chat
+        endpoint = candidate["base_url"].removesuffix("/v1")
+        results = model_check.run(candidate, loaded=lambda: local_chat.model_loaded(endpoint, candidate["model"]))
+    else:
+        results = model_check.run(candidate)
     answered = next((item for item in results if item["check"] == "answers"), None)
     if answered is None or answered["status"] == "fail":
         reason = answered["detail"] if answered else "no answer"
         return {"ok": False, "error": f"It did not answer, so it was not added: {reason}"}
     candidate["routing_profile"] = profile_from_checks(candidate, results)
 
+    if job == "router" and candidate["routing_profile"]["tools"] != "verified":
+        return {"ok": False, "error": "The model could not reliably call tools and use their results. Choose another router."}
+
     def add_to_current(settings):
         if before_save:
             before_save()
         if settings["models"].get(name) != previous["models"].get(name):
             raise settings_store.SettingsError("This model changed during the test. Try adding it again.")
+        if job == "router":
+            for model in settings["models"].values():
+                model["chat_router"] = False
+            candidate["chat_router"] = True
+            settings["auto_rank_models"] = True
         settings["models"][name] = candidate
         order = list(settings.get("model_order", []))
         if job in ("main", "backup"):

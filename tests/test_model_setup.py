@@ -70,6 +70,18 @@ class UseModelTests(unittest.TestCase):
         self.assertEqual(daemon.settings["active_model"], first["name"])
         self.assertEqual(daemon.settings["models"][first["name"]]["context_window"], 65536)
 
+    def test_router_setup_requires_verified_tool_use_and_preserves_manual_order(self):
+        daemon = FakeDaemon({"auto_rank_models": False})
+        self.use(daemon, {"base_url": GPU, "model": "specialist", "job": "main"})
+        body = {"base_url": NPU, "model": "small", "job": "router"}
+        self.assertFalse(self.use(daemon, body)["ok"])
+        self.assertFalse(daemon.settings["auto_rank_models"])
+        good = [{"check": step, "status": "pass", "detail": "ok"} for step in ("answers", "tool_call", "tool_result")]
+        self.assertTrue(self.use(daemon, body, check=good)["ok"])
+        self.assertTrue(daemon.settings["auto_rank_models"])
+        self.assertTrue(daemon.settings["models"]["small"]["chat_router"])
+        self.assertEqual(daemon.settings["model_order"], ["specialist", "small"])
+
     def test_an_online_model_may_come_after_a_local_one(self) -> None:
         daemon = FakeDaemon()
         self.use(daemon, {"base_url": NPU, "model": "a", "job": "main"})

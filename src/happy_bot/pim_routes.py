@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
 Reply = tuple[int, dict[str, Any]]
 MAIL_FIELDS = ("address", "imap_host", "imap_port", "imap_security", "smtp_host", "smtp_port", "smtp_security", "user",
-               "drafts_folder")
+               "drafts_folder", "read_only")
 
 
 def _stored(server: "AssistantServer", name: str) -> dict[str, Any]:
@@ -165,8 +165,10 @@ def _mail_account(server: "AssistantServer", body: dict[str, Any]) -> dict[str, 
     saved = _stored(server, "mail")
     given = {key: body[key] for key in MAIL_FIELDS if key in body}
     account = pim_accounts.validate_pim({"mail": {**saved, **given, "password": _password(body, saved, "imap_host")}})["mail"]
-    if not account["imap_host"] or not account["smtp_host"] or not account["user"] or not account["password"]:
-        raise pim_accounts.PimError("Give both mail servers, your user name and password.")
+    if not account["smtp_host"] and not account["read_only"]:
+        raise pim_accounts.PimError("Give the outgoing mail server to enable sending.")
+    if not account["imap_host"] or not account["user"] or not account["password"]:
+        raise pim_accounts.PimError("Give the incoming mail server, your user name and password.")
     return account
 
 

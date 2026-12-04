@@ -30,6 +30,7 @@ SettingsSection {
                 active: edit.checked
                 visible: active
                 sourceComponent: ModelDetails {
+                    showHandoff: section.page.settings?.auto_rank_models === false || !Object.values(section.page.settings?.models || {}).some(model => model.chat_router)
                     page: section.page
                     name: row.modelData
                     online: !/^https?:\/\/(127\.[0-9.]+|localhost|\[::1\])(:|\/|$)/.test(section.page.settings?.models[name]?.base_url || "")

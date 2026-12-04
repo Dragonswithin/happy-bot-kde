@@ -16,13 +16,23 @@ def profile_from_checks(model, results):
         tools = "verified"
     elif any(value in {"fail", "warn"} for value in tool_status):
         tools = "limited"
+    previous = model.get("routing_profile", {})
+    timings = {key: answer.get(key) or previous.get(key) for key in ("cold_first_text_ms", "warm_first_text_ms")}
     return {
         "identity": identity(model),
         "reply_ms": answer.get("reply_ms", 0) if answer.get("status") in {"pass", "warn"} else 0,
+        "first_text_ms": answer.get("first_text_ms", 0),
+        **{key: value for key, value in timings.items() if value},
         "tools": tools,
         "picture": checks.get("picture", {}).get("status", "skip"),
         "answer_failed": answer.get("status") == "fail",
     }
+
+
+def chat_router(settings):
+    if not settings.get("auto_rank_models", True):
+        return ""
+    return next((name for name, model in settings.get("models", {}).items() if model.get("chat_router")), "")
 
 
 def ranked_names(settings, *, tools=True, vision=False, input_tokens=0, names=None):
@@ -33,6 +43,8 @@ def ranked_names(settings, *, tools=True, vision=False, input_tokens=0, names=No
 
     windows = [settings["models"][name].get("context_window", 0) for name in order]
     compare_capacity = any(0 < window < input_tokens for window in windows)
+
+    router = chat_router(settings) if tools else ""
 
     def key(name):
         model = settings["models"][name]
@@ -49,6 +61,7 @@ def ranked_names(settings, *, tools=True, vision=False, input_tokens=0, names=No
         known_price = price > 0 or model.get("free_to_use") or is_private_model(model)
         cost = price / (1 + price) if known_price else 1
         picture_rank = {"pass": 0, "skip": 1, "warn": 2, "fail": 3}[profile.get("picture", "skip")] if vision else 0
-        return profile.get("answer_failed", False), picture_rank, fit, tool_rank, speed + cost, cost
+        starts_chat = name == router and (not vision or model.get("vision"))
+        return not starts_chat, profile.get("answer_failed", False), picture_rank, fit, tool_rank, speed + cost, cost
 
     return sorted(order, key=key)

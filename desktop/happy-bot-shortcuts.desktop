@@ -2,13 +2,12 @@
 # ~/.local/share/applications/ and linked from ~/.local/share/kglobalaccel/,
 # which is where KDE's shortcut service looks for applications' shortcuts.
 # "Talk to Happy Bot" opens the Happy Bot app listening to the microphone
-# (happy-bot app talk; press again to stop and send). "Fix selected text"
+# (happy-bot app talk; press again to stop and send). "Rewrite selected text"
 # opens it with the selected text and buttons to fix its grammar, shorten,
 # translate or explain it, and to put the result back (happy-bot app fix).
 # The others ask the
 # assistant in the background (happy-bot ask --notify) and show the answer
-# as a notification. No key is preset, so
-# nothing clashes; the user assigns keys in System Settings > Shortcuts >
+# as a notification. Rewrite defaults to Ctrl+Alt+R. Edit the bindings in System Settings > Shortcuts >
 # "Happy Bot Shortcuts".
 [Desktop Entry]
 Type=Application
@@ -21,9 +20,9 @@ Actions=TalkToHappyBot;FixSelection;ExplainSelection;AskAboutWindow;
 X-KDE-Shortcuts=
 
 [Desktop Action FixSelection]
-Name=Fix selected text
+Name=Rewrite selected text
 Exec=happy-bot app fix
-X-KDE-Shortcuts=
+X-KDE-Shortcuts=Ctrl+Alt+R
 
 [Desktop Action ExplainSelection]
 Name=Explain selected text

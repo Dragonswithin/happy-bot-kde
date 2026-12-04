@@ -38,9 +38,6 @@ import org.kde.kirigami as Kirigami
  *   is long text; "Restore suggested" puts back the daemon's starting text
  *   (`page.suggestedInstructions`) for the user to review and save.
  * - Limits: `agent.max_steps` and `agent.command_timeout_seconds`.
- * - Notifications: whether a long request ends with a desktop notification
- *   and after how long (`agent.notify_after_seconds`; off is 0). Its icon
- *   follows `ui.robot_mascot` (src/happy_bot/ui_settings.py, `assistant_icon`).
  * - Terminal: `agent.terminal`, chosen from the supported terminals the
  *   daemon found installed (`page.terminals`), or automatic.
  *
@@ -110,24 +107,6 @@ ColumnLayout {
         section.setAgent("disabled_tool_groups", allowed ? others : others.concat([name]));
     }
 
-    // Common values as one press beside a number box, so a long range needs neither many presses of + and −
-    // nor the on-screen keyboard (roadmap Phase 27). `values` are [value, label] pairs; `chosen(value)` saves.
-    component Presets: Flow {
-        id: presets
-        property var values: []
-        signal chosen(int value)
-        Layout.fillWidth: true
-        spacing: Kirigami.Units.smallSpacing
-        Repeater {
-            model: presets.values
-            ThemedControls.Button {
-                required property var modelData
-                text: modelData[1]
-                onClicked: presets.chosen(modelData[0])
-            }
-        }
-    }
-
     component Hint: QQC2.Label {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
@@ -195,7 +174,7 @@ ColumnLayout {
         appearance: section.page.settings?.ui
         Layout.fillWidth: true
         title: i18n("Privacy")
-        iconName: "preferences-desktop-user"
+        iconName: "system-lock-screen"
 
         SetupCheckBox {
             Layout.fillWidth: true
@@ -367,47 +346,6 @@ ColumnLayout {
     SettingsSection {
         appearance: section.page.settings?.ui
         Layout.fillWidth: true
-        title: i18n("Notifications")
-        iconName: "preferences-desktop-notification"
-
-        SetupCheckBox {
-            id: notifyWhenDone
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            text: i18n("Notify me when a long request finishes")
-            checked: section.agent ? section.agent.notify_after_seconds > 0 : true
-            // Off is stored as 0 seconds; on again starts from the daemon's default, a minute.
-            onToggled: section.setAgent("notify_after_seconds", checked ? 60 : 0)
-        }
-
-        Kirigami.FormLayout {
-            Layout.fillWidth: true
-
-            ThemedControls.SpinBox {
-                id: notifyAfterBox
-                wheelEnabled: false  // scrolling the page must not change it (KDE's style turns the wheel on)
-                Kirigami.FormData.label: i18n("After:")
-                visible: notifyWhenDone.checked
-                from: 1
-                to: 3600
-                stepSize: 10
-                value: section.agent && section.agent.notify_after_seconds > 0 ? section.agent.notify_after_seconds : 60
-                textFromValue: (value, locale) => i18np("%1 second", "%1 seconds", value)
-                valueFromText: (text, locale) => parseInt(text) || 1
-                onValueModified: section.setAgent("notify_after_seconds", value)
-            }
-            Presets {
-                objectName: "notifyAfterPresets"
-                visible: notifyWhenDone.checked
-                values: [[30, i18n("30 seconds")], [60, i18n("1 minute")], [300, i18n("5 minutes")]]
-                onChosen: value => { notifyAfterBox.value = value; section.setAgent("notify_after_seconds", value); }
-            }
-        }
-    }
-
-    SettingsSection {
-        appearance: section.page.settings?.ui
-        Layout.fillWidth: true
         title: i18n("Request limits and terminal")
         iconName: "utilities-terminal"
 
@@ -423,7 +361,7 @@ ColumnLayout {
                 value: section.agent ? section.agent.max_steps : 40
                 onValueModified: section.setAgent("max_steps", value)
             }
-            Presets {
+            NumberPresets {
                 objectName: "maxStepsPresets"
                 values: [[20, "20"], [40, "40"], [100, "100"]]
                 onChosen: value => { maxStepsBox.value = value; section.setAgent("max_steps", value); }
@@ -445,7 +383,7 @@ ColumnLayout {
                 valueFromText: (text, locale) => parseInt(text) || 5
                 onValueModified: section.setAgent("command_timeout_seconds", value)
             }
-            Presets {
+            NumberPresets {
                 objectName: "commandTimePresets"
                 values: [[60, i18n("1 minute")], [300, i18n("5 minutes")], [1800, i18n("30 minutes")]]
                 onChosen: value => { commandTimeBox.value = value; section.setAgent("command_timeout_seconds", value); }

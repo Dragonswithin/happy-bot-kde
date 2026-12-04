@@ -20,6 +20,7 @@ Item {
                                       priority: "none", repeat: "none", parent: "", reminder: ""}]
             property var taskPayload: null
             property int programRequests: 0
+            property var smartRequest: null
             property string lastProgramPath: ""
             function request(method, path, body, success, failure) {
                 if (path === "/attachments/preview") {
@@ -39,10 +40,18 @@ Item {
                         savedTasks = savedTasks.map(task => task.id === body.id ? Object.assign({}, task, body) : task);
                     }
                     success({tasks: savedTasks});
+                } else if (path === "/system/smart-access") {
+                    smartRequest = body;
+                    success({ok:true, access_granted:body.enable, changed:body.drives});
                 } else if (path === "/system/overview") {
                     success({cpu: {model: "Test CPU", cores: 8, percent: 25, load: []},
                         memory: {used: 67967000000, total: 100937000000}, history: {cpu: [20, 25], memory: [50, 50], receive: [50, 80], send: [20, 40], gpu: {test: [3, 7]}, disk: [42, 61]},
                         gpus: [{id: "test", name: "Test GPU", busy_percent: 7, memory_used: 25, memory_total: 50, shared_used: 0, shared_total: 75}], network: {interface: "enp191s0f1np1wide"}, disks: [{mount: "/", total: 200, used: 100}],
+                        health: {sampled:true, sensors:[{device:"Mainboard", label:"Ambient", value:42, unit:"°C", high:80, critical:95},
+                            {device:"Mainboard", label:"Fan 1", value:1800, unit:"RPM"}],
+                            drives:[{label:"Test SSD", known:true, issues:{"Media errors":2}, temp:40, updated:1700000000},
+                                    {id:"usb", label:"USB disk", known:false, can_grant:true, issues:{}},
+                                    {id:"usb2", label:"Second USB disk", known:false, can_grant:true, issues:{}}]},
                         hardware: {model: "Test workstation", board: "Test board", drives: [{device: "/dev/sda", model: "Test drive", total: 200, rotational: 0}]},
                         os: {name: "Test Linux", logo: "test-linux", version: "1", kernel: "6.0", architecture: "x86_64", desktop: "KDE", session: "wayland"},
                         uptime_seconds: 4500, last_restart: "reboot"});
@@ -105,11 +114,20 @@ Item {
             session.resetTranscript();
             view.startOnNextOpen = false;
             view.historyOpen = false;
+            tryCompare(view, "sidebarShownWidth", 0);
             view.clearInput();
             session.chatDrafts = {};
             session.history = [];
             session.models = [];
             session.chatModel = "";
+        }
+
+        function visibleMatches(item, predicate) {
+            if (!item.visible) return [];
+            let matches = predicate(item) ? [item] : [];
+            for (const child of item.children)
+                matches = matches.concat(visibleMatches(child, predicate));
+            return matches;
         }
 
         function button(item, text) {
@@ -355,6 +373,39 @@ Item {
             compare(session.programRequests, 0);
             mouseClick(button(view, "Back"));
             tryCompare(processor, "visible", true);
+            const savedUi = session.ui, savedMascot = view.useRobotMascot;
+            try {
+                session.ui = Object.assign({}, session.ui, {robot_style: "orbit"});
+                view.useRobotMascot = true;
+                for (const [id, expected] of [["temperatures", "Ambient"], ["sensors", "1800 RPM"], ["drive-health", "Permission needed"]]) {
+                    const card = findChild(view, "systemCard-" + id);
+                    card.forceActiveFocus();
+                    keyClick(Qt.Key_Return);
+                    tryCompare(card, "expanded", true);
+                    view.useRobotMascot = !view.useRobotMascot;
+                    verify(visibleMatches(card, item => item.text === expected).length > 0);
+                    if (id === "temperatures") {
+                        verify(visibleMatches(card, item => item.text === "Now 42 °C").length === 1);
+                        verify(visibleMatches(card, item => item.objectName === "temperatureSetPoints" &&
+                            item.text.includes("High warning set point 80 °C") && item.text.includes("Critical set point 95 °C")).length === 1);
+                    }
+                    if (id === "drive-health") {
+                        const grant = findChild(card, "smartAccessButton");
+                        compare(visibleMatches(card, item => item.objectName === "smartAccessButton").length, 1);
+                        grant.clicked();
+                        compare(session.smartRequest.drives.join(","), "usb,usb2");
+                        compare(session.smartRequest.enable, true);
+                        compare(grant.text, "Revoke access");
+                        grant.clicked();
+                        compare(session.smartRequest.enable, false);
+                    }
+                    mouseClick(button(view, "Back"));
+                    tryCompare(processor, "visible", true);
+                }
+            } finally {
+                session.ui = savedUi;
+                view.useRobotMascot = savedMascot;
+            }
             const network = findChild(view, "systemCard-network");
             network.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
@@ -421,7 +472,7 @@ Item {
             compare(heading.text, "Search the web");
             session.stopFinding();
             session.selectionFix.fixing = { text: "hello", app: "Kate" };
-            compare(heading.text, "Fix selected text");
+            compare(heading.text, "Rewrite selected text");
             verify(!view.chatNavigationVisible);
         }
 
@@ -467,7 +518,7 @@ Item {
             wait(250);
             const drawer = findChild(view, "conversationDrawer");
             tryCompare(drawer, "reveal", 1, 2000);
-            // The drawer stays inside the window's 1-pixel border and a small gap, and ends where the chat starts.
+            // The drawer follows the outer frame and ends where the page begins.
             verify(view.border.width >= 1);
             compare(drawer.mapToItem(view, 0, 0).x, view.border.width + view.drawerGap);
             compare(drawer.mapToItem(view, drawer.width, 0).x, view.sidebarShownWidth);
@@ -511,7 +562,7 @@ Item {
             mouseClick(findChild(view, "conversation-a"));
             compare(heading.text, "Storage");
             compare(view.inputText, "And the second disk?");
-            compare(findChild(view, "drawerHandleArrow").source, "go-next");
+            compare(findChild(view, "drawerHandleIcon").source, HappyBot.Look.actionIcon("conversations-hide", view.nativeLook));
             // Back, as on every other screen, returns to the start screen from a chat and closes the drawer.
             const back = findChild(view, "assistantBack");
             verify(back.visible);
@@ -526,22 +577,67 @@ Item {
             session.busy = false;
         }
 
+        function test_drawerIconSwitchesWithOpenDrawer() {
+            const mascot = view.useRobotMascot;
+            const ui = session.ui;
+            try {
+                session.ui = Object.assign({}, ui, {robot_style: "orbit"});
+                view.useRobotMascot = true;
+                const handle = findChild(view, "drawerHandle");
+                const icon = findChild(handle, "drawerHandleIcon");
+                const content = findChild(view, "pageContent");
+                session.history = [{id: "kept", title: "A saved chat", updated: 1}];
+                verify(handle.width >= HappyBot.Look.touchTarget && handle.height >= HappyBot.Look.touchTarget);
+                verify(handle.mapToItem(content, 0, handle.height).y <= 0);
+                tryCompare(view, "sidebarShownWidth", 0);
+                compare(content.mapToItem(view, 0, 0).x, 0);
+                tryVerify(() => icon.valid && String(icon.source).endsWith("/conversations-show.svg"));
+                const card = findChild(view, "startTile-files");
+                const closedMargin = card.mapToItem(view, 0, 0).x;
+                mouseClick(handle);
+                tryVerify(() => icon.valid && String(icon.source).endsWith("/conversations-hide.svg"));
+                const drawer = findChild(view, "conversationDrawer");
+                if (Kirigami.Units.longDuration > 50)
+                    tryVerify(() => drawer.reveal > 0 && drawer.reveal < 1);
+                tryCompare(drawer, "reveal", 1);
+                compare(content.mapToItem(view, 0, 0).x, view.sidebarShownWidth);
+                compare(card.mapToItem(drawer, 0, 0).x - drawer.width, closedMargin);
+                const row = findChild(drawer, "conversation-kept");
+                mouseClick(findChild(row, "conversationDelete"));
+                compare(drawer.confirming, "kept");
+                view.useRobotMascot = false;
+                tryVerify(() => icon.valid && icon.source === "sidebar-expand-left-symbolic");
+                mouseClick(findChild(row, "conversationDeleteNo"));
+                compare(drawer.confirming, "");
+                mouseClick(handle);
+                tryVerify(() => icon.valid && icon.source === "sidebar-collapse-left-symbolic");
+                verify(!view.sidebarVisible);
+                if (Kirigami.Units.longDuration > 50)
+                    tryVerify(() => drawer.visible && drawer.reveal > 0 && drawer.reveal < 1);
+                tryCompare(drawer, "visible", false);
+            } finally {
+                view.useRobotMascot = mascot;
+                session.ui = ui;
+            }
+        }
+
         function test_drawerSelectSavedChatWithoutSending() {
             session.history = [{id: "pinned", title: "Older", updated: 1},
                                {id: "context-test", title: "Most recent", updated: 2}];
             compare(view.drawerChats.length, 2);
             verify(!view.sidebarVisible);
-            verify(!findChild(view, "conversationDrawer").visible);
+            tryCompare(findChild(view, "conversationDrawer"), "visible", false);
             const width = view.width;
             const handle = findChild(view, "drawerHandle");
-            compare(findChild(handle, "drawerHandleArrow").source, "go-previous");
+            const icon = findChild(handle, "drawerHandleIcon");
+            compare(icon.source, HappyBot.Look.actionIcon("conversations-show", view.nativeLook));
             mouseClick(button(view, "Show conversations"));
             verify(view.sidebarVisible);
             wait(250);
             compare(view.width, width + view.sidebarWidth);
             view.popupHidden();
             view.prepareOpen(Date.now());
-            verify(!findChild(view, "conversationDrawer").visible);
+            tryCompare(findChild(view, "conversationDrawer"), "visible", false);
             mouseClick(button(view, "Show conversations"));
             wait(250);
             mouseClick(findChild(view, "conversation-context-test"));
@@ -550,7 +646,7 @@ Item {
             // The handle only closes the drawer: the chat stays.
             mouseClick(button(view, "Hide conversations"));
             verify(!view.sidebarVisible);
-            compare(view.width, width);
+            tryCompare(view, "width", width);
             compare(session.conversationId, "context-test");
             verify(!session.busy);
         }
@@ -566,10 +662,11 @@ Item {
             mouseMove(view, spot.x, spot.y);
             mouseClick(view, spot.x, spot.y);
             verify(view.sidebarVisible);
-            verify(handle.mapToItem(view, 0, 0).x > spot.x);  // the handle moved away from the pointer
+            tryVerify(() => handle.mapToItem(view, 0, 0).x > spot.x);  // the handle moved away from the pointer
             verify(standIn.visible);
             mouseClick(view, spot.x, spot.y);
             verify(!view.sidebarVisible);
+            tryCompare(view, "sidebarShownWidth", 0);
             mouseMove(view, spot.x + 40, spot.y + 40);
             verify(!standIn.visible);  // a real pointer position turns it off
             mouseMove(view, spot.x, spot.y);
@@ -585,7 +682,7 @@ Item {
             verify(!view.sidebarVisible);
             session.appendEntry("user", "Check storage");
             verify(!view.sidebarVisible);  // the drawer opens only from its handle
-            compare(view.width, compactWidth);
+            tryCompare(view, "width", compactWidth);
             compare(view.drawerChats.length, 1);
             compare(view.drawerChats[0].title, "Check storage");
             session.applyEvent({type: "start", conversation_id: "first", title: "Storage check"});
@@ -594,7 +691,7 @@ Item {
             waitForRendering(view);
             mouseClick(button(view, "Show conversations"));
             verify(view.sidebarVisible);
-            compare(view.width, compactWidth + view.sidebarWidth);
+            tryCompare(view, "width", compactWidth + view.sidebarWidth);
             keyClick(Qt.Key_Escape);  // Escape closes the drawer and keeps the chat
             verify(!view.sidebarVisible);
             compare(heading.text, "Storage check");
@@ -602,7 +699,7 @@ Item {
             mouseClick(findChild(view, "assistantBack"));
             compare(heading.text, "Home");
             verify(!view.sidebarVisible);
-            compare(view.width, compactWidth);
+            tryCompare(view, "width", compactWidth);
         }
 
         function test_chatTitles() {

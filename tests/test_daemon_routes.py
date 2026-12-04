@@ -280,6 +280,14 @@ class RouteTests(unittest.TestCase):
         self.assertIn({"name": "query", "type": "string", "required": True}, find_files["arguments"])
         self.assertEqual((find_files["query_argument"], find_files["limit_argument"]), ("query", "limit"))
 
+    def test_muting_updates_removes_the_active_cue_and_persists(self):
+        self.server.activity.observe_nudges(disk=True, updates=True)
+        status, _ = self.call("POST", "/ui", {"changes": {"nudge_updates": False}})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.call("GET", "/icon/activity")[1]["nudges"], ["disk"])
+        self.assertFalse(json.loads(self.config_file.read_text())["ui"]["nudge_updates"])
+        self.assertTrue(self.call("GET", "/health")[1]["ui"]["nudge_disk"])
+
     def test_dismissing_one_nudge_updates_the_shared_activity_snapshot(self) -> None:
         self.server.activity.observe_nudges(battery=True, disk=True)
         self.assertEqual(self.call("GET", "/icon/activity")[1]["nudges"], ["battery", "disk"])

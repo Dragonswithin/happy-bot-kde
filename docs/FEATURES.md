@@ -93,7 +93,7 @@ Fix the selected text:
 - ✓ Select text in any application, press a key, and choose "Fix grammar",
   "Shorter", "Translate" or "Explain" as answer buttons; a local AI rewrites
   it and "Replace" types the result back through the typing permission.
-  (Phase 9: the "Fix selected text" shortcut; the AI follows the privacy
+  (Phase 9: the "Rewrite selected text" shortcut; the AI follows the privacy
   setting for text read from applications; Replace pastes over the
   selection and restores the clipboard. Fix grammar and Replace checked in
   KWrite on 2026-11-30; a replacement keeps the newline and indent around
@@ -158,7 +158,7 @@ Start screen and System info (requested 2026-11-25, Phase 11):
 Mascot nudges and the floating shortcut (Phase 12):
 
 - ✓ A small gold note on the mascot signals low battery, low disk space,
-  waiting updates or a pending restart. Open Happy Bot to see the issue and
+  waiting updates or a pending restart. Each has its own switch in Settings → Notifications. Open Happy Bot to see the issue and
   its suggested action on Home (not over a chat or another page). Dismiss a nudge to hide it until the condition clears
   and returns. The pose has been rendered and checked at panel and floating sizes,
   and seen on 2026-11-30 for waiting updates on the tray icon, the docked
@@ -250,7 +250,7 @@ Automation and help:
   is set in the app and shared, so both always match.
 - ● A floating button over other windows (a layer-shell surface: anywhere on
   the screen, dragged to move, faded while not in use) and a hotkey set on
-  the app's Appearance page; both open Happy Bot with the application in use
+  the app's Keyboard Shortcuts page; both open Happy Bot with the application in use
   sent along with the questions as background, unseen, so nobody has to
   say which application they mean (and can still ask about another). The
   button opens into Happy Bot itself, right where it is, so the panel is not
@@ -322,7 +322,7 @@ Automation and help:
 - ● Continue a conversation from the CLI and back. (happy-bot history,
   ask --conversation)
 - ● A notification when a long task finishes (done for long requests; a switch
-  under Behaviour turns it off, and its icon follows the mascot setting);
+  under Notifications turns it off, and its icon follows the mascot setting);
   clicking it reopens the thread. (its Open button opens the popup through the
   applet's shortcut action, which the maintainer saw open the popup; the button itself
   not yet clicked)

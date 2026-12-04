@@ -120,9 +120,13 @@ def _folder(box: imaplib.IMAP4, flag: str, configured: str = "") -> str:
 def check(account: dict[str, Any]) -> str:
     box = _imap(account)
     try:
-        box.select("INBOX", readonly=True)
+        status, _ = box.select("INBOX", readonly=True)
+        if status != "OK":
+            raise MailError("The incoming mail server would not open the inbox.")
     finally:
         box.logout()
+    if account.get("read_only"):
+        return "Happy Bot opened the inbox in read-only mode."
     with _smtp(account):
         pass
     return "Both mail servers accepted the login."

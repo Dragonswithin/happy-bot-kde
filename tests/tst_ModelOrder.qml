@@ -49,6 +49,11 @@ Item {
         HappyBot.AdvancedModels { page: store; width: 700 }
     }
 
+    Component {
+        id: modelSettingsPage
+        HappyBot.ConfigChatModels { width: 720; height: 900 }
+    }
+
     TestCase {
         name: "ModelOrder"
         when: windowShown
@@ -84,6 +89,121 @@ Item {
             thinking.activated(1);
             compare(store.settings.models.one.thinking, "off");
             verify(findChild(panel.item, "modelLongestReply").visible);
+            const picker = findChild(chat, "chatRouterPicker");
+            picker.activated(2);
+            verify(!findChild(panel.item, "routingHint-one").visible);
+            picker.activated(0);
+        }
+
+        function test_settings_order_and_handoff_survive_theme_switch() {
+            let saved = JSON.parse(JSON.stringify(store.settings));
+            saved.ui = {robot_mascot:true, robot_style:"orbit"};
+            const client = {request(method, path, body, ok) {
+                if (path === "/settings") {
+                    if (method === "PUT") saved = body.settings;
+                    ok({settings:saved, ranked_models:["two","one"]});
+                } else ok({});
+            }};
+            const config = createTemporaryObject(modelSettingsPage, parent, {client:client});
+            verify(config);
+            const backend = findChild(config, "chatModelStore");
+            const automatic = findChild(config, "automaticModelOrder");
+            waitForRendering(automatic);
+            mouseClick(automatic);
+            compare(saved.auto_rank_models, false);
+            const actions = findChild(config, "modelRowActions");
+            actions.children.find(item => item.text === "Ask one later").clicked();
+            compare(saved.model_order, ["two", "one"]);
+            const handoff = findChild(config, "modelHandoff-two");
+            compare(handoff.accent, HappyBot.Look.robotDesign("orbit").accent);
+            waitForRendering(handoff);
+            mouseClick(handoff);
+            verify(saved.models.two.hand_over_long);
+            verify(findChild(config, "handoffRoute-two").text.includes("one is next in line"));
+            verify(findChild(config, "handoffRoute-one").text.includes("Last available model"));
+            findChild(config, "modelSettings-two").checked = true;
+            verify(findChild(config, "modelSettingsPanel-two").item);
+            backend.save(settings => { settings.ui.robot_mascot = false; });
+            compare(handoff.nativeLook, true);
+            waitForRendering(handoff);
+            mouseClick(handoff);
+            compare(saved.models.two.hand_over_long, false);
+            const router = findChild(config, "chatRouterPicker");
+            compare(router.nativeLook, true);
+            verify(!router.visible);
+            waitForRendering(automatic);
+            mouseClick(automatic);
+            verify(router.visible);
+            router.activated(1);
+            verify(saved.models.one.chat_router);
+            verify(!handoff.visible);
+            const detailButton = findChild(config, "modelSettings-two");
+            detailButton.checked = false;
+            verify(!findChild(config, "routingHint-two"));
+            detailButton.checked = true;
+            const hint = findChild(config, "routingHint-two");
+            verify(hint.visible);
+            hint.text = "Comparing long documents";
+            hint.editingFinished();
+            compare(saved.models.two.routing_hint, hint.text);
+            backend.save(settings => { settings.ui.robot_mascot = true; });
+            compare(router.nativeLook, false);
+            waitForRendering(automatic);
+            mouseClick(automatic);
+            verify(handoff.visible && !router.visible);
+            verify(saved.models.one.chat_router);
+            waitForRendering(automatic);
+            mouseClick(automatic);
+            compare(router.currentIndex, 1);
+            verify(router.visible && !handoff.visible);
+            router.activated(0);
+            verify(handoff.visible);
+        }
+
+        function test_recommend_a_router_for_this_computer() {
+            const original = store.settings;
+            try {
+                const compact = {model:"one", download_gb:2, use_gpu:true, memory_gib:6};
+                page.guided = true;
+                page.options = {quick:compact, chat:compact, fitting_models:[compact]};
+                const download = findChild(page, "downloadRecommendedRouter");
+                verify(download.visible);
+                compare(download.text, "Download recommended router");
+                verify(download.hint.includes("hasn’t been downloaded"));
+                page.options = {quick:Object.assign({}, compact, {downloaded:true}), chat:compact, fitting_models:[compact]};
+                compare(download.text, "Use downloaded router");
+                download.clicked();
+                compare(store.starterCalls[0].body, {model:"one", router:true});
+                page.adding = "";
+                page.starterJob = {state:"idle"};
+                store.save(settings => {
+                    settings.models.one.routing_profile = {tools:"verified", reply_ms:350};
+                    settings.models.two.routing_profile = {tools:"verified", reply_ms:100};
+                });
+                verify(!download.visible);
+                compare(page.recommendedRouter, "one"); // the quicker hosted service is ineligible
+                store.save(settings => { settings.models.two.base_url = "http://localhost:81"; });
+                compare(page.recommendedRouter, "one"); // only one is a compact model that fits
+                page.options = {quick:compact, chat:compact, fitting_models:[compact, {model:"two", download_gb:3}]};
+                compare(page.recommendedRouter, "two"); // comparable models use the measured timings
+                page.options = {quick:compact, chat:compact, fitting_models:[compact]};
+                const picker = findChild(page, "chatRouterPicker");
+                verify(picker.model[1].includes("recommended"));
+                const automatic = findChild(page, "automaticModelOrder");
+                automatic.checked = false;
+                automatic.toggled();
+                automatic.checked = true;
+                automatic.toggled();
+                compare(page.routerName, "one");
+            } finally {
+                page.routerSetupModel = "";
+                page.selectedModel = "";
+                page.options = null;
+                page.guided = false;
+                page.adding = "";
+                store.starterCalls = [];
+                store.settings = original;
+            }
         }
 
         function test_starter_setup_submits_only_the_chosen_model() {
@@ -122,7 +242,16 @@ Item {
                 const models = [{model:"first", download_gb:3, vision:true}, {model:"second", download_gb:1, vision:false}];
                 page.guided = true;
                 page.adding = "download";
-                page.options = {chat:models[0], fitting_models:models};
+                page.options = {chat:models[0], quick:models[1], fitting_models:models};
+                const quick = findChild(page, "starterSpeedChoice");
+                const original = store.settings;
+                try {
+                    for (const mascot of [true, false]) {
+                        store.save(settings => { settings.ui = {robot_mascot:mascot, robot_style:"orbit"}; });
+                        compare(quick.nativeLook, !mascot);
+                        quick.clicked();
+                    }
+                } finally { store.settings = original; }
                 const picker = findChild(page, "fittingModelPicker");
                 const choices = findChild(page, "otherStarterChoices");
                 compare(page.starterChat.model, "first");

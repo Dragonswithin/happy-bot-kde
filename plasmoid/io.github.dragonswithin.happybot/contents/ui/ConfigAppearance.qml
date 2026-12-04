@@ -10,8 +10,6 @@ import QtQuick.Layouts
 
 import org.kde.kcmutils as KCM
 import org.kde.kirigami as Kirigami
-import org.kde.kquickcontrols
-import org.kde.plasma.plasmoid
 
 /**
  * "Appearance" page of the Happy Bot app's settings dialog: how Happy Bot
@@ -26,12 +24,6 @@ import org.kde.plasma.plasmoid
  *   values, always matches the app.
  * - The app itself (`GET /app`, `POST /app`, src/happy_bot/app_control.py):
  *   whether it starts at login, read again every few seconds.
- * - The hotkey: this app copy's global shortcut (`Plasmoid.globalShortcut`),
- *   stored in `saveConfig` when the user applies, as on Plasma's Keyboard
- *   Shortcuts page. It opens the floating Happy Bot knowing which
- *   application the user is in. Recording one needs a keyboard, so a few
- *   ready shortcuts (`readyShortcuts`) can be chosen with a tap instead
- *   (roadmap Phase 27); one Plasma already uses elsewhere does nothing.
  * - The panel widget's look (`GET`/`POST /panel`, src/happy_bot/panel_widget.py):
  *   the icon or a search bar, and the bar's width. They are that widget's own
  *   Plasma settings, changed at once through the Plasma shell, so Happy Bot
@@ -46,18 +38,12 @@ KCM.SimpleKCM {
 
     property string cfg_daemonUrl: ""
 
-    property bool unsavedChanges: false
     readonly property var ui: SharedUiPreferences.ui
     property bool appAutostart: false
     property var panelWidgets: []  // [{id, search_bar, bar_width, vertical}], from GET /panel
     readonly property bool onPanel: panelWidgets.length > 0
     readonly property bool searchBar: panelWidgets.some(widget => widget.search_bar)
     property string problem: ""
-
-    function saveConfig() {
-        Plasmoid.globalShortcut = hotkey.keySequence;
-        page.unsavedChanges = false;
-    }
 
     function save(changes) {
         SharedUiPreferences.save(changes);
@@ -129,7 +115,7 @@ KCM.SimpleKCM {
             Layout.fillWidth: true
             enabled: page.ui !== null
             title: i18n("Theme")
-            iconName: "preferences-desktop-icons"
+            iconName: "color-management"
             description: i18n("Choose a mascot and its colors, or use Native to match your KDE desktop.")
             headerArtwork: GreetingPortrait {
                 accent: Look.assistantAccent(page.ui?.robot_mascot ?? true, robotStyle, Kirigami.Theme.highlightColor)
@@ -151,12 +137,6 @@ KCM.SimpleKCM {
                 text: i18n("Animate the robot")
                 checked: page.ui !== null && page.ui.mascot_animations !== false
                 onToggled: page.save({ mascot_animations: checked })
-            }
-
-            SetupCheckBox {
-                text: i18n("Show helpful nudges")
-                checked: page.ui !== null && page.ui.mascot_nudges !== false
-                onToggled: page.save({ mascot_nudges: checked })
             }
 
         }
@@ -201,33 +181,6 @@ KCM.SimpleKCM {
             Kirigami.FormLayout {
                 Layout.fillWidth: true
 
-                KeySequenceItem {
-                    id: hotkey
-                    Kirigami.FormData.label: i18n("Keyboard shortcut:")
-                    ThemedControls.EmbeddedButtons { host: hotkey }
-                    keySequence: Plasmoid.globalShortcut
-                    patterns: ShortcutPattern.Modifier | ShortcutPattern.ModifierAndKey
-                    onKeySequenceModified: page.unsavedChanges = keySequence !== Plasmoid.globalShortcut
-                }
-                Flow {
-                    id: readyShortcuts
-                    objectName: "readyShortcuts"
-                    Kirigami.FormData.label: i18n("Or choose:")
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    Repeater {
-                        model: ["Meta+H", "Meta+Shift+Space", "Ctrl+Alt+H"]
-                        ThemedControls.Button {
-                            required property string modelData
-                            text: modelData
-                            onClicked: {
-                                hotkey.keySequence = modelData;
-                                page.unsavedChanges = hotkey.keySequence !== Plasmoid.globalShortcut;
-                            }
-                        }
-                    }
-                }
-
                 ThemedControls.SpinBox {
                     Kirigami.FormData.label: i18n("Shortcut size:")
                     Accessible.name: i18n("Floating shortcut size")
@@ -271,7 +224,7 @@ KCM.SimpleKCM {
             Layout.fillWidth: true
             enabled: page.ui !== null
             title: i18n("Panel widget")
-            iconName: "preferences-desktop-plasma"
+            iconName: "view-split-left-right"
             description: page.onPanel
                 ? i18n("On a horizontal panel you can type directly into a search bar. Vertical panels always show the icon.")
                 : i18n("To add Happy Bot to your panel, right-click (or press and hold) the panel, choose Add Widgets… and drag Happy Bot onto it.")

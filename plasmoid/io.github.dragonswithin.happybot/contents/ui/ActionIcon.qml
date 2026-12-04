@@ -11,7 +11,7 @@ Item {
     property string fallback: ""
     readonly property bool bundled: String(source).startsWith(Qt.resolvedUrl("../images/actions/").toString())
     readonly property bool valid: bundled ? artwork.status === Image.Ready : desktopIcon.valid
-    readonly property color ink: Qt.tint(Kirigami.Theme.textColor, Qt.alpha(accent, 0.55))
+    readonly property color ink: Look.iconInk(Kirigami.Theme.textColor, accent)
     ControlsImpl.IconImage {
         id: artwork
         anchors.fill: parent

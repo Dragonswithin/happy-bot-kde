@@ -59,6 +59,21 @@ def run(replies: list, model: dict | None = None) -> dict[str, dict]:
 
 
 class ModelCheckTests(unittest.TestCase):
+    def test_only_first_visible_words_stop_the_timer(self):
+        provider = ScriptedProvider([[TextDelta(" "), TextDelta("ready"), TextDelta(".")]])
+        with mock.patch.object(model_check.time, "monotonic", side_effect=[10, 12.5]):
+            reply = model_check._Reply(provider, [], [])
+        self.assertEqual(reply.first_text_ms, 2500)
+
+    def test_managed_setup_times_observed_loaded_states(self):
+        for states, expected in [([False, True], {"cold", "warm"}), ([True], {"warm"}), ([None, None], set())]:
+            with self.subTest(states=states):
+                answers = [text("ready")] * (2 if len(expected) == 2 else 1)
+                provider = ScriptedProvider(answers + [calls(WEATHER), calls(WEATHER, CLOCK), text("4242"), text("4242")])
+                with mock.patch.object(model_check, "create_provider", return_value=provider):
+                    result = model_check.run(LOCAL, loaded=mock.Mock(side_effect=states))[0]
+                self.assertEqual({state for state in ("cold", "warm") if result.get(f"{state}_first_text_ms")}, expected)
+
     def test_a_model_that_does_everything_passes(self) -> None:
         results = run([text("ready"), calls(WEATHER), calls(WEATHER, CLOCK), text("17 degrees, report 4242"),
                        text("Report 4242."), text("Red")], {**LOCAL, "vision": True})

@@ -93,7 +93,7 @@ class SetupSequenceTests(unittest.TestCase):
     """What a setup writes for the engine: on a new engine the suggested context and keep-loaded time, on an
     existing one the user's own keep-loaded choice; and the engine is tuned last (engine_tuning.py)."""
 
-    def run_setup(self, existing_unit: bool) -> tuple[list, SimpleNamespace, dict]:
+    def run_setup(self, existing_unit: bool, *, specialist=False, cached=False) -> tuple[list, SimpleNamespace, dict]:
         job = local_chat.StarterJob()
         calls: list = []
         with TemporaryDirectory() as tmp:
@@ -112,6 +112,7 @@ class SetupSequenceTests(unittest.TestCase):
                 return "http://127.0.0.1:80"
 
             def use(server, body, before_save, runtime_context):
+                self.assertEqual(body["job"], "none" if specialist else "main")
                 calls.append("tested")
                 before_save()
                 return {"ok": True, "message": "Ready."}
@@ -128,8 +129,15 @@ class SetupSequenceTests(unittest.TestCase):
                 patch.object(local_chat.model_setup, "use", side_effect=use),
                 patch.object(local_chat, "_systemctl"),
             ):
-                job._run(srv, {"model": "qwen3.8:27b"}, {"amd_engine": True})
+                with patch.object(local_chat, "pull") as pull:
+                    job._run(srv, {"model": "qwen3.8:27b", "downloaded": cached}, {"amd_engine": True}, specialist=specialist)
+                    self.assertEqual(pull.call_count, 0 if cached else 1)
         return calls, srv, job.status()
+
+    def test_cached_specialist_uses_existing_engine_settings(self):
+        calls, _, status = self.run_setup(existing_unit=True, specialist=True, cached=True)
+        self.assertEqual(calls, [("service", None, None), "tested"])
+        self.assertEqual(status["state"], "done")
 
     def test_a_new_engine_gets_the_suggestions_and_is_tuned_last(self):
         calls, _, status = self.run_setup(existing_unit=False)

@@ -250,6 +250,8 @@ def _addresses(value: Any, name: str) -> list[str]:
 
 def _message(arguments: dict[str, Any], read_settings: Settings):
     account = _mail(read_settings)
+    if account.get("read_only"):
+        raise ToolFailure("This mail account is set to read-only.")
     reply = None
     if arguments.get("reply_to"):
         try:
@@ -354,11 +356,6 @@ def pim_tools(read_settings: Settings | None) -> list[Tool]:
                  lambda a: find_contact(a, read_settings), summarize=lambda a: f"Look up {a.get('words', '')}"),
         ]
     if pim_accounts.mail_ready(settings):
-        addresses = {"type": "array", "items": {"type": "string"}}
-        message = {"to": addresses, "cc": addresses, "subject": {"type": "string"}, "text": {"type": "string"},
-                   "reply_to": {"type": "string", "description": "A message id from list_mail, to reply to it"},
-                   "attachments": {"type": "array", "items": {"type": "string"},
-                                   "description": "Full paths of files to attach (20 MB in all at most)"}}
         tools += [
             Tool("list_mail", "The user's newest mail, or only unread, or messages containing words; each with its id. "
                  "Does not mark anything read.",
@@ -368,6 +365,15 @@ def pim_tools(read_settings: Settings | None) -> list[Tool]:
             Tool("read_mail", "Read one message by its id from list_mail. Does not mark it read.",
                  object_schema({"id": {"type": "string"}}, ["id"]), RISK_READ, lambda a: read_mail(a, read_settings),
                  summarize=lambda a: "Read a message"),
+        ]
+        if settings["pim"]["mail"].get("read_only"):
+            return tools
+        addresses = {"type": "array", "items": {"type": "string"}}
+        message = {"to": addresses, "cc": addresses, "subject": {"type": "string"}, "text": {"type": "string"},
+                   "reply_to": {"type": "string", "description": "A message id from list_mail, to reply to it"},
+                   "attachments": {"type": "array", "items": {"type": "string"},
+                                   "description": "Full paths of files to attach (20 MB in all at most)"}}
+        tools += [
             Tool("draft_mail", "Save a new message, or a reply (reply_to), in the user's Drafts folder.",
                  object_schema(message, ["text"]), RISK_CHANGE, lambda a: draft_mail(a, read_settings),
                  classify=_draft_risk, summarize=lambda a: "Save a draft"),

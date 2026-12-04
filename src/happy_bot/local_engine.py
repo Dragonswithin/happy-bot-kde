@@ -166,6 +166,7 @@ def for_model(server: "AssistantServer", name: str) -> dict[str, Any]:
     from . import engine_tuning
     found = engine_tuning.record(server.settings)
     return {**plan(endpoint, model["model"], engine), "threads": engine["threads"], "backend": engine["backend"],
+            "loaded": local_chat.model_loaded(endpoint, model["model"]),
             "cpu_threads": os.cpu_count() or 1,
             "tuning": found, "tuning_summary": engine_tuning.summary(found) if found else "",
             "tune": server.engine_tuning.status()}

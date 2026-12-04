@@ -4,6 +4,7 @@ import math
 import os
 import json
 import time
+import re
 import platform
 import shutil
 from pathlib import Path
@@ -90,6 +91,25 @@ def gpu_plan(devices, available):
     return best, budget, single, count, shared
 
 
+def model_downloaded(store, model):
+    """Check the manifest and completed blobs in Happy Bot's active Ollama model store."""
+    family, tag = model.split(":")
+    manifest = store / "manifests" / "registry.ollama.ai" / "library" / family / tag
+    try:
+        data = json.loads(manifest.read_bytes())
+        if not isinstance(data, dict) or not isinstance(data.get("layers"), list) or not data["layers"]:
+            return False
+        for blob in [data.get("config"), *data["layers"]]:
+            if not isinstance(blob, dict) or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(blob.get("digest"))):
+                return False
+            path = store / "blobs" / blob["digest"].replace(":", "-")
+            if not path.is_file() or path.stat().st_size != blob.get("size"):
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def options(root=None, *, refresh=False, force=False, chat_folder=None):
     """What this computer can run, with the catalog's starters. ``chat_folder`` is where local chat would be
     installed (local_chat.root for the user's settings); its drive's free space decides what fits."""
@@ -109,6 +129,8 @@ def options(root=None, *, refresh=False, force=False, chat_folder=None):
     except OSError:
         disk_free = None
     state = starter_catalog.catalog(root, refresh=refresh, force=force)
+    store = (chat_folder or local_chat.root()) / "models"
+    models = [{**entry, "downloaded": model_downloaded(store, entry["model"])} for entry in state["models"]]
     amd_engine = gpu.get("driver") == "amdgpu" or "radeon" in gpu.get("name", "").lower()
     try:
         engine_bytes = local_chat.runtime_bytes(amd_engine, chat_folder or local_chat.root())
@@ -117,7 +139,7 @@ def options(root=None, *, refresh=False, force=False, chat_folder=None):
     # Leave staging room for the compressed package and its unpacked libraries.
     model_space = max(0, disk_free - 4 * engine_bytes) if disk_free is not None else None
     result = describe(release, platform.machine(), os.cpu_count() or 1, memory,
-                      bool(shutil.which("ollama")), bool(voice.local_speech_engine()), budget, models=state["models"], disk_free=model_space,
+                      bool(shutil.which("ollama")), bool(voice.local_speech_engine()), budget, models=models, disk_free=model_space,
                       single_vram=vram if gpu_count > 1 else budget)
     base = starter_catalog.fits(state["feature_thresholds"]["whisper_base"], available, result["threads"], disk_free)
     result.update(speech_model="base" if base else "tiny", amd_engine=amd_engine, engine_download_gb=round(engine_bytes / 1e9, 1),
@@ -142,7 +164,7 @@ def describe(release, arch, threads, memory, ollama, whisper, vram=0, *, models=
         for entry in models:
             # Reserve space for the managed engine’s KV cache and desktop tool definitions.
             size = entry["download_gb"]
-            if disk_free is not None and disk_free < size * 1e9 + GIB:
+            if disk_free is not None and disk_free < (0 if entry.get("downloaded") else size * 1e9) + GIB:
                 continue
             needed = max(entry["memory_gib"] * GIB, size * 1e9 * 1.3 + 3.5 * GIB)
             cpu_fit = bool(entry["cpu_threads"]) and threads >= entry["cpu_threads"] and available >= needed
@@ -155,6 +177,11 @@ def describe(release, arch, threads, memory, ollama, whisper, vram=0, *, models=
     fits.sort(key=lambda model: not model["use_gpu"])
     chat = fits[0] if fits else None
     lighter = next((entry for entry in fits[1:] if entry["download_gb"] < chat["download_gb"]), None)
+    # Among models with the same hardware fit, offer a substantially smaller one for short
+    # questions. Keep catalog preference within the size budget, including tool capability.
+    smaller = [entry for entry in fits[1:] if entry["use_gpu"] == chat["use_gpu"]
+               and entry["download_gb"] <= chat["download_gb"] * 0.7]
+    quick = next((entry for entry in smaller if entry["download_gb"] <= 4), smaller[0] if smaller else None)
     picture = next((entry for entry in fits if entry["vision"]), None)
     family = {release.get("ID", ""), *release.get("ID_LIKE", "").split()}
     if "arch" in family or "cachyos" in family:
@@ -171,7 +198,7 @@ def describe(release, arch, threads, memory, ollama, whisper, vram=0, *, models=
             "arch": arch, "threads": threads, "disk_free_gib": round(disk_free / GIB, 1) if disk_free is not None else None,
             "total_gib": round(total / GIB, 1) if total is not None else None,
             "available_gib": round(available / GIB, 1) if available is not None else None,
-            "ollama": ollama, "ollama_supported": supported, "chat": chat, "lighter": lighter, "picture": picture, "fitting_models": fits,
+            "ollama": ollama, "ollama_supported": supported, "chat": chat, "quick": quick, "lighter": lighter, "picture": picture, "fitting_models": fits,
             "whisper_cli": whisper, "package_hint": package_hint,
             "speech_model": "base" if available is not None and available >= GIB and threads >= 4 else "tiny",
             "speech_tight": available is not None and available < GIB // 2}

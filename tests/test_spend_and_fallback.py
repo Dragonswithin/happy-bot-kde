@@ -188,6 +188,16 @@ class ModelOrderTests(unittest.TestCase):
         self.assertEqual([name for name, _, _ in chain], ["small"])
         self.assertIn("local only", skipped[0])
 
+    def test_existing_router_is_preserved_when_automatic_gains_control_of_routing(self):
+        legacy = {"version": 1, "auto_rank_models": False, "model_order": ["other", "small"],
+                  "models": {"small": {**LOCAL, "chat_router": True}, "other": HOSTED}}
+        upgraded = validate_settings(legacy)
+        self.assertTrue(upgraded["auto_rank_models"])
+        manual = validate_settings({**upgraded, "auto_rank_models": False})
+        self.assertFalse(manual["auto_rank_models"])
+        self.assertEqual(manual["model_order"], ["other", "small"])
+        self.assertTrue(manual["models"]["small"]["chat_router"])
+
     def test_a_failure_goes_to_the_next_model_with_a_notice(self) -> None:
         conversation, events = Conversation(), []
         chain = [("big", HOSTED, Failing()), ("small", LOCAL, Answering())]
@@ -213,6 +223,20 @@ class ModelOrderTests(unittest.TestCase):
         done = events[-1]
         self.assertEqual((done["model"], len(done["actions"])), ("big", ask_stream.HAND_OVER_STEPS))
         self.assertEqual([e["type"] for e in events].count("done"), 1)
+
+    def test_third_model_needs_the_middle_model_to_hand_off_unfinished_work(self):
+        for middle_handoff in (False, True):
+            with self.subTest(middle_handoff=middle_handoff):
+                events = []
+                first, middle = Looping(), Looping()
+                chain = [("first", {**LOCAL, "hand_over_long": True}, first),
+                         ("middle", {**LOCAL, "hand_over_long": middle_handoff}, middle),
+                         ("last", LOCAL, Answering())]
+                ask_stream._run_chain(chain, Conversation(), note_registry(), events.append, None,
+                                      {**self.agent, "max_steps": 7})
+                self.assertEqual(first.step, 4)
+                self.assertEqual(middle.step, 4 if middle_handoff else 7)
+                self.assertEqual(events[-1]["model"], "last" if middle_handoff else "middle")
 
 
 class BusyModelTests(unittest.TestCase):

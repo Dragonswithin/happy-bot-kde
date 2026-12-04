@@ -20,6 +20,22 @@ import org.kde.kirigami as Kirigami
  * the status line, and is handed to SetupOverview.qml as its `page`.
  */
 KCM.SimpleKCM {
+    id: setup
+    // Plasma Desktop appends its single widget-activation page to the app's categories.
+    // Setup opens first. Remove that duplicate only in this Happy Bot app settings window.
+    Component.onCompleted: Qt.callLater(function() {
+        for (let item = setup.parent; item; item = item.parent) {
+            const model = item.globalConfigModel;
+            if (!model) continue;
+            for (let i = 0; i < model.count; ++i) {
+                if (String(model.get(i).source).endsWith("/ConfigurationShortcuts.qml")) {
+                    model.removeCategoryAt(i);
+                    return;
+                }
+            }
+        }
+    })
+
     ColumnLayout {
         readonly property var controlAppearance: store.settings?.ui
         spacing: Kirigami.Units.largeSpacing

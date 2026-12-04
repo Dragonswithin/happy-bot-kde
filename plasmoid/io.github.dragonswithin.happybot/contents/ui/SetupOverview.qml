@@ -45,19 +45,19 @@ ColumnLayout {
 
         readonly property var settings: section.page.settings || ({})
         readonly property var steps: [
-            {id: "chat", title: i18n("Chat"), icon: "dialog-messages",
+            {id: "chat", title: i18n("Chat"), icon: "view-conversation-balloon-symbolic",
              ready: Object.keys(settings.models || {}).length > 0},
-            {id: "voice", title: i18n("Voice typing"), icon: "audio-input-microphone",
+            {id: "voice", title: i18n("Voice typing"), icon: "audio-input-microphone-symbolic",
              ready: !!settings.voice?.enabled && !!(settings.voice.base_url || settings.voice.whisper_model)},
-            {id: "speech", title: i18n("Read aloud"), icon: "audio-speakers",
+            {id: "speech", title: i18n("Read aloud"), icon: "audio-speakers-symbolic",
              ready: settings.voice?.speech_engine === "piper" ? !!settings.voice.piper_model : settings.voice?.speech_engine === "dispatcher"},
-            {id: "files", title: i18n("File search"), icon: "folder-saved-search",
+            {id: "files", title: i18n("File search"), icon: "edit-find-symbolic",
              ready: !!settings.roles?.file_search || (settings.semantic_search?.folders || []).length > 0},
-            {id: "web", title: i18n("Web search"), icon: "internet-web-browser", ready: !!settings.roles?.web_search},
-            {id: "library", title: i18n("Offline library"), icon: "accessories-dictionary",
+            {id: "web", title: i18n("Web search"), icon: "globe-symbolic", ready: !!settings.roles?.web_search},
+            {id: "library", title: i18n("Offline library"), icon: "documentation-symbolic",
              ready: (settings.library?.books || []).length > 0},
-            {id: "photos", title: i18n("Photo search"), icon: "camera-photo", ready: !!settings.photos?.enabled},
-            {id: "pictures", title: i18n("Image generation"), icon: "draw-brush", ready: !!settings.pictures?.enabled}
+            {id: "photos", title: i18n("Photo search"), icon: "camera-photo-symbolic", ready: !!settings.photos?.enabled},
+            {id: "pictures", title: i18n("Image generation"), icon: "draw-brush-symbolic", ready: !!settings.pictures?.enabled}
         ]
 
         SetupButton {
@@ -78,7 +78,11 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Icon {
+                    objectName: "setupStepIcon-" + stepRow.modelData.id
                     source: stepRow.modelData.icon
+                    fallback: stepRow.modelData.icon.replace(/-symbolic$/, "")
+                    isMask: true
+                    color: wizardSection.nativeLook ? Kirigami.Theme.textColor : Look.iconInk(Kirigami.Theme.textColor, wizardSection.accent)
                     Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
                     Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
                 }

@@ -445,7 +445,7 @@ Status: built, exit check not yet passed (see Phase 8 findings).
 
 **Phase 9: Fix selected text** (placed by the maintainer on 2026-11-25,
 next on the list chosen that day). Select text in any application, press
-the "Fix selected text" shortcut, choose Fix grammar, Shorter, Translate or
+the "Rewrite selected text" shortcut, choose Fix grammar, Shorter, Translate or
 Explain (or type an instruction), and Replace puts the result in place of
 the selection.
 *Exit:* in a real application (a text editor and a browser field), a person
@@ -2481,7 +2481,7 @@ animation disabled, its priority alongside recording and network activity,
 and returning to the resting face after a nudge clears. The daemon checks
 battery, disk and restart indicators once a minute. Every 15 minutes it
 reads available pacman, apt or dnf update metadata from local caches.
-Appearance’s **Show helpful nudges** switch disables these checks.
+**Settings → Notifications** lets the user disable individual checks or turn off all helpful nudges.
 
 Each of the ten robots and the Native theme has its own set of short sounds for opening the
 assistant, an error, long task completion, an alarm, a reminder, a request

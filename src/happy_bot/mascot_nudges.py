@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from .icon_activity import NUDGE_KINDS
 from .system_monitor import batteries
 from .tools.shell import pending_reboot
 
@@ -90,18 +91,31 @@ def cached_updates() -> bool | None:
     return None if unknown else False
 
 
+def enabled_nudges(ui: dict) -> frozenset[str]:
+    return frozenset(k for k in NUDGE_KINDS if ui.get("mascot_nudges", True) and ui.get(f"nudge_{k}", True))
+
+
 class NudgeReadings:
-    def __init__(self, enabled: Callable[[], bool]) -> None:
+    def __init__(self, enabled: Callable[[], frozenset[str]]) -> None:
         self._enabled = enabled
         self._next_update_check = 0.0
         self._updates: bool | None = None
 
     def snapshot(self) -> dict[str, bool | None]:
-        if not self._enabled():
+        enabled = self._enabled()
+        readings = {}
+        if "updates" in enabled:
+            now = time.monotonic()
+            if now >= self._next_update_check:
+                self._updates = cached_updates()
+                self._next_update_check = now + UPDATE_SECONDS
+            readings["updates"] = self._updates
+        else:
             self._next_update_check = 0.0
-            return {}
-        now = time.monotonic()
-        if now >= self._next_update_check:
-            self._updates = cached_updates()
-            self._next_update_check = now + UPDATE_SECONDS
-        return {"battery": low_battery(), "disk": low_disk(), "restart": bool(pending_reboot()), "updates": self._updates}
+        if "battery" in enabled:
+            readings["battery"] = low_battery()
+        if "disk" in enabled:
+            readings["disk"] = low_disk()
+        if "restart" in enabled:
+            readings["restart"] = bool(pending_reboot())
+        return readings

@@ -1,0 +1,301 @@
+"""Read kernel sensors and drive-reported SMART health in the user's desktop session."""
+import html
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from . import smart_access
+from .system_sensors import _read
+
+UDISKS = "org.freedesktop.UDisks2"
+ROOT = "/org/freedesktop/UDisks2"
+UNITS = {"temp": ("°C", 1000), "fan": ("RPM", 1), "in": ("V", 1000), "curr": ("A", 1000),
+         "power": ("W", 1000000), "energy": ("J", 1000000), "humidity": ("% RH", 1000),
+         "freq": ("MHz", 1000000)}
+SMART_INTERVAL = 60
+
+
+def _number(path):
+    try:
+        return int(_read(path) or "")
+    except ValueError:
+        return None
+
+
+def _temp(raw):
+    # Drivers can encode unused limits as absolute zero or unsigned sentinel values.
+    return raw / 1000 if raw is not None and -273150 < raw < 1000000 else None
+
+
+def _row(key, device, label, value, unit, low=None, high=None, critical=None, alarm=""):
+    quantity = "temperature" if unit == "°C" else "reading"
+    if not alarm and value is not None:
+        if critical is not None and value >= critical:
+            alarm = "Critical " + quantity
+        elif high is not None and value >= high:
+            alarm = "High " + quantity
+        elif low is not None and value <= low:
+            alarm = "Low " + quantity
+    return dict(id=key, device=device, label=label, value=value, unit=unit, low=low, high=high,
+                critical=critical, alarm=alarm)
+
+
+def sensors(root=Path("/sys")):
+    rows = []
+    for chip in sorted((root / "class/hwmon").glob("hwmon*")):
+        driver = _read(chip / "name") or chip.name
+        device = (chip / "device").resolve()
+        model = _read(device / "model")
+        name = f"{model} ({device.name})" if model else driver
+        serial = _read(device / "serial")
+        origin = serial or str(device if (chip / "device").exists() else chip.resolve().parent)
+        for path in sorted(chip.glob("*_input")):
+            match = re.fullmatch(r"([a-z]+)(\d+)_input", path.name)
+            if not match or match[1] not in UNITS:
+                continue
+            prefix = path.name[:-6]
+            unit, scale = UNITS[match[1]]
+            label = _read(chip / (prefix + "_label")) or prefix
+            value = _number(path)
+            fault = _number(chip / (prefix + "_fault")) == 1
+            if value is None and not fault:
+                continue
+            value = None if fault else value / scale
+            alarm = "Sensor fault" if fault else ""
+            if not alarm and any(_number(p) == 1 for p in chip.glob(prefix + "_*alarm")):
+                alarm = "Hardware alarm"
+            limits = {}
+            if unit == "°C":
+                for key, suffix in (("high", "max"), ("critical", "crit"), ("low", "min")):
+                    limits[key] = _temp(_number(chip / (prefix + "_" + suffix)))
+                if limits["low"] is None:
+                    limits["low"] = _temp(_number(chip / (prefix + "_lcrit")))
+            key = f"hwmon:{origin}/{driver}/{prefix}"
+            if driver == "nvme" and serial and prefix == "temp1" and label == "Composite":
+                key = "temperature:nvme:" + serial
+            row = _row(key, name, label, value, unit, **limits, alarm=alarm)
+            if unit != "°C":
+                # A reported operating range (e.g. USB negotiated voltage) is not itself an alarm.
+                for key, suffix in (("low", "min"), ("high", "max"), ("critical", "crit")):
+                    raw = _number(chip / (prefix + "_" + suffix))
+                    if raw is not None:
+                        row[key] = raw / scale
+            rows.append(row)
+    for zone in sorted((root / "class/thermal").glob("thermal_zone*")):
+        value = _temp(_number(zone / "temp"))
+        if value is None:
+            continue
+        limits = {}
+        for trip in zone.glob("trip_point_*_type"):
+            kind = _read(trip)
+            limit = _temp(_number(trip.with_name(trip.name.removesuffix("_type") + "_temp")))
+            if kind in ("hot", "critical") and limit is not None:
+                key = "high" if kind == "hot" else "critical"
+                limits[key] = min(limits.get(key, limit), limit)
+        rows.append(_row("thermal:" + str((zone / "device").resolve() if (zone / "device").exists() else zone.resolve()), _read(zone / "type") or "Thermal zone", zone.name, value, "°C", **limits))
+    return rows
+
+
+def adjusted(row, rules):
+    rule = rules.get(row["id"], {})
+    mode = rule.get("mode", "recommended")
+    raw = row["value"]
+    limits = {key: row.get(key) for key in ("low", "high", "critical")}
+    result = dict(row, raw=raw, recommended=limits, mode=mode)
+    if mode == "ignore":
+        result.update(value=None, alarm="", low=None, high=None, critical=None)
+    elif mode == "custom":
+        value = None if raw is None else raw + (rule.get("offset") or 0)
+        result.update(_row(row["id"], row["device"], row["label"], value, row["unit"],
+                           **{key: rule.get(key) for key in limits},
+                           alarm="Sensor fault" if raw is None and row["alarm"] else ""))
+    return result
+
+
+def _json(command):
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=4, stdin=subprocess.DEVNULL)
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def _bus(path, interface, method, *args):
+    data = _json(["busctl", "--system", "--allow-interactive-authorization=no", "--json=short",
+                  "call", UDISKS, path, interface, method, *args]).get("data")
+    return data[0] if data and isinstance(data[0], dict) else {}
+
+
+def _values(props):
+    return {key: prop["data"] for key, prop in props.items()}
+
+
+def drive_health():
+    objects = _bus(ROOT, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+    devices = {}
+    for obj in objects.values():
+        if UDISKS + ".Block" in obj and UDISKS + ".Partition" not in obj:
+            block = _values(obj[UDISKS + ".Block"])
+            devices[block["Drive"]] = os.fsdecode(bytes(block["Device"]).rstrip(b"\0"))
+    # Keep physical disks visible when UDisks is absent or has no object for them.
+    connected = set(devices.values())
+    for disk in Path("/sys/block").glob("*"):
+        block = "/dev/" + disk.name
+        if (disk / "device").exists() and block not in connected:
+            path = str(disk.resolve())
+            devices[path] = block
+            objects[path] = {UDISKS + ".Drive": {"Model": {"data": _read(disk / "device/model") or disk.name}}}
+    links = smart_access.device_links()
+    drives = []
+    for path, obj in sorted(objects.items()):
+        if UDISKS + ".Drive" not in obj:
+            continue
+        drive = _values(obj[UDISKS + ".Drive"])
+        block = devices.get(path, "")
+        label = drive.get("Model") or drive.get("Vendor") or "Disk"
+        if block:
+            label += f" ({Path(block).name})"
+        link = links.get(block)
+        unit = smart_access.unit_name(link) if link else None
+        granted = bool(unit and smart_access.active(unit))
+        access_note = ""
+        updated = 0
+        controller = UDISKS + ".NVMe.Controller"
+        props = _values(obj.get(controller, obj.get(UDISKS + ".Drive.Ata", {})))
+        known = bool(props.get("SmartUpdated")) and props.get("SmartEnabled", True)
+        kelvin = props.get("SmartTemperature", 0)
+        temp = round(kelvin - 273.15, 1) if known and kelvin > 0 else None
+        high = critical = None
+        issues = {}
+        entries = None
+        if known:
+            for warning in props.get("SmartCriticalWarning", []):
+                issues[warning.replace("_", " ")] = 1
+            if props.get("SmartFailing"):
+                issues["SMART failure predicted"] = 1
+            for field, message in (("SmartNumAttributesFailing", "Failing attributes"),
+                                   ("SmartNumBadSectors", "Bad sectors")):
+                if props.get(field, 0) > 0:
+                    issues[message] = props[field]
+            status = props.get("SmartSelftestStatus", "")
+            if "error" in status or "fatal" in status or "fail" in status:
+                issues["Self-test " + status] = 1
+            if controller in obj:
+                attrs = _values(_bus(path, controller, "SmartGetAttributes", "a{sv}", "0"))
+                if attrs.get("media_errors", 0):
+                    issues["Media errors"] = attrs["media_errors"]
+                entries = attrs.get("num_err_log_entries")
+                if attrs.get("wctemp", 0) > 0:
+                    high = round(attrs["wctemp"] - 273.15, 1)
+                if attrs.get("cctemp", 0) > 0:
+                    critical = round(attrs["cctemp"] - 273.15, 1)
+        elif granted or (block and os.access(block, os.R_OK)):
+            # Some USB bridges speak SAT but have no UDisks ATA interface. Do not wake sleeping disks.
+            info = smart_access.reading(unit) if granted else _json(["smartctl", "-n", "standby", "-H", "-A", "-l", "error", "-j", block])
+            passed = info.get("smart_status", {}).get("passed")
+            known = isinstance(passed, bool)
+            updated = info.get("local_time", {}).get("time_t", 0)
+            if granted and not known:
+                messages = info.get("smartctl", {}).get("messages", [])
+                access_note = " ".join(m["string"] for m in messages if m.get("string")) or "Waiting for a SMART report."
+            temperature = info.get("temperature", {})
+            temp = temperature.get("current")
+            high = temperature.get("op_limit_max")
+            nvme = info.get("nvme_smart_health_information_log", {})
+            if nvme.get("media_errors"):
+                issues["Media errors"] = nvme["media_errors"]
+            entries = nvme.get("num_err_log_entries", info.get("ata_smart_error_log", {}).get("summary", {}).get("count"))
+            if passed is False:
+                issues["SMART failure predicted"] = 1
+            for attr in info.get("ata_smart_attributes", {}).get("table", []):
+                if attr.get("id") in (5, 197, 198) and attr.get("raw", {}).get("value", 0) > 0:
+                    issues[attr["name"].replace("_", " ")] = attr["raw"]["value"]
+        temperature_id = ("temperature:nvme:" + drive["Serial"] if controller in obj and drive.get("Serial")
+                          else "temperature:" + path)
+        drives.append(dict(id=path, temperature_id=temperature_id, label=label, known=known, temp=temp, issues=issues, error_entries=entries,
+                           high=high, critical=critical, updated=updated or props.get("SmartUpdated", 0),
+                           smart_link=link, access_granted=granted, access_note=access_note,
+                           can_grant=bool(link and smart_access.SMARTCTL and not known and not granted)))
+    return drives
+
+
+def notify(title, message):
+    try:
+        return subprocess.run(["notify-send", "--app-name=Happy Bot", "--urgency=critical", "--", title,
+                               html.escape(message)], timeout=4, capture_output=True).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+class HealthMonitor:
+    def __init__(self, preferences):
+        self.preferences = preferences
+        self.latest = {"sensors": [], "drives": [], "sampled": False}
+        self._raw_drives = []
+        self._next_drive_check = 0
+        self._sent = {}
+        self._error_counts = {}
+
+    def refresh_drives(self):
+        self._next_drive_check = 0
+
+    def snapshot(self):
+        """Return one sample to the background sampler, reusing slower SMART reads between polls."""
+        readings = sensors()
+        now = time.monotonic()
+        if now >= self._next_drive_check:
+            self._raw_drives = drive_health()
+            waiting = any(d.get("access_granted") and not d.get("known") for d in self._raw_drives)
+            self._next_drive_check = now + (10 if waiting else SMART_INTERVAL)
+        return {"readings": readings, "drives": self._raw_drives}
+
+    def observe(self, readings, drives):
+        prefs = self.preferences()
+        rules = prefs.get("sensor_rules", {})
+        channels = [adjusted(row, rules) for row in readings]
+        by_id = {row["id"]: row for row in channels}
+        reported_drives = []
+        for drive in drives:
+            item = dict(drive)
+            if drive["temp"] is not None:
+                key = drive.get("temperature_id", "temperature:" + drive["id"])
+                row = by_id.get(key)
+                if row is None:
+                    row = adjusted(_row(key, drive["label"], "SMART", drive["temp"], "°C",
+                                        high=drive["high"], critical=drive["critical"]), rules)
+                    channels.append(row)
+                item["temp"] = row["value"]
+            reported_drives.append(item)
+        self.latest = {"sensors": channels, "drives": reported_drives, "sampled": True}
+        active = {}
+        for row in channels:
+            temperature = row["unit"] == "°C"
+            enabled = prefs.get("notify_temperature", True) if temperature else row["mode"] == "custom"
+            if row["alarm"] and enabled:
+                value = f' ({row["value"]:g} {row["unit"]})' if row["value"] is not None else ""
+                active[row["id"]] = (row["alarm"], "Temperature alert" if temperature else "Sensor alert",
+                                     f'{row["device"]} · {row["label"]}: {row["alarm"]}{value}')
+        for drive in drives:
+            rule = rules.get("smart:" + drive["id"], {})
+            enabled = prefs.get("notify_smart", True) and rule.get("enabled", True)
+            temp_key = drive.get("temperature_id", "temperature:" + drive["id"])
+            use_device_alarm = rules.get(temp_key, {}).get("mode", "recommended") == "recommended"
+            for issue, count in drive["issues"].items():
+                if enabled and (issue != "temperature" or use_device_alarm):
+                    active[(drive["id"], issue)] = (count, "Drive health alert", f'{drive["label"]}: {issue} ({count})')
+            count = drive["error_entries"]
+            if count is not None:
+                old = self._error_counts.get(drive["id"], count)
+                if enabled and count - old >= rule.get("error_step", 1):
+                    if notify("New drive error log entries", f'{drive["label"]}: {count - old} new'):
+                        self._error_counts[drive["id"]] = count
+                elif not enabled or count <= old or drive["id"] not in self._error_counts:
+                    self._error_counts[drive["id"]] = count
+        sent = {}
+        for key, (state, title, message) in active.items():
+            if self._sent.get(key) == state or notify(title, message):
+                sent[key] = state
+        self._sent = sent

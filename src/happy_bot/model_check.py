@@ -62,8 +62,12 @@ class _Reply:
 
     def __init__(self, provider: Any, messages: list[Message], tools: list[ToolSpec]) -> None:
         self.text, self.calls, self.echo, self.input_tokens = "", [], "", 0
+        self.first_text_ms = 0
+        started = time.monotonic()
         for event in provider.stream(messages, tools, threading.Event()):
             if isinstance(event, TextDelta):
+                if not self.first_text_ms and event.text.strip():
+                    self.first_text_ms = max(1, round((time.monotonic() - started) * 1000))
                 self.text += event.text
             elif isinstance(event, ToolCallReady):
                 self.calls.append(event.call)
@@ -86,11 +90,13 @@ def summary(name: str, results: list[dict[str, Any]]) -> tuple[bool, str]:
         return "; ".join(f"{LABELS.get(item['check'], item['check'])}: {item['detail']}" for item in items)
     failed = [item for item in results if item["status"] == "fail"]
     warned = [item for item in results if item["status"] == "warn"]
+    first_text = next((item.get("first_text_ms") for item in results if item["check"] == "answers"), None)
+    timing = f" First words appeared in {first_text / 1000:.2f} s on the short test prompt." if first_text else ""
     if failed:
-        return False, f"{name} has a problem with {describe(failed)}"
+        return False, f"{name} has a problem with {describe(failed)}" + timing
     if warned:
-        return True, f"{name} works. Worth knowing, {describe(warned)}"
-    return True, f"{name} passed every check. It is ready."
+        return True, f"{name} works. Worth knowing, {describe(warned)}" + timing
+    return True, f"{name} passed every check. It is ready." + timing
 
 
 def _result(check: str, status: str, detail: str) -> dict[str, Any]:
@@ -110,7 +116,7 @@ def _png(rgb: tuple[int, int, int], size: int = 32) -> bytes:
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def run(model: dict[str, Any]) -> list[dict[str, Any]]:
+def run(model: dict[str, Any], *, loaded=None) -> list[dict[str, Any]]:
     """Run every check on one model entry (see the module docstring)."""
     try:
         provider = create_provider(model)
@@ -118,9 +124,11 @@ def run(model: dict[str, Any]) -> list[dict[str, Any]]:
         return [_result("answers", "fail", str(error))]
     results = []
 
+    prompt = [SYSTEM, Message("user", "Reply with the single word: ready")]
+    was_loaded = loaded() if loaded else None
     try:
         start = time.monotonic()
-        reply = _Reply(provider, [SYSTEM, Message("user", "Reply with the single word: ready")], [])
+        reply = _Reply(provider, prompt, [])
         reply_ms = max(1, round((time.monotonic() - start) * 1000))
     except ProviderError as error:
         return [_result("answers", "fail", str(error))]
@@ -132,6 +140,17 @@ def run(model: dict[str, Any]) -> list[dict[str, Any]]:
         results.append(_result("answers", "pass", f"answered: {reply.text.strip()[:60]}"))
 
     results[0]["reply_ms"] = reply_ms
+    results[0]["first_text_ms"] = reply.first_text_ms
+
+    if loaded and reply.first_text_ms:
+        if was_loaded is not None:
+            metric = "warm_first_text_ms" if was_loaded else "cold_first_text_ms"
+            results[0][metric] = reply.first_text_ms
+        if was_loaded is not True and loaded() is True:
+            try:
+                results[0]["warm_first_text_ms"] = _Reply(provider, prompt, []).first_text_ms
+            except ProviderError:
+                pass
 
     asked = [SYSTEM, Message("user", "Call get_weather for the city Paris with units system metric. Do not answer yet.")]
     single: _Reply | None = None

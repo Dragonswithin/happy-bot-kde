@@ -86,6 +86,7 @@ from urllib.parse import parse_qs, urlparse
 from . import notification_watcher, read_aloud, routine_events
 from . import (desktop_context, mascot_nudges, routines, selection_fix, sounds, system_monitor, user_timers, voice, web_preferences,
                offline_downloads, offline_library, offline_pages, offline_reader, offline_setup)
+from .hardware_health import HealthMonitor
 from .system_sensors import SensorSampler
 from . import settings as settings_store
 from .ui_settings import merge_ui
@@ -269,6 +270,7 @@ class AssistantServer(ThreadingHTTPServer):
         self.engine_warmup = Warmup(self, report=lambda message: print(message, flush=True))  # local engine prompt cache
         from .photo_index import PhotoIndex
         self.photo_index = PhotoIndex(lambda: self.settings)  # photo search without Immich: the user's folders
+        self.hardware_health = HealthMonitor(lambda: self.settings["ui"])
         self.system_history = system_monitor.History()  # System info's graphs, fed by the sensor sampler
         self.programs = system_monitor.Programs()  # System info's busiest programs
         # The offline library's own pages for the article view, from a separate loopback server (offline_pages).
@@ -282,6 +284,7 @@ class AssistantServer(ThreadingHTTPServer):
         except settings_store.SettingsError as exc:
             self.settings = settings_store.default_settings()
             self.settings_error = str(exc)
+        self.activity.configure_nudges(mascot_nudges.enabled_nudges(self.settings["ui"]))
         self.mcp.configure(settings_store.server_specs(self.settings), offline=self.settings["agent"]["local_only"])
         self.conversations = ConversationStore(ConversationArchive(history_dir, self.settings["history_days"]))
         self.conversations.set_retention(self.settings["history_days"])
@@ -310,6 +313,7 @@ class AssistantServer(ThreadingHTTPServer):
             stored = settings_store.save_settings(new_settings, self.config_file, previous_routines=self.settings["routines"])
             if stored["agent"]["local_only"] and not self.settings["agent"]["local_only"]:
                 self.library_download.cancel.set()
+            self.activity.configure_nudges(mascot_nudges.enabled_nudges(stored["ui"]))
             self.settings = stored
             self.settings_error = ""
             self.mcp.configure(settings_store.server_specs(stored), offline=stored["agent"]["local_only"])
@@ -536,7 +540,9 @@ def serve(host: str, port: int, runtime_dir: Path | None = None) -> int:
 
     sensors = SensorSampler(observe)
     nudges = SensorSampler(observe_nudges, mascot_nudges.NudgeReadings(
-        lambda: server.settings["ui"].get("mascot_nudges", True)), interval=mascot_nudges.SAMPLE_SECONDS)
+        lambda: mascot_nudges.enabled_nudges(server.settings["ui"])), interval=mascot_nudges.SAMPLE_SECONDS)
+    health = SensorSampler(server.hardware_health.observe, server.hardware_health, interval=10)
+    health.start()
     sensors.start()
     nudges.start()
     # Keeps the user's document meaning index current (semantic_search): new and edited documents.
@@ -577,6 +583,7 @@ def serve(host: str, port: int, runtime_dir: Path | None = None) -> int:
         pass
     finally:
         searxng_closing.set()
+        health.stop()
         sensors.stop()
         nudges.stop()
         try:

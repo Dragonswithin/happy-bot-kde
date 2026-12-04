@@ -266,6 +266,7 @@ def run_turn(
     redact: bool = False,
     prepare: Callable[[list[Message]], list[Message]] | None = None,
     report_context: bool = False,
+    succeeded: set[tuple[str, str]] | None = None,
 ) -> None:
     """Run the turn whose user message is the last entry of ``history`` (see module docstring)."""
     request = next((message.text for message in reversed(history) if message.role == "user"), "")
@@ -274,7 +275,8 @@ def run_turn(
         registry = registry.reads_only()
     specs = registry.specs()
     message_window = history_window(specs, context_window)
-    succeeded: set[tuple[str, str]] = set()  # danger calls that already succeeded this turn
+    if succeeded is None:
+        succeeded = set()  # shared across models that handle this turn
     actions: list[dict[str, str]] = []
     usage = {"input_tokens": 0, "output_tokens": 0, "requests": 0}
 
@@ -347,6 +349,8 @@ def run_turn(
                 ok, text = False, ALREADY_DONE
             elif call.arguments_error:
                 ok, text = False, f"The call was not run: {call.arguments_error}. Send the arguments as a JSON object."
+            elif len(calls) > 1 and (tool := registry.get(call.name)) and tool.requires_separate_call:
+                ok, text = False, "Call this tool on its own after reviewing the other results."
             elif registry.get(call.name) is None:
                 ok, text = registry.run(call.name, call.arguments)
             else:

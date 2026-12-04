@@ -275,18 +275,66 @@ class AskEndpointTests(unittest.TestCase):
         self.assertIn("Choose a model with vision", self.request("POST", "/ask", {**body, "model": "m"}).read().decode())
         self.assertEqual(len(self.model.requests), count)
 
+    def test_router_handles_tools_and_can_choose_the_third_model_directly(self):
+        self.configure(read_only=True)
+        cfg = self.call("GET", "/settings")["settings"]
+        base = cfg["models"]["m"]
+        cfg["models"]["fast"] = {**base, "model": "quick-model", "chat_router": True, "hand_over_long": True}
+        cfg["models"]["specialist"] = {**base, "model": "expert-model", "routing_hint": "complex comparisons"}
+        cfg.update(auto_rank_models=True, model_order=["m", "fast", "specialist"])
+        self.assertTrue(self.call("PUT", "/settings", {"settings": cfg})["ok"])
+
+        self.model.replies.extend([chunks_for("", [("c1", "fake__find_files", '{"query":"tax"}')]),
+                                   chunks_for("Found the file.")])
+        events = self.ask("Find my tax file")
+        self.assertEqual(events[-1]["model"], "fast")
+        self.assertEqual([r["model"] for r in self.model.requests], ["quick-model", "quick-model"])
+        offered = {tool["function"]["name"] for tool in self.model.requests[0]["tools"]}
+        self.assertTrue({"fake__find_files", "launch_application", "add_todo", "delegate_to_model"} <= offered)
+        # The router can finish a web lookup or launch a program without a second model.
+        with mock.patch("happy_bot.tools.apps.launch_application", return_value="Opened the app.") as launch:
+            for tool, args in (("fake__web_lookup", {"q": "test"}), ("launch_application", {"name": "Dolphin"})):
+                self.model.replies.extend([chunks_for("", [("simple", tool, json.dumps(args))]), chunks_for("Done.")])
+                turn = self.ask("Use the requested tool")
+                self.assertTrue(next(e for e in turn if e["type"] == "tool_result")["ok"])
+                self.assertEqual(turn[-1]["model"], "fast")
+            launch.assert_called_once()
+        self.model.replies.extend([chunks_for("", [("route", "delegate_to_model", '{"model":"specialist"}')]),
+                                   chunks_for("Here is the comparison.")])
+        events = self.ask("Make a complex comparison")
+        self.assertEqual(events[0]["model"], "fast")
+        self.assertEqual(events[-1]["model"], "specialist")
+        self.assertEqual([r["model"] for r in self.model.requests[-2:]], ["quick-model", "expert-model"])
+        self.assertNotIn("delegate_to_model", [tool["function"]["name"] for tool in self.model.requests[-1]["tools"]])
+        self.assertEqual(sum(e["type"] == "done" for e in events), 1)
+        self.model.replies.append(chunks_for("Pinned model."))
+        self.request("POST", "/ask", {"message":"Hi", "model":"m"}).read()
+        self.assertEqual(self.model.requests[-1]["model"], base["model"])
+
+        cfg["auto_rank_models"] = False
+        self.assertTrue(self.call("PUT", "/settings", {"settings": cfg})["ok"])
+        self.model.replies.append(chunks_for("Manual order."))
+        events = self.ask("Hello")
+        self.assertEqual(events[0]["model"], "m")
+        self.assertNotIn("delegate_to_model", events[0]["tools"])
+        cfg["auto_rank_models"] = True
+        self.assertEqual(self.call("PUT", "/settings", {"settings": cfg})["settings"]["models"]["fast"]["chat_router"], True)
+        self.assertEqual(self.call("GET", "/settings")["ranked_models"][0], "fast")
+
     def test_compatibility_check_updates_settings_and_next_automatic_turn(self):
         self.configure()
         cfg = self.call("GET", "/settings")["settings"]
         cfg["models"]["tested"] = {**cfg["models"]["m"], "model": "tested"}
         self.call("PUT", "/settings", {"settings": cfg})
         checks = [{"check": key, "status": "pass", "detail": "passed"} for key in ("answers", "tool_call", "tool_result")]
+        checks[0]["first_text_ms"] = 120
         checks[0]["reply_ms"] = 250
         with mock.patch("happy_bot.model_check.run", return_value=checks):
             self.assertTrue(self.call("POST", "/models/check", {"name": "tested"})["passed"])
         saved = self.call("GET", "/settings")
         self.assertEqual(saved["ranked_models"], ["tested", "m"])
-        self.assertEqual(saved["settings"]["models"]["tested"]["routing_profile"]["reply_ms"], 250)
+        profile = saved["settings"]["models"]["tested"]["routing_profile"]
+        self.assertEqual((profile["first_text_ms"], profile["reply_ms"]), (120, 250))
         self.assertEqual(self.call("GET", "/health")["models"][0]["name"], "tested")
         self.model.replies.append(chunks_for("Done"))
         self.assertEqual(self.ask("hello")[0]["model"], "tested")

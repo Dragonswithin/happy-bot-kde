@@ -1,9 +1,10 @@
 """Starting with no model service, on machines unlike the development desktop."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
 import unittest
 from unittest.mock import patch
-from happy_bot.setup_options import describe, GIB, options, gpu_plan, kfd_node
+from happy_bot.setup_options import describe, GIB, options, gpu_plan, kfd_node, model_downloaded
 
 
 class SetupOptionsTests(unittest.TestCase):
@@ -12,6 +13,23 @@ class SetupOptionsTests(unittest.TestCase):
         if ram is not None:
             memory["MemAvailable"] = int(ram * GIB)
         return describe({"ID": os_id, "ID_LIKE": like}, arch, threads, memory, False, False)
+
+    def test_download_requires_the_complete_model_in_the_active_store(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder)
+            model = "example:small"
+            self.assertFalse(model_downloaded(store, model))
+            manifest = store / "manifests/registry.ollama.ai/library/example/small"
+            manifest.parent.mkdir(parents=True)
+            blob = {"digest": "sha256:" + "a" * 64, "size": 4}
+            manifest.write_text(json.dumps({"config": blob, "layers": [blob]}))
+            self.assertFalse(model_downloaded(store, model))
+            (store / "blobs").mkdir()
+            path = store / "blobs" / blob["digest"].replace(":", "-")
+            path.write_bytes(b"abc")
+            self.assertFalse(model_downloaded(store, model))
+            path.write_bytes(b"abcd")
+            self.assertTrue(model_downloaded(store, model))
 
     def test_sizes_follow_available_memory_and_cpu(self):
         self.assertIsNone(self.options(ram=1)["chat"])
@@ -31,6 +49,14 @@ class SetupOptionsTests(unittest.TestCase):
         self.assertEqual(self.options(ram=3)["speech_model"], "base")
         self.assertEqual(self.options(ram=.4)["speech_model"], "tiny")
         self.assertTrue(self.options(ram=.4)["speech_tight"])
+
+    def test_quick_alternative_fits_same_hardware_and_is_smaller(self):
+        for gpu in (0, 40 * GIB):
+            plan = describe({}, "x86_64", 8, {"MemAvailable": 32 * GIB}, False, False, gpu)
+            self.assertIn(plan["quick"], plan["fitting_models"])
+            self.assertEqual(plan["quick"]["use_gpu"], plan["chat"]["use_gpu"])
+            self.assertLess(plan["quick"]["download_gb"], plan["chat"]["download_gb"])
+        self.assertIsNone(self.options(ram=5, threads=2)["quick"])
 
     def test_gpu_memory_is_never_added_to_system_ram(self):
         def suggest(ram, vram):

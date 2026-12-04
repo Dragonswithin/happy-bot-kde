@@ -111,12 +111,13 @@ from .context_meter import estimate, history_window
 from .desktop_context import run_command
 from .permissions import PermissionGate
 from .network import is_local_address, urlopen, is_private_model
-from .model_routing import ranked_names
+from .model_routing import chat_router, ranked_names
 from .tool_storage import hide_json, hide_values, secret_values
 from .tools import app_visibility, photo_search
 from .providers import ProviderError, create_provider
 from .tools.catalog import GROUP_DESCRIPTIONS, build_registry
 from .tools.choices import choice_tools
+from .tools.registry import RISK_READ, Tool, ToolFailure, object_schema
 from .tools.mcp_bridge import bridged_name
 
 if TYPE_CHECKING:
@@ -263,13 +264,14 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
             except ClientGone:
                 conversation.cancel.set()
 
+        router = chat_router(settings) if not chosen else ""
         emit({
             "type": "start",
             "conversation_id": conversation.id,
             "title": conversation.title,
             "created": conversation.created,
             "model": chain[0][0],
-            "tools": registry.names(),
+            "tools": registry.names() + (["delegate_to_model"] if router == chain[0][0] and len(chain) > 1 else []),
             "warnings": warnings,
         })
         gate = PermissionGate(
@@ -280,7 +282,8 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         if is_local_address(first["base_url"]) and model_busy(first["base_url"]):
             emit({"type": "notice", "message": "The model is busy with another program; your request will start "
                                                "when it is free."})
-        _run_chain(chain, conversation, registry, emit, gate, agent, turn_image, body.get("walkthrough") is True, files)
+        _run_chain(chain, conversation, registry, emit, gate, agent, turn_image, body.get("walkthrough") is True, files,
+                   router=router)
     finally:
         if body.get("ephemeral") is True:
             server.conversations.forget(conversation.id)
@@ -339,31 +342,61 @@ def _usable(settings: dict[str, Any], names: list[str]) -> tuple[list[tuple[str,
 
 
 def _ordered_chain(settings, chain, history, registry, files=(), *, vision=False):
-    if len(chain) < 2 or not settings.get("auto_rank_models", True):
-        return chain
-    by_name = {row[0]: row for row in chain}
-    messages = attachments.include(list(history), files)
-    needed = estimate(messages, registry.specs(), 0)["used"]
-    return [by_name[name] for name in ranked_names(settings, names=by_name, input_tokens=needed, vision=vision)]
+    if len(chain) > 1 and settings.get("auto_rank_models", True):
+        by_name = {row[0]: row for row in chain}
+        messages = attachments.include(list(history), files)
+        needed = estimate(messages, registry.specs(), 0)["used"]
+        chain = [by_name[name] for name in ranked_names(settings, names=by_name, input_tokens=needed, vision=vision)]
+    return chain
 
 
-def _run_chain(chain, conversation, registry, emit, gate, agent, turn_image=None, walkthrough=False, files=()) -> None:
+def _delegate_tool(candidates, select):
+    choices = {name: model for name, model, _ in candidates}
+    descriptions = [{"name": name, "model": model["model"], "best_for": model.get("routing_hint", ""),
+                     "vision": bool(model.get("vision")), "context_tokens": model.get("context_window", 0),
+                     "tools": model.get("routing_profile", {}).get("tools", "unknown"),
+                     "private_service": is_private_model(model)} for name, model in sorted(choices.items())]
+
+    def delegate(arguments):
+        name = arguments.get("model")
+        if not isinstance(name, str) or name not in choices:
+            raise ToolFailure("Choose a model from the available list.")
+        select(name)
+        return f"{name} will continue the user's request with the results already gathered."
+
+    return Tool("delegate_to_model", "You are the chat router. Answer straightforward requests yourself, using your "
+                "tools when helpful. For work better suited to another model, call this tool on its own as soon as "
+                "you know which model fits. The selected model sees the conversation. Available models: "
+                + json.dumps(descriptions, ensure_ascii=False),
+                object_schema({"model": {"type": "string", "enum": sorted(choices)}}, ["model"]),
+                RISK_READ, delegate, ends_turn=True, requires_separate_call=True)
+
+
+def _run_chain(chain, conversation, registry, emit, gate, agent, turn_image=None, walkthrough=False, files=(), router=""):
     """Give the request to each model in turn until one finishes it (see the module docstring)."""
     carried: list[dict[str, str]] = []
     forward = emit
-    for index, (name, model, provider) in enumerate(chain):
-        last = index == len(chain) - 1
+    remaining = list(chain)
+    succeeded = set()
+    while remaining:
+        name, model, provider = remaining.pop(0)
+        last = not remaining
         held = _attempt(provider, name, model, conversation, registry, forward, gate, agent,
-                        hold_first_error=not last, hand_over=model.get("hand_over_long", False) and not last,
+                        hold_first_error=not last, hand_over=not router and model.get("hand_over_long", False) and not last,
+                        candidates=remaining if name == router else (), succeeded=succeeded,
                         turn_image=turn_image, walkthrough=walkthrough, files=files)
         if held is None:
             return
-        following = chain[index + 1][0]
-        if held["type"] == "error":
+        if held["type"] == "delegate":
+            remaining.sort(key=lambda row: row[0] != held["target"])
+        following = remaining[0][0]
+        if held["type"] == "delegate":
+            emit({"type": "notice", "message": f"{name} chose {following} to continue this request."})
+        elif held["type"] == "error":
             emit({"type": "notice", "message": f"{name} did not answer ({held['message']}); {following} is "
                                                f"answering instead."})
         else:
-            emit({"type": "notice", "message": f"{name} handed this to {following} (it needed more steps)."})
+            emit({"type": "notice", "message": f"{name} handed this to {following} after {HAND_OVER_STEPS} steps that still needed tools."})
         carried += held.get("actions", [])
         forward = _with_earlier_actions(emit, carried)
 
@@ -449,7 +482,10 @@ def preview_context(server, conversation_id: str, chosen: str) -> dict:
         history.insert(0, system)
     registry, _ = build_registry(server.mcp, settings, lambda: server.settings, server.mutate_settings)
     registry = registry.with_tools(choice_tools())
-    name, model, _ = _ordered_chain(settings, chain, history, registry)[0]
+    chain = _ordered_chain(settings, chain, history, registry)
+    name, model, _ = chain[0]
+    if not chosen and name == chat_router(settings) and len(chain) > 1:
+        registry = registry.with_tools([_delegate_tool(chain[1:], lambda _: None)])
     if not app_context.shows_context(agent.get("app_context", app_context.DEFAULT_POLICY), is_private_model(model)):
         registry = registry.without(frozenset({"recall"}))
     capacity = model["context_window"]
@@ -467,6 +503,10 @@ def opening_request(server, name: str, message: str = "Hello") -> tuple[list[Mes
     model = settings["models"][name]
     registry, _ = build_registry(server.mcp, settings, lambda: server.settings, server.mutate_settings)
     registry = registry.with_tools(choice_tools())
+    if name == chat_router(settings):
+        candidates, _ = _usable(settings, [other for other in settings["model_order"] if other != name])
+        if candidates:
+            registry = registry.with_tools([_delegate_tool(candidates, lambda _: None)])
     local = is_private_model(model)
     if not app_context.shows_context(agent.get("app_context", app_context.DEFAULT_POLICY), local):
         registry = registry.without(frozenset({"recall"}))
@@ -479,13 +519,16 @@ def opening_request(server, name: str, message: str = "Hello") -> tuple[list[Mes
 
 def _attempt(provider, name: str, model: dict[str, Any], conversation, registry, emit, gate, agent,
              hold_first_error: bool, hand_over: bool = False, turn_image: str | None = None,
-             walkthrough: bool = False, files=()) -> dict[str, Any] | None:
+             walkthrough: bool = False, files=(), candidates=(), succeeded=None) -> dict[str, Any] | None:
     """Run the turn on one model; return a held event, or None when the turn ended here.
 
     With ``hold_first_error``, an error before anything happened is returned instead of shown, so the
     caller can try the next model; the history is unchanged then. With ``hand_over``, any error, and a
     ``done`` for running out of its ``HAND_OVER_STEPS``, are returned instead, so
     the caller can let the chosen model continue; the history then holds the steps taken so far."""
+    selected = []
+    if candidates:
+        registry = registry.with_tools([_delegate_tool(candidates, selected.append)])
     progressed = [False]
     held: list[dict[str, Any]] = []
 
@@ -501,6 +544,9 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
             usage = event.get("usage") or {}
             event = {**event, "model": name,
                      "cost": spend.record(name, model, usage.get("input_tokens", 0), usage.get("output_tokens", 0))}
+            if selected and event["stop"] == "answered" and not conversation.cancel.is_set():
+                held.append({**event, "type": "delegate", "target": selected[0]})
+                return
             if hand_over and event["stop"] == "step_limit":
                 held.append(event)
                 return
@@ -520,7 +566,7 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
 
     run_turn(provider, conversation.history, registry, guarded, conversation.cancel, model["context_window"],
              max_steps=HAND_OVER_STEPS if hand_over else agent["max_steps"], gate=gate, redact=not local,
-             prepare=prepare, report_context=True)
+             prepare=prepare, report_context=True, succeeded=succeeded)
     return held[0] if held else None
 
 

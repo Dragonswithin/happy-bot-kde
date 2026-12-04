@@ -329,6 +329,10 @@ if [[ -f "${AUTOSTART_DIR}/${PLASMOID_ID}.desktop" ]]; then
 fi
 install -d -m 0755 "$KGLOBALACCEL_DIR"
 ln -sf -- "${APPLICATIONS_DIR}/happy-bot-shortcuts.desktop" "${KGLOBALACCEL_DIR}/happy-bot-shortcuts.desktop"
+# KGlobalAccel discovers new desktop actions when KDE refreshes its service cache.
+if command -v kbuildsycoca6 >/dev/null; then
+  kbuildsycoca6 >/dev/null || printf 'KDE could not refresh its shortcut list.\n' >&2
+fi
 
 systemctl --user daemon-reload
 for unit in "${moved_units[@]}"; do systemctl --user enable "$unit" >/dev/null 2>&1 || true; done

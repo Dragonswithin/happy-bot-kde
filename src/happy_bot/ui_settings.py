@@ -68,7 +68,7 @@ picture as the panel: ``assistant_icon`` names the wand or, with ``robot_mascot`
 installed theme icon. Pip shares the application icon. Other robots have named icons of their own.
 
 The hotkey belongs to the app too, but it is a desktop shortcut of the app's own copy (set on its
-Appearance page), so it is not kept here.
+Keyboard Shortcuts page), so it is not kept here.
 """
 
 from __future__ import annotations
@@ -77,6 +77,7 @@ import zoneinfo
 from typing import Any
 
 from . import web_preferences
+from .icon_activity import NUDGE_KINDS
 
 SOUND_EVENTS = ("open", "error", "complete", "alarm", "reminder", "attention", "mic_ready", "mic_done", "background", "nudge")
 DEFAULT_ENABLED_SOUNDS = ("alarm", "reminder", "attention", "mic_ready")
@@ -88,6 +89,8 @@ def _default_sounds(theme: str, enabled: tuple[str, ...] = DEFAULT_ENABLED_SOUND
 
 UI_DEFAULTS: dict[str, Any] = {
     "robot_mascot": True, "robot_style": "pip", "mascot_animations": True, "robot_sounds": False, "mascot_nudges": True,
+    "notify_temperature": True, "notify_smart": True, "sensor_rules": {},
+    **{f"nudge_{kind}": True for kind in NUDGE_KINDS},
     "sounds_follow_mascot": True, "event_sounds": _default_sounds("pip"),
     "popup_width": 30, "popup_height": 26, "search_bookmarks": False, "search_history": False,
     "panel_popup_x": -1, "panel_popup_y": -1,
@@ -140,6 +143,15 @@ def _appearance_sound_theme(ui: dict[str, Any]) -> str:
 def merge_ui(current: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
     """Merge an incremental /ui edit, including robot changes and partial event edits, in order."""
     merged = {**current, **changes}
+    if isinstance(changes.get("sensor_rules"), dict):
+        edits = changes["sensor_rules"]
+        rules = dict(current.get("sensor_rules", {}))
+        for key, rule in edits.items():
+            if rule is None:
+                rules.pop(key, None)
+            else:
+                rules[key] = rule
+        merged["sensor_rules"] = rules
     sounds = current["event_sounds"]
     theme = _appearance_sound_theme(merged)
     if merged["sounds_follow_mascot"] is True and theme != _appearance_sound_theme(current):
@@ -168,6 +180,28 @@ def validate_ui(raw: Any) -> dict[str, Any]:
             low, high = UI_RANGES[key]
             if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
                 raise UiSettingsError(f"'ui': '{key}' must be a whole number from {low} to {high}")
+    rules = ui["sensor_rules"]
+    if not isinstance(rules, dict):
+        raise UiSettingsError("Sensor settings must be an object")
+    for key, rule in rules.items():
+        if not isinstance(key, str) or not key or not isinstance(rule, dict):
+            raise UiSettingsError("Invalid sensor setting")
+        if key.startswith("smart:"):
+            if (set(rule) != {"enabled", "error_step"} or type(rule["enabled"]) is not bool
+                    or type(rule["error_step"]) is not int or rule["error_step"] < 1):
+                raise UiSettingsError("Choose a positive whole number of new SMART errors")
+            continue
+        if rule == {"mode": "ignore"}:
+            continue
+        if rule.get("mode") != "custom" or set(rule) - {"mode", "low", "high", "critical", "offset"}:
+            raise UiSettingsError("Choose a valid sensor alert mode")
+        for field in ("low", "high", "critical", "offset"):
+            value = rule.get(field)
+            if value is not None and (type(value) not in (float, int) or not -1e12 <= value <= 1e12):
+                raise UiSettingsError("Enter a finite number for each sensor adjustment")
+        limits = [rule[field] for field in ("low", "high", "critical") if rule.get(field) is not None]
+        if any(left > right for left, right in zip(limits, limits[1:])):
+            raise UiSettingsError("The high limit must be at least the low limit, and critical must be at least high")
     if ui["robot_style"] not in ROBOT_STYLES:
         raise UiSettingsError(f"'ui': 'robot_style' must be one of {', '.join(ROBOT_STYLES)}")
     # Older installations had a greeting switch and a robot, but no per-event preferences.

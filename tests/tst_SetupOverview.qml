@@ -30,6 +30,21 @@ Item {
             return findChild(overview, "openSetupStep-" + id);
         }
 
+        function test_setup_icons_render_in_both_themes() {
+            const original = store.settings;
+            try {
+                for (const mascot of [true, false]) {
+                    store.settings = Object.assign({}, original, {ui: {robot_mascot: mascot, robot_style: "orbit"}});
+                    for (const id of ["chat", "voice", "speech", "files", "web", "library", "photos", "pictures"]) {
+                        const icon = findChild(overview, "setupStepIcon-" + id);
+                        tryVerify(() => icon.valid, 5000, id);
+                    }
+                }
+            } finally {
+                store.settings = original;
+            }
+        }
+
         function test_each_step_says_if_it_is_set_up_and_opens_the_wizard_there() {
             compare(step("chat").text, "Change…");
             compare(step("speech").text, "Change…");

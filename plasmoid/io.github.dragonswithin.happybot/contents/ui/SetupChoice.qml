@@ -31,11 +31,12 @@ QQC2.AbstractButton {
             color: Qt.alpha(choice.accent, 0.20)
             Kirigami.Icon {
                 anchors.centerIn: parent
-                width: parent.width * 0.62
+                width: Kirigami.Units.iconSizes.smallMedium
                 height: width
-                source: choice.symbol
+                source: choice.symbol.endsWith("-symbolic") ? choice.symbol : choice.symbol + "-symbolic"
+                fallback: choice.symbol.replace(/-symbolic$/, "")
                 isMask: true
-                color: Qt.tint(Kirigami.Theme.textColor, Qt.alpha(choice.accent, 0.4))
+                color: choice.nativeLook ? Kirigami.Theme.textColor : Look.iconInk(Kirigami.Theme.textColor, choice.accent)
             }
         }
         ColumnLayout {
