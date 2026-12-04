@@ -474,13 +474,13 @@ description of what it is", and "a recommended set based on the user's
 system"). The step is now Offline library. It lists about seventy of Kiwix's
 archives in groups, each with what it is and its size, and any number can be
 ticked and downloaded in turn. The ones that suit this computer are marked,
-with the reason, and one press ticks them: Wikipedia and a dictionary
+with the reason, and one explicit download action starts them: Wikipedia and a dictionary
 for everyone, a Linux question-and-answer site, the distribution's own wiki,
 and documentation for the programming tools installed, as far as they fit in
 the free space. The web finder searches every archive in use, the AI is told
 which there are, and one monthly check covers them all.
 *Exit:* on the maintainer's account the step recommends the ArchWiki and not
-Ask Ubuntu or the Gentoo Wiki; "Select recommended" then "Download selected"
+Ask Ubuntu or the Gentoo Wiki; "Download recommended"
 fetches the recommended set and
 each archive's pages appear in "Search the web" with its name; a page from a
 second archive opens and follows its links.

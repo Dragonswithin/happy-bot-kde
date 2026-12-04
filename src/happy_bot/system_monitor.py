@@ -75,11 +75,12 @@ class History:
                          if elapsed and disk in self._last_disk_counters and count >= self._last_disk_counters[disk]}
                 self._last_disk_counters = disk_counters
                 loads = {gpu["id"]: gpu["busy_percent"] for gpu in gpus}
-                self._hardware.append((now, loads, rates))
+                self._hardware.append((now, loads, rates, time.time()))
             return {
-                "gpu": {gpu["id"]: [loads.get(gpu["id"]) for _, loads, _ in self._hardware] for gpu in gpus},
-                "disk": [sum(rates.values()) if rates else None for _, _, rates in self._hardware],
-                "disk_by_device": {disk: [rates.get(disk) for _, _, rates in self._hardware] for disk in disk_counters},
+                "hardware_times": [sample[3] for sample in self._hardware],
+                "gpu": {gpu["id"]: [loads.get(gpu["id"]) for _, loads, _, _ in self._hardware] for gpu in gpus},
+                "disk": [sum(rates.values()) if rates else None for _, _, rates, _ in self._hardware],
+                "disk_by_device": {disk: [rates.get(disk) for _, _, rates, _ in self._hardware] for disk in disk_counters},
             }
 
     def add(self, readings: dict[str, Any]) -> None:
@@ -121,7 +122,8 @@ def memory_info() -> dict[str, int]:
     return values
 
 
-def _cpu_model() -> str:
+@lru_cache(maxsize=1)
+def cpu_model() -> str:
     for line in _text(Path("/proc/cpuinfo")).splitlines():
         if line.startswith("model name"):
             return line.partition(":")[2].strip()
@@ -192,6 +194,11 @@ def gpu_info(sys_root: Path = Path("/sys"), *, for_setup: bool = False) -> list[
 
 def _disks() -> list[dict[str, Any]]:
     disks, seen = [], set()
+    labels = {}
+    for link in Path("/dev/disk/by-label").glob("*"):
+        # udev escapes unsafe bytes in label symlink names (e.g. a space as \x20).
+        decoded = re.sub(rb"\\x([0-9a-fA-F]{2})", lambda m: bytes.fromhex(m[1].decode()), os.fsencode(link.name))
+        labels[link.resolve()] = decoded.decode(errors="replace")
     for line in _text(Path("/proc/mounts")).splitlines():
         parts = line.split()
         if len(parts) < 3 or parts[2] not in REAL_FILESYSTEMS or not parts[0].startswith("/dev/"):
@@ -204,7 +211,13 @@ def _disks() -> list[dict[str, Any]]:
         except OSError:
             continue
         seen.add(parts[0])
-        disks.append({"mount": mount, "device": parts[0], "filesystem": parts[2], "total": usage.total, "used": usage.total - usage.free})
+        device = Path(parts[0]).resolve()
+        block = (Path("/sys/class/block") / device.name).resolve()
+        parent = block.parent if (block / "partition").exists() else block
+        disks.append({"mount": mount, "device": parts[0], "filesystem": parts[2], "total": usage.total,
+                      "used": usage.total - usage.free, "label": labels.get(device, ""),
+                      "model": _text(parent / "device/model") or _text(parent / "device/name"),
+                      "raid": _text(parent / "md/level")})
     return disks
 
 
@@ -330,7 +343,7 @@ def overview(history: History) -> dict[str, Any]:
     gpus, disks = gpu_info(), _disks()
     hardware = history.hardware(gpus, _disk_counters(disks))
     return {
-        "cpu": {"model": _cpu_model(), "cores": os.cpu_count() or 0, "percent": latest.get("cpu_percent"),
+        "cpu": {"model": cpu_model(), "cores": os.cpu_count() or 0, "percent": latest.get("cpu_percent"),
                 "temp_c": latest.get("cpu_c"), "high_c": latest.get("high_c"),
                 "load": [float(value) for value in load] if len(load) == 3 else []},
         "memory": {"total": total, "used": total - available, "swap_total": memory.get("SwapTotal", 0),
@@ -346,6 +359,7 @@ def overview(history: History) -> dict[str, Any]:
         "last_restart": _last_restart(),
         "history": {
             **hardware,
+            "times": [sample["time"] for sample in samples],
             "cpu": [sample["cpu_percent"] for sample in samples],
             "memory": [None if sample["available_memory_percent"] is None else 100 - sample["available_memory_percent"]
                        for sample in samples],

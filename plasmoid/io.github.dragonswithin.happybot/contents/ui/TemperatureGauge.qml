@@ -83,10 +83,18 @@ ColumnLayout {
         font: Kirigami.Theme.smallFont
         visible: gauge.hasLimits || gauge.current != null
         text: gauge.hasLimits ? [
+            gauge.reading.mode === "custom" ? i18n("Custom limits") : gauge.reading.suggested ? i18n("Happy Bot starting limits") : i18n("Device limits"),
             gauge.low != null ? i18n("Low warning set point %1", gauge.degrees(gauge.low)) : "",
             gauge.high != null ? i18n("High warning set point %1", gauge.degrees(gauge.high)) : "",
             gauge.critical != null ? i18n("Critical set point %1", gauge.degrees(gauge.critical)) : ""
         ].filter(Boolean).join("    ·    ") : gauge.reading.mode === "ignore" ? i18n("Alerts off") : i18n("No temperature thresholds set")
+    }
+    QQC2.Label {
+        Layout.fillWidth: true
+        visible: gauge.reading.mode === "recommended" && gauge.reading.advisory_high != null
+        wrapMode: Text.Wrap
+        font: Kirigami.Theme.smallFont
+        text: visible ? i18n("Early warning after one minute above %1", gauge.degrees(gauge.reading.advisory_high)) : ""
     }
     QQC2.Label {
         visible: !!gauge.reading.alarm

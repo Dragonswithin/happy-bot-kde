@@ -35,6 +35,7 @@ ColumnLayout {
             const val = rule.mode === "custom" ? rule[field.key] : selected.recommended?.[field.key];
             field.text = val == null ? "" : String(val);
         }
+        note.text = rule.note || "";
         driveEnabled.checked = rule.enabled !== false;
         step.text = String(rule.error_step || 1);
         problem = "";
@@ -65,6 +66,10 @@ ColumnLayout {
             }
         }
         problem = "";
+        if (!smart && note.text.trim()) {
+            if (!rule) rule = {mode:"recommended"};
+            rule.note = note.text.trim();
+        }
         applyRule(selected.id, rule);
     }
     Component.onCompleted: load()
@@ -74,7 +79,8 @@ ColumnLayout {
         objectName: "sensorRulePicker"
         Layout.fillWidth: true
         Accessible.name: i18n("Sensor or drive")
-        model: editor.channels.map(c => c.device + " · " + c.label)
+        model: editor.channels.map(c => [c.device, c.friendly, c.label,
+            editor.store.settings?.ui?.sensor_rules?.[c.id]?.note].filter(Boolean).join(" · "))
         onActivated: editor.populate()
     }
     QQC2.Label {
@@ -89,10 +95,27 @@ ColumnLayout {
             const r = s.recommended || {};
             const limits = [r.low != null ? i18n("low %1", r.low) : "", r.high != null ? i18n("high %1", r.high) : "",
                             r.critical != null ? i18n("critical %1", r.critical) : ""].filter(Boolean);
-            return (s.raw != null ? i18n("Sensor reading: %1 %2.", s.raw, s.unit) : i18n("Reading unavailable.")) + " "
-                + (limits.length ? i18n("Hardware limits (%1): %2.", s.unit, limits.join(", "))
-                                 : i18n("No numeric limits reported by this sensor."));
+            const identity = s.device === "acpitz" ? i18n("Firmware reports this thermal zone without a component name.") + " " : "";
+            return identity + (s.raw != null ? i18n("Sensor reading: %1 %2.", s.raw, s.unit) : i18n("Reading unavailable.")) + " "
+                + (limits.length ? (s.suggested ? i18n("Happy Bot starting limits (%1): %2.", s.unit, limits.join(", "))
+                                               : i18n("Device limits (%1): %2.", s.unit, limits.join(", ")))
+                                 : i18n("No recommended limits for this channel. Choose custom limits to set an alarm."))
+                + (s.advisory_high != null ? " " + i18n("Recommended mode also warns after one minute above %1 °C.", s.advisory_high) : "");
         }
+    }
+    QQC2.Label {
+        id: noteLabel
+        visible: !!editor.selected && !editor.smart
+        text: i18n("Sensor note")
+    }
+    ThemedControls.TextField {
+        id: note
+        objectName: "sensorNote"
+        visible: noteLabel.visible
+        Layout.fillWidth: true
+        Accessible.name: noteLabel.text
+        maximumLength: 160
+        placeholderText: i18n("Optional, e.g. fan beside the drive bays")
     }
     AssistantComboBox {
         id: mode
@@ -100,7 +123,7 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: !!editor.selected && !editor.smart
         Accessible.name: i18n("Alert mode")
-        model: [editor.selected?.unit === "°C" ? i18n("Use hardware recommendations") : i18n("Readings only (recommended)"), i18n("Use custom limits"), i18n("Ignore this sensor")]
+        model: [editor.selected?.unit === "°C" ? i18n("Use recommended limits") : i18n("Readings only (recommended)"), i18n("Use custom limits"), i18n("Ignore this sensor")]
     }
     component LimitField: ThemedControls.TextField {
         required property string key

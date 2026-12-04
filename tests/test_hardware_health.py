@@ -50,6 +50,77 @@ class HardwareHealthTests(unittest.TestCase):
             self.assertFalse(rows["temp2"]["alarm"])
             self.assertEqual(rows["fan1"]["unit"], "RPM")
 
+    def test_starting_limits_notes_and_device_precedence(self):
+        sensor = health._row("cpu", "k10temp", "Tctl", 92, "°C")
+        with patch.object(health.system_monitor, "cpu_model", return_value="Other CPU"):
+            sensor["friendly"], sensor["starting_limits"] = health.sensor_profile("k10temp", "Tctl", "°C")
+        from happy_bot.ui_settings import validate_ui
+        rules = validate_ui({"sensor_rules":{"cpu":{"mode":"recommended", "note":"Workstation CPU"}}})["sensor_rules"]
+        result = health.adjusted(sensor, rules)
+        self.assertTrue(result["suggested"])
+        self.assertEqual((result["high"], result["critical"], result["alarm"]), (90, 100, "High temperature"))
+        self.assertIn("Workstation CPU", result["display_name"])
+        own = health.adjusted(sensor, {"cpu":{"mode":"custom", "high":95}})
+        self.assertEqual((own["high"], own["critical"], own["alarm"]), (95, None, ""))
+        device = health.adjusted(dict(sensor, high=98), rules)
+        self.assertEqual((device["suggested"], device["high"], device["critical"]), (False, 98, None))
+        self.assertEqual(health.sensor_profile("unknown", "temp1", "°C"), ("", None))
+
+    def test_max_395_gaming_and_framework_board_sensors(self):
+        with patch.object(health.system_monitor, "cpu_model", return_value="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"):
+            sensor = health._row("test", "k10temp", "Tctl", 96, "°C")
+            _, sensor["starting_limits"] = health.sensor_profile("k10temp", "Tctl", "°C")
+            for value, alarm in [(96, ""), (98, "High temperature"), (100, "Critical temperature")]:
+                self.assertEqual(health.adjusted(dict(sensor, value=value), {})["alarm"], alarm)
+        self.assertIn("QTH2", health.sensor_profile("cros_ec", "mainboard_ambient@4d", "°C", framework_desktop=True)[0])
+        self.assertNotIn("QTH2", health.sensor_profile("cros_ec", "mainboard_ambient@4d", "°C")[0])
+
+    def test_990_pro_sustained_advisory_and_immediate_limits(self):
+        rules = {}
+        monitor = health.HealthMonitor(lambda: {"sensor_rules": rules})
+        def sample(now, temp):
+            row = health._row("ssd", "Samsung SSD 990 PRO 4TB", "Composite", temp, "°C", high=82, critical=85)
+            health.composite_advisory(row, row["device"])
+            with patch.object(health.time, "monotonic", return_value=now):
+                monitor.observe([row], [])
+
+        with patch.object(health, "notify", return_value=True) as notify:
+            for t, v in [(0, 71), (10, 70), (20, 73), (100, 74), (120, 72), (140, 75)]:
+                sample(t, v)
+            notify.assert_not_called()
+            sample(160, 71)
+            sample(170, 72)
+            self.assertEqual(notify.call_count, 1)
+            self.assertEqual(notify.call_args.args[::2], ("SSD temperature advisory", "normal"))
+            sample(180, 82)
+            sample(190, 85)
+            self.assertEqual(notify.call_count, 3)
+            self.assertIn("Critical temperature", notify.call_args.args[1])
+            rules["ssd"] = {"mode":"custom", "high":65}
+            sample(200, 68)
+            self.assertIn("High temperature", notify.call_args.args[1])
+            rules["ssd"] = {"mode":"ignore"}
+            sample(210, 90)
+            self.assertEqual(notify.call_count, 4)
+
+    def test_internal_nvme_channels_and_cached_smart_reports(self):
+        probe = health._row("internal", "Drive", "Sensor 2", 76, "°C")
+        probe["friendly"], probe["starting_limits"] = health.sensor_profile("nvme", "Sensor 2", "°C")
+        self.assertIsNone(health.adjusted(probe, {})["high"])
+        self.assertEqual(health.adjusted(probe, {"internal":{"mode":"custom", "high":75}})["alarm"], "High temperature")
+        drive = dict(id="d", label="SSD", model="Samsung SSD 990 PRO 4TB", temp=71, high=82, critical=85,
+                     updated=1000, issues={}, error_entries=0)
+        monitor = health.HealthMonitor(lambda: {})
+        with patch.object(health, "notify", return_value=True) as notify:
+            for now in (1000, 1030, 1060):
+                with patch.object(health.time, "time", return_value=now):
+                    monitor.observe([probe], [drive])
+            notify.assert_not_called()
+            drive["updated"] = 1060
+            with patch.object(health.time, "time", return_value=1060):
+                monitor.observe([probe], [drive])
+            notify.assert_called_once()
+
     def test_custom_limits_offset_ignore_and_restore(self):
         from happy_bot.ui_settings import validate_ui, merge_ui, UiSettingsError
         prefs = validate_ui({})

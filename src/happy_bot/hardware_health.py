@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import smart_access
+from . import smart_access, system_monitor
 from .system_sensors import _read
 
 UDISKS = "org.freedesktop.UDisks2"
@@ -43,8 +43,58 @@ def _row(key, device, label, value, unit, low=None, high=None, critical=None, al
                 critical=critical, alarm=alarm)
 
 
+def sensor_profile(driver, label, unit, *, framework_desktop=False):
+    """Readable channel names and advisory alert levels when firmware supplies neither upper limit."""
+    if driver == "k10temp" and label == "Tctl" and unit == "°C":
+        # AMD specifies 100 °C Tjmax for the Ryzen AI Max+ 395. Warn 2 °C before it.
+        if re.search(r"\bRyzen AI Max\+ 395\b", system_monitor.cpu_model(), re.I):
+            return "CPU cooling control", (98, 100)
+    if driver in ("coretemp", "k10temp") and unit == "°C":
+        return ("CPU cooling control" if label == "Tctl" else "CPU temperature", (90, 100))
+    if driver == "amdgpu":
+        names = {"edge": "GPU edge temperature", "junction": "GPU hot spot", "mem": "GPU memory temperature",
+                 "vddgfx": "Graphics core voltage", "vddnb": "Northbridge voltage", "PPT": "Chip power",
+                 "sclk": "Graphics core clock", "mclk": "Graphics memory clock"}
+        return names.get(label, ""), (85, 95) if label == "edge" and unit == "°C" else None
+    if driver == "nvme" and unit == "°C":
+        if label == "Composite":
+            return "Overall SSD temperature", (75, 85)
+        return "Internal SSD temperature", None
+    if driver.startswith("mt") and "_phy" in driver and unit == "°C":
+        return "Wi-Fi adapter temperature", (80, 90)
+    if driver.startswith("r8169") and unit == "°C":
+        return "Ethernet adapter temperature", (80, 90)
+    if driver == "acpitz":
+        return "Firmware thermal zone", None
+    if driver == "cros_ec" and framework_desktop and unit == "°C":
+        # Framework Dogwood thermal.dtsi and Desktop mainboard interface schematic (thermal sensor sheet).
+        names = {"mainboard_power@4d": "Mainboard power sensor (UTH1)",
+                 "mainboard_memory@4d": "Memory area, underside (QTH1)",
+                 "mainboard_ambient@4d": "Board ambient near CPU core power, top side (QTH2)",
+                 "cpu@4c": "APU temperature", "cpu_virtual@4c": "Filtered APU temperature for fan control"}
+        if label in names:
+            return names[label], None
+    if driver == "cros_ec":
+        if unit == "RPM":
+            return "Cooling fan speed", None
+        return label.split("@")[0].replace("_", " ").capitalize(), None
+    if driver.startswith("ucsi_source_psy") and unit in ("V", "A"):
+        return ("USB-C supply voltage" if unit == "V" else "USB-C supply current"), None
+    return "", None
+
+
+def composite_advisory(row, model):
+    # Samsung's 990 PRO datasheet specifies 0–70 °C by SMART temperature for the 4 TB model.
+    if re.fullmatch(r"(?:Samsung SSD )?990 PRO(?: with Heatsink)? 4TB", model or "", re.I):
+        row["advisory_high"] = 70
+        row["starting_limits"] = None
+
+
 def sensors(root=Path("/sys")):
     rows = []
+    dmi = root / "class/dmi/id"
+    framework_desktop = (_read(dmi / "sys_vendor") == "Framework"
+                         and _read(dmi / "product_name") == "Desktop (AMD Ryzen AI Max 300 Series)")
     for chip in sorted((root / "class/hwmon").glob("hwmon*")):
         driver = _read(chip / "name") or chip.name
         device = (chip / "device").resolve()
@@ -77,6 +127,9 @@ def sensors(root=Path("/sys")):
             if driver == "nvme" and serial and prefix == "temp1" and label == "Composite":
                 key = "temperature:nvme:" + serial
             row = _row(key, name, label, value, unit, **limits, alarm=alarm)
+            row["friendly"], row["starting_limits"] = sensor_profile(driver, label, unit, framework_desktop=framework_desktop)
+            if driver == "nvme" and label == "Composite" and unit == "°C":
+                composite_advisory(row, model)
             if unit != "°C":
                 # A reported operating range (e.g. USB negotiated voltage) is not itself an alarm.
                 for key, suffix in (("low", "min"), ("high", "max"), ("critical", "crit")):
@@ -95,7 +148,9 @@ def sensors(root=Path("/sys")):
             if kind in ("hot", "critical") and limit is not None:
                 key = "high" if kind == "hot" else "critical"
                 limits[key] = min(limits.get(key, limit), limit)
-        rows.append(_row("thermal:" + str((zone / "device").resolve() if (zone / "device").exists() else zone.resolve()), _read(zone / "type") or "Thermal zone", zone.name, value, "°C", **limits))
+        row = _row("thermal:" + str((zone / "device").resolve() if (zone / "device").exists() else zone.resolve()), _read(zone / "type") or "Thermal zone", zone.name, value, "°C", **limits)
+        row["friendly"], row["starting_limits"] = sensor_profile(row["device"], zone.name, "°C")
+        rows.append(row)
     return rows
 
 
@@ -104,7 +159,14 @@ def adjusted(row, rules):
     mode = rule.get("mode", "recommended")
     raw = row["value"]
     limits = {key: row.get(key) for key in ("low", "high", "critical")}
-    result = dict(row, raw=raw, recommended=limits, mode=mode)
+    starter = row.get("starting_limits")
+    suggested = bool(starter and limits["high"] is None and limits["critical"] is None
+                     and (limits["low"] is None or limits["low"] <= starter[0]))
+    if suggested:
+        limits.update(high=starter[0], critical=starter[1])
+    result = dict(row, raw=raw, recommended=limits, mode=mode, suggested=suggested, note=rule.get("note", ""))
+    if suggested and mode == "recommended":
+        result.update(_row(row["id"], row["device"], row["label"], raw, row["unit"], **limits, alarm=row["alarm"]))
     if mode == "ignore":
         result.update(value=None, alarm="", low=None, high=None, critical=None)
     elif mode == "custom":
@@ -112,6 +174,8 @@ def adjusted(row, rules):
         result.update(_row(row["id"], row["device"], row["label"], value, row["unit"],
                            **{key: rule.get(key) for key in limits},
                            alarm="Sensor fault" if raw is None and row["alarm"] else ""))
+    names = [row.get("friendly"), row["label"], result["note"]]
+    result["display_name"] = " · ".join(dict.fromkeys(name for name in names if name))
     return result
 
 
@@ -215,16 +279,17 @@ def drive_health():
                     issues[attr["name"].replace("_", " ")] = attr["raw"]["value"]
         temperature_id = ("temperature:nvme:" + drive["Serial"] if controller in obj and drive.get("Serial")
                           else "temperature:" + path)
-        drives.append(dict(id=path, temperature_id=temperature_id, label=label, known=known, temp=temp, issues=issues, error_entries=entries,
+        rotational = _number(Path("/sys/class/block") / Path(block).name / "queue/rotational") if block else None
+        drives.append(dict(rotational=rotational, id=path, temperature_id=temperature_id, label=label, model=drive.get("Model", ""), known=known, temp=temp, issues=issues, error_entries=entries,
                            high=high, critical=critical, updated=updated or props.get("SmartUpdated", 0),
                            smart_link=link, access_granted=granted, access_note=access_note,
                            can_grant=bool(link and smart_access.SMARTCTL and not known and not granted)))
     return drives
 
 
-def notify(title, message):
+def notify(title, message, urgency="critical"):
     try:
-        return subprocess.run(["notify-send", "--app-name=Happy Bot", "--urgency=critical", "--", title,
+        return subprocess.run(["notify-send", "--app-name=Happy Bot", "--urgency=" + urgency, "--", title,
                                html.escape(message)], timeout=4, capture_output=True).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -236,6 +301,7 @@ class HealthMonitor:
         self.latest = {"sensors": [], "drives": [], "sampled": False}
         self._raw_drives = []
         self._next_drive_check = 0
+        self._warm_samples = {}
         self._sent = {}
         self._error_counts = {}
 
@@ -264,20 +330,49 @@ class HealthMonitor:
                 key = drive.get("temperature_id", "temperature:" + drive["id"])
                 row = by_id.get(key)
                 if row is None:
-                    row = adjusted(_row(key, drive["label"], "SMART", drive["temp"], "°C",
-                                        high=drive["high"], critical=drive["critical"]), rules)
+                    raw = _row(key, drive["label"], "SMART", drive["temp"], "°C",
+                                        high=drive["high"], critical=drive["critical"])
+                    raw["friendly"] = "Drive temperature"
+                    if drive.get("rotational") == 1:
+                        raw["starting_limits"] = (50, 60)
+                    elif drive.get("rotational") == 0:
+                        raw["starting_limits"] = (70, 80)
+                    composite_advisory(raw, drive.get("model"))
+                    raw["smart_report_time"] = drive.get("updated", 0)
+                    row = adjusted(raw, rules)
                     channels.append(row)
                 item["temp"] = row["value"]
             reported_drives.append(item)
-        self.latest = {"sensors": channels, "drives": reported_drives, "sampled": True}
+        warm_samples = {}
+        now = time.monotonic()
         active = {}
         for row in channels:
             temperature = row["unit"] == "°C"
             enabled = prefs.get("notify_temperature", True) if temperature else row["mode"] == "custom"
+            advisory = False
+            if (enabled and row["mode"] == "recommended" and row.get("advisory_high") is not None
+                    and row["value"] is not None and row["value"] > row["advisory_high"]):
+                # SMART snapshots may reuse one cached report. Count elapsed time between fresh readings.
+                smart = "smart_report_time" in row
+                sample = row["smart_report_time"] if smart else now
+                key = (row["id"], smart)
+                start, previous = self._warm_samples.get(key, (sample, sample))
+                max_gap = SMART_INTERVAL + 30 if smart else 30
+                if sample < previous or sample - previous > max_gap:
+                    start = sample
+                if not smart or (sample and 0 <= time.time() - sample <= max_gap):
+                    warm_samples[key] = (start, sample)
+                    if sample - start >= 60 and not row["alarm"]:
+                        advisory = True
+                        row["alarm"] = f'Above {row["advisory_high"]} °C for one minute'
             if row["alarm"] and enabled:
                 value = f' ({row["value"]:g} {row["unit"]})' if row["value"] is not None else ""
-                active[row["id"]] = (row["alarm"], "Temperature alert" if temperature else "Sensor alert",
-                                     f'{row["device"]} · {row["label"]}: {row["alarm"]}{value}')
+                title = "SSD temperature advisory" if advisory else "Temperature alert" if temperature else "Sensor alert"
+                active[row["id"]] = (row["alarm"], title,
+                                     f'{row["device"]} · {row["display_name"]}: {row["alarm"]}{value}',
+                                     "normal" if advisory else "critical")
+        self._warm_samples = warm_samples
+        self.latest = {"sensors": channels, "drives": reported_drives, "sampled": True}
         for drive in drives:
             rule = rules.get("smart:" + drive["id"], {})
             enabled = prefs.get("notify_smart", True) and rule.get("enabled", True)
@@ -285,7 +380,7 @@ class HealthMonitor:
             use_device_alarm = rules.get(temp_key, {}).get("mode", "recommended") == "recommended"
             for issue, count in drive["issues"].items():
                 if enabled and (issue != "temperature" or use_device_alarm):
-                    active[(drive["id"], issue)] = (count, "Drive health alert", f'{drive["label"]}: {issue} ({count})')
+                    active[(drive["id"], issue)] = (count, "Drive health alert", f'{drive["label"]}: {issue} ({count})', "critical")
             count = drive["error_entries"]
             if count is not None:
                 old = self._error_counts.get(drive["id"], count)
@@ -295,7 +390,7 @@ class HealthMonitor:
                 elif not enabled or count <= old or drive["id"] not in self._error_counts:
                     self._error_counts[drive["id"]] = count
         sent = {}
-        for key, (state, title, message) in active.items():
-            if self._sent.get(key) == state or notify(title, message):
+        for key, (state, title, message, urgency) in active.items():
+            if self._sent.get(key) == state or notify(title, message, urgency):
                 sent[key] = state
         self._sent = sent

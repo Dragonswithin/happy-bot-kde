@@ -43,6 +43,8 @@ Item {
             verify(high.visible);
             compare(high.text, "80");
             high.text = "83";
+            const note = findChild(page, "sensorNote");
+            note.text = "Rear intake";
             page.setNudge("robot_mascot", false);
             verify(mode.nativeLook);
             save.clicked();
@@ -51,6 +53,11 @@ Item {
             save.clicked();
             compare(api.settings.ui.sensor_rules.cpu.mode, "ignore");
             mode.currentIndex = 0;
+            save.clicked();
+            compare(api.settings.ui.sensor_rules.cpu.mode, "recommended");
+            compare(api.settings.ui.sensor_rules.cpu.note, "Rear intake");
+            verify(findChild(page, "sensorRulePicker").model[0].includes("Rear intake"));
+            note.text = "";
             save.clicked();
             compare(api.settings.ui.sensor_rules.cpu, null);
             const picker = findChild(page, "sensorRulePicker");

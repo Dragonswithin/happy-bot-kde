@@ -38,8 +38,9 @@ ColumnLayout {
     readonly property bool active: download.state === "downloading" || download.state === "verifying"
     readonly property bool ended: download.state === "done" || download.state === "failed"
 
-    function gigabytes(bytes) {
-        return Math.max(0.1, Math.round(bytes / 1024 / 1024 / 1024 * 10) / 10);
+    function sizeText(bytes) {
+        const mb = bytes / 1024 ** 2;
+        return mb >= 1024 ? i18n("%1 GB", Math.round(mb / 1024 * 10) / 10) : i18n("%1 MB", Math.round(mb));
     }
 
     visible: active || ended
@@ -77,9 +78,10 @@ ColumnLayout {
                 : (progress.download.title || "");
             return progress.download.state === "verifying"
                 ? i18n("Checking %1…", which)
-                : i18n("Downloading %1: %2 of %3 GB. It carries on if you close this window.", which,
-                       progress.gigabytes(progress.download.done_bytes || 0),
-                       progress.gigabytes(progress.download.total_bytes || 0));
+                : progress.download.total_bytes > 0
+                    ? i18n("Downloading %1: %2 of %3. It carries on if you close this window.", which,
+                           progress.sizeText(progress.download.done_bytes || 0), progress.sizeText(progress.download.total_bytes))
+                    : i18n("Downloading %1… It carries on if you close this window.", which);
         }
     }
 

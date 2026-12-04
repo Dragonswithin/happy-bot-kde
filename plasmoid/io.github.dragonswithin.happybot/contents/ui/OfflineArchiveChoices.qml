@@ -23,16 +23,8 @@ import org.kde.kirigami as Kirigami
  * English says so when another language was asked for. A group opens and
  * closes from its heading; groups holding a recommendation start open.
  *
- * The ticks are this component's only state (`picked`, with `edition` for
- * the edition chosen per offer and `open` for the groups). They are cleared
- * whenever `offers` changes: nothing starts ticked, so nothing large can be
- * started by one press; "Select recommended" ticks the marked archives and
- * "Clear" unticks everything. The footer adds up the
- * ticked sizes against `free` less `margin` and emits
- * `downloadRequested(books)`; the owner starts the download. While `busy`
- * nothing can be ticked or started, and a `status` from the owner (which
- * download is under way) takes the footer's place, beside the button pressed. Sizes are shown as Kiwix lists them
- * (GB of 1024³ bytes).
+ * The main action downloads the recommended editions directly. The optional browser
+ * keeps its own selection and edition choices for a custom download.
  */
 ColumnLayout {
     id: list
@@ -43,7 +35,11 @@ ColumnLayout {
     property real margin: 0
     property string language: ""
     property bool busy: false
-    property string status: ""  // shown in place of the ticked total, e.g. while a download runs
+    readonly property var recommendations: offers.filter(o => o.recommended)
+        .map(o => ({title:o.title, item:o.editions.find(e => e.book === o.edition)}))
+        .filter(r => r.item && !r.item.in_use)
+    readonly property real recommendedBytes: recommendations.reduce((sum, r) => sum + r.item.size, 0)
+    readonly property bool browsing: browse.checked || recommendations.length === 0
     property bool nativeLook: false
     property color accent: Kirigami.Theme.highlightColor
     signal downloadRequested(var books)
@@ -54,7 +50,7 @@ ColumnLayout {
     readonly property var pickedEditions: offers.filter(offer => picked[offer.id] === true)
         .map(offer => list.chosen(offer)).filter(item => !item.in_use)
     readonly property real pickedBytes: pickedEditions.reduce((sum, item) => sum + item.size, 0)
-    readonly property bool pickedFit: pickedBytes + margin < free
+    readonly property bool pickedFit: pickedEditions.every(item => item.fits) && pickedBytes + margin < free
 
     spacing: Kirigami.Units.smallSpacing
     onOffersChanged: reset()
@@ -109,16 +105,47 @@ ColumnLayout {
         list.open = groups;
     }
 
+    Kirigami.Heading {
+        Layout.fillWidth: true
+        level: 4
+        text: i18n("Archives to download")
+    }
+    QQC2.Label {
+        Layout.fillWidth: true
+        visible: list.recommendations.length > 0 && !list.browsing
+        wrapMode: Text.Wrap
+        text: list.recommendations.map(r => r.item.label ? r.title + " (" + r.item.label + ")" : r.title).join(", ")
+    }
+    SetupButton {
+        objectName: "downloadRecommended"
+        accent: list.accent
+        nativeLook: list.nativeLook
+        primary: true
+        icon.name: "download"
+        visible: list.recommendations.length > 0 && !list.browsing
+        text: i18n("Download recommended · %1", list.sizeText(list.recommendedBytes))
+        enabled: !list.busy && list.recommendedBytes + list.margin < list.free && list.recommendations.every(r => r.item.fits)
+        onClicked: list.downloadRequested(list.recommendations.map(r => r.item.book))
+    }
+    QQC2.Label {
+        Layout.fillWidth: true
+        visible: !list.browsing && list.recommendedBytes + list.margin >= list.free
+        wrapMode: Text.Wrap
+        text: i18n("The recommended archives need more space. Browse archives for a smaller download.")
+    }
+    ThemedControls.Button {
+        id: browse
+        objectName: "browseArchives"
+        visible: list.recommendations.length > 0
+        checkable: true
+        text: checked ? i18n("Back to recommended") : i18n("Browse archives…")
+    }
+
     RowLayout {
+        visible: list.browsing
         Layout.fillWidth: true
         spacing: Kirigami.Units.smallSpacing
 
-        Kirigami.Heading {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            level: 4
-            text: i18n("Archives to download")
-        }
         ThemedControls.Button {
             objectName: "selectRecommended"
             visible: list.offers.some(offer => offer.recommended)
@@ -136,8 +163,37 @@ ColumnLayout {
         }
     }
 
+    RowLayout {
+        visible: list.browsing
+        Layout.fillWidth: true
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        spacing: Kirigami.Units.smallSpacing
+
+        QQC2.Label {
+            objectName: "pickedTotal"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: list.pickedFit ? Kirigami.Theme.textColor : Kirigami.Theme.negativeTextColor
+            text: list.pickedEditions.length === 0 ? i18n("Tick the archives you want.")
+                : !list.pickedFit ? i18n("%1 selected does not fit: %2 are free.", list.sizeText(list.pickedBytes),
+                                         list.sizeText(list.free))
+                : list.pickedEditions.length === 1 ? i18n("1 archive selected, %1.", list.sizeText(list.pickedBytes))
+                : i18n("%1 archives selected, %2.", list.pickedEditions.length, list.sizeText(list.pickedBytes))
+        }
+        SetupButton {
+            objectName: "downloadPicked"
+            accent: list.accent
+            nativeLook: list.nativeLook
+            primary: true
+            text: i18n("Download selected")
+            icon.name: "download"
+            enabled: list.pickedEditions.length > 0 && list.pickedFit && !list.busy
+            onClicked: list.downloadRequested(list.pickedEditions.map(item => item.book))
+        }
+    }
+
     Repeater {
-        model: list.groups.filter(group => list.offers.some(offer => offer.group === group.id))
+        model: list.browsing ? list.groups.filter(group => list.offers.some(offer => offer.group === group.id)) : []
 
         ColumnLayout {
             id: section
@@ -232,32 +288,4 @@ ColumnLayout {
         }
     }
 
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.topMargin: Kirigami.Units.smallSpacing
-        spacing: Kirigami.Units.smallSpacing
-
-        QQC2.Label {
-            objectName: "pickedTotal"
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            color: list.status || list.pickedFit ? Kirigami.Theme.textColor : Kirigami.Theme.negativeTextColor
-            text: list.status ? list.status
-                : list.pickedEditions.length === 0 ? i18n("Tick the archives you want.")
-                : !list.pickedFit ? i18n("%1 selected does not fit: %2 are free.", list.sizeText(list.pickedBytes),
-                                         list.sizeText(list.free))
-                : list.pickedEditions.length === 1 ? i18n("1 archive selected, %1.", list.sizeText(list.pickedBytes))
-                : i18n("%1 archives selected, %2.", list.pickedEditions.length, list.sizeText(list.pickedBytes))
-        }
-        SetupButton {
-            objectName: "downloadPicked"
-            accent: list.accent
-            nativeLook: list.nativeLook
-            primary: true
-            text: i18n("Download selected")
-            icon.name: "download"
-            enabled: list.pickedEditions.length > 0 && list.pickedFit && !list.busy
-            onClicked: list.downloadRequested(list.pickedEditions.map(item => item.book))
-        }
-    }
 }

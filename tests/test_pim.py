@@ -354,6 +354,20 @@ class MailTest(unittest.TestCase):
             with self.assertRaisesRegex(ToolFailure, "larger than"):
                 self.tools["send_mail"].handler(arguments)
 
+    def test_gmail_setup_and_refused_login(self):
+        with mock.patch.object(mail_client, "urlopen", side_effect=AssertionError("unexpected lookup")):
+            account = mail_client.guess_settings("test@GoogleMail.com")
+        self.assertEqual(account["imap_host"], "imap.gmail.com")
+        account.update(user="test@organization.example", password="abcd efgh ijkl mnop")
+        self.assertEqual(mail_client._login_password(account, "imap"), "abcdefghijklmnop")
+        with self.assertRaisesRegex(mail_client.MailError, "Google app password"):
+            mail_client.check(account)
+        with mock.patch.object(FakeSmtp, "login", side_effect=mail_client.smtplib.SMTPAuthenticationError(535, b"rejected")):
+            with self.assertRaisesRegex(mail_client.MailError, "Google app password"):
+                mail_client._smtp(account)
+        account["imap_host"] = "imap.gmail.com.example.org"
+        self.assertEqual(mail_client._login_password(account, "imap"), account["password"])
+
     def test_a_refused_login_is_said_plainly(self):
         self.settings["pim"]["mail"]["password"] = "wrong"
         with self.assertRaisesRegex(ToolFailure, "did not accept the user name or password"):

@@ -57,6 +57,10 @@ def guess_settings(address: str) -> dict[str, Any]:
     domain = address.rpartition("@")[2].strip().lower()
     if not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", domain):
         raise MailError("That is not an email address.")
+    if domain in ("gmail.com", "googlemail.com"):
+        return {"imap_host": "imap.gmail.com", "imap_port": 993, "imap_security": "ssl",
+                "smtp_host": "smtp.gmail.com", "smtp_port": 465, "smtp_security": "ssl",
+                "user": address, "found": "gmail"}
     for url in (f"https://autoconfig.{domain}/mail/config-v1.1.xml?emailaddress={address}",
                 f"https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml?emailaddress={address}"):
         try:
@@ -88,6 +92,27 @@ def _autoconfig(content: bytes, address: str) -> dict[str, Any] | None:
             "smtp_port": int(smtp.findtext("port") or 465), "smtp_security": security(smtp), "user": user}
 
 
+def _gmail_server(account, protocol):
+    host = account[f"{protocol}_host"].lower().rstrip(".")
+    return host in (f"{protocol}.gmail.com", f"{protocol}.googlemail.com")
+
+
+def _login_password(account, protocol):
+    password = account["password"]
+    if _gmail_server(account, protocol) and re.fullmatch(r"[a-zA-Z]{4}(?: [a-zA-Z]{4}){3}", password):
+        return password.replace(" ", "")
+    return password
+
+
+def _login_error(account, protocol):
+    if _gmail_server(account, protocol):
+        return MailError("Google declined the Gmail sign-in. Use your full email address and a Google app password "
+                         "created for Happy Bot with 2-Step Verification enabled. If you changed your Google "
+                         "password, create a new app password. Work or school policies may restrict this option.")
+    server = "outgoing mail server" if protocol == "smtp" else "mail server"
+    return MailError(f"The {server} did not accept the user name or password.")
+
+
 def _imap(account: dict[str, Any]) -> imaplib.IMAP4:
     context = ssl.create_default_context()
     try:
@@ -96,10 +121,15 @@ def _imap(account: dict[str, Any]) -> imaplib.IMAP4:
         else:
             box = imaplib.IMAP4(account["imap_host"], account["imap_port"], timeout=TIMEOUT)
             box.starttls(ssl_context=context)
-        box.login(account["user"], account["password"])
+        try:
+            box.login(account["user"], _login_password(account, "imap"))
+        except imaplib.IMAP4.abort:
+            raise
+        except imaplib.IMAP4.error as error:
+            raise _login_error(account, "imap") from error
         return box
     except imaplib.IMAP4.error as error:
-        raise MailError("The mail server did not accept the user name or password.") from error
+        raise MailError("The incoming mail server could not complete the IMAP connection.") from error
     except (OSError, ssl.SSLError) as error:
         raise MailError(f"The mail server {account['imap_host']} did not answer securely: {error}") from error
 
@@ -254,10 +284,10 @@ def _smtp(account: dict[str, Any]) -> smtplib.SMTP:
         else:
             server = smtplib.SMTP(account["smtp_host"], account["smtp_port"], timeout=TIMEOUT)
             server.starttls(context=context)
-        server.login(account["user"], account["password"])
+        server.login(account["user"], _login_password(account, "smtp"))
         return server
     except smtplib.SMTPAuthenticationError as error:
-        raise MailError("The outgoing mail server did not accept the user name or password.") from error
+        raise _login_error(account, "smtp") from error
     except (OSError, smtplib.SMTPException, ssl.SSLError) as error:
         raise MailError(f"The outgoing mail server {account['smtp_host']} did not answer securely: {error}") from error
 

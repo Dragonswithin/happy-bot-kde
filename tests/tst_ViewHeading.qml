@@ -45,10 +45,13 @@ Item {
                     success({ok:true, access_granted:body.enable, changed:body.drives});
                 } else if (path === "/system/overview") {
                     success({cpu: {model: "Test CPU", cores: 8, percent: 25, load: []},
-                        memory: {used: 67967000000, total: 100937000000}, history: {cpu: [20, 25], memory: [50, 50], receive: [50, 80], send: [20, 40], gpu: {test: [3, 7]}, disk: [42, 61]},
-                        gpus: [{id: "test", name: "Test GPU", busy_percent: 7, memory_used: 25, memory_total: 50, shared_used: 0, shared_total: 75}], network: {interface: "enp191s0f1np1wide"}, disks: [{mount: "/", total: 200, used: 100}],
-                        health: {sampled:true, sensors:[{device:"Mainboard", label:"Ambient", value:42, unit:"°C", high:80, critical:95},
-                            {device:"Mainboard", label:"Fan 1", value:1800, unit:"RPM"}],
+                        memory: {used: 67967000000, total: 100937000000}, history: {times:[1700000000, 1700000001], hardware_times:[1700000000, 1700000001], cpu: [20, 25], memory: [50, 50], receive: [50, 80], send: [20, 40], gpu: {test: [3, 7]}, disk: [42, 61], disk_by_device:{"/dev/sda1":[40, 60], "/dev/md127":[2, 1]}},
+                        gpus: [{id: "test", name: "Test GPU", busy_percent: 7, memory_used: 25, memory_total: 50, shared_used: 0, shared_total: 75}], network: {interface: "enp191s0f1np1wide"}, disks: [{mount:"/", device:"/dev/sda1", label:"system", model:"Test SSD", total:200, used:100},
+                            {mount:"/mnt/archive", device:"/dev/md127", label:"archive", raid:"raid5", total:400, used:200}],
+                        health: {sampled:true, sensors:[{device:"Mainboard", label:"Ambient", display_name:"Ambient · Near the front intake", value:42, unit:"°C", high:80, critical:95, advisory_high:70, mode:"recommended"},
+                            {device:"cros_ec", label:"fan1", note:"Front intake", value:1800, unit:"RPM"},
+                            {device:"ucsi_source_psy_USBC000:002", label:"in0", friendly:"USB-C supply voltage", value:0, high:0, unit:"V"},
+                            {device:"amdgpu", label:"PPT", friendly:"Chip power", mode:"custom", high:45, value:50, unit:"W", alarm:"High reading"}],
                             drives:[{label:"Test SSD", known:true, issues:{"Media errors":2}, temp:40, updated:1700000000},
                                     {id:"usb", label:"USB disk", known:false, can_grant:true, issues:{}},
                                     {id:"usb2", label:"Second USB disk", known:false, can_grant:true, issues:{}}]},
@@ -342,7 +345,7 @@ Item {
             const hardware = findChild(view, "systemCard-hardware");
             tryVerify(() => processor.visible && hardware.visible);
             compare(processor.expanded, false);
-            for (const section of ["cpu", "memory", "network", "gpu-0", "disk-activity"]) {
+            for (const section of ["cpu", "memory", "network", "gpu-0", "drives"]) {
                 const chart = findChild(view, "systemGraph-" + section);
                 verify(chart && chart.visible);
             }
@@ -355,7 +358,7 @@ Item {
             const memoryValue = findChild(view, "systemValue-memory");
             verify(!memoryValue.truncated);
             verify(memoryValue.contentWidth <= memoryValue.width + 1);
-            const activity = findChild(view, "systemCard-disk-activity");
+            const activity = findChild(view, "systemCard-drives");
             verify(activity && activity.visible && activity !== hardware);
             verify(!findChild(view, "systemGraph-hardware").visible);
             compare(session.programRequests, 0);
@@ -377,7 +380,7 @@ Item {
             try {
                 session.ui = Object.assign({}, session.ui, {robot_style: "orbit"});
                 view.useRobotMascot = true;
-                for (const [id, expected] of [["temperatures", "Ambient"], ["sensors", "1800 RPM"], ["drive-health", "Permission needed"]]) {
+                for (const [id, expected] of [["temperatures", "Ambient · Near the front intake"], ["sensors", "1800 RPM"]]) {
                     const card = findChild(view, "systemCard-" + id);
                     card.forceActiveFocus();
                     keyClick(Qt.Key_Return);
@@ -386,18 +389,23 @@ Item {
                     verify(visibleMatches(card, item => item.text === expected).length > 0);
                     if (id === "temperatures") {
                         verify(visibleMatches(card, item => item.text === "Now 42 °C").length === 1);
+                        verify(visibleMatches(card, item => item.text === "Early warning after one minute above 70 °C").length === 1);
                         verify(visibleMatches(card, item => item.objectName === "temperatureSetPoints" &&
                             item.text.includes("High warning set point 80 °C") && item.text.includes("Critical set point 95 °C")).length === 1);
                     }
-                    if (id === "drive-health") {
-                        const grant = findChild(card, "smartAccessButton");
-                        compare(visibleMatches(card, item => item.objectName === "smartAccessButton").length, 1);
-                        grant.clicked();
-                        compare(session.smartRequest.drives.join(","), "usb,usb2");
-                        compare(session.smartRequest.enable, true);
-                        compare(grant.text, "Revoke access");
-                        grant.clicked();
-                        compare(session.smartRequest.enable, false);
+                    if (id === "sensors") {
+                        const details = findChild(card, "otherSensorDetails");
+                        for (const name of ["Embedded controller", "Front intake", "Fan 1", "USB-C port 2", "Chip power", "High reading"])
+                            verify(visibleMatches(card, item => item.text === name).length === 1);
+                        const ranges = () => visibleMatches(card, item => typeof item.text === "string" && item.text.includes("Device maximum 0 V"));
+                        compare(ranges().length, 0);
+                        details.forceActiveFocus();
+                        keyClick(Qt.Key_Space);
+                        tryVerify(() => ranges().length === 1);
+                        view.useRobotMascot = !view.useRobotMascot;
+                        details.forceActiveFocus();
+                        keyClick(Qt.Key_Space);
+                        tryVerify(() => ranges().length === 0);
                     }
                     mouseClick(button(view, "Back"));
                     tryCompare(processor, "visible", true);
@@ -406,11 +414,60 @@ Item {
                 session.ui = savedUi;
                 view.useRobotMascot = savedMascot;
             }
+            activity.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(activity, "expanded", true);
+            const systemDisk = findChild(view, "diskActivityCard-/dev/sda1");
+            const array = findChild(view, "diskActivityCard-/dev/md127");
+            compare(systemDisk.title, "system");
+            compare(array.title, "archive");
+            verify(visibleMatches(array, item => item.text?.includes("RAID5") && item.text.includes("/mnt/archive")).length > 0);
+            const deviceGraph = findChild(array, "diskActivityGraph-/dev/md127");
+            compare(deviceGraph.values[1], 1);
+            view.useRobotMascot = !savedMascot;
+            deviceGraph.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Left);
+            tryCompare(deviceGraph, "selected", 0);
+            view.useRobotMascot = savedMascot;
+            const healthSection = findChild(view, "driveHealthSection");
+            verify(healthSection.visible && healthSection.mapToItem(view, 0, 0).y >= array.mapToItem(view, 0, array.height).y);
+            verify(visibleMatches(healthSection, item => item.text === "Permission needed").length > 0);
+            const grant = findChild(healthSection, "smartAccessButton");
+            compare(visibleMatches(healthSection, item => item.objectName === "smartAccessButton").length, 1);
+            grant.clicked();
+            compare(session.smartRequest.drives.join(","), "usb,usb2");
+            compare(session.smartRequest.enable, true);
+            compare(grant.text, "Revoke access");
+            grant.clicked();
+            compare(session.smartRequest.enable, false);
+            mouseClick(button(view, "Back"));
+            tryCompare(processor, "visible", true);
             const network = findChild(view, "systemCard-network");
             network.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
             tryCompare(network, "expanded", true);
-            compare(findChild(view, "systemGraph-network").values[1], 80);
+            const download = findChild(view, "systemGraph-network");
+            const plot = findChild(download, "historyGraphPlot");
+            compare(download.values[1], 80);
+            mouseMove(plot, 2, plot.height / 2);
+            tryCompare(download, "selected", 0);
+            verify(download.readout.includes("50 B/s"));
+            mouseClick(plot, plot.width - 2, plot.height / 2);
+            tryCompare(download, "selected", 1);
+            keyClick(Qt.Key_Left);
+            tryCompare(download, "selected", 0);
+            verify(download.readout.includes(Qt.formatTime(new Date(1700000000000), "HH:mm:ss")));
+            view.useRobotMascot = !view.useRobotMascot;
+            mouseMove(plot, -5, -5);
+            waitForRendering(view);
+            download.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_End);
+            tryCompare(download, "selected", 1);
+            const touch = touchEvent(plot);
+            touch.press(0, plot, 3, plot.height / 2).commit();
+            touch.release(0, plot, 3, plot.height / 2).commit();
+            tryCompare(download, "selected", 0);
+            view.useRobotMascot = savedMascot;
             compare(findChild(view, "systemGraph-network-upload").values[1], 40);
             mouseClick(button(view, "Back"));
             tryCompare(processor, "visible", true);

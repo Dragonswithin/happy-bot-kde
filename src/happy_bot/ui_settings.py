@@ -191,7 +191,11 @@ def validate_ui(raw: Any) -> dict[str, Any]:
                     or type(rule["error_step"]) is not int or rule["error_step"] < 1):
                 raise UiSettingsError("Choose a positive whole number of new SMART errors")
             continue
-        if rule == {"mode": "ignore"}:
+        note = rule.get("note", "")
+        if not isinstance(note, str) or len(note) > 160 or any(ord(ch) < 32 for ch in note):
+            raise UiSettingsError("Use a single line of up to 160 characters for the sensor note")
+        rule = {field: value for field, value in rule.items() if field != "note"}
+        if rule in ({"mode": "ignore"}, {"mode": "recommended"}):
             continue
         if rule.get("mode") != "custom" or set(rule) - {"mode", "low", "high", "critical", "offset"}:
             raise UiSettingsError("Choose a valid sensor alert mode")

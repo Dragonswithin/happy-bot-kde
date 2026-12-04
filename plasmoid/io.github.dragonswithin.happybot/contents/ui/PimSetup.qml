@@ -35,6 +35,8 @@ ColumnLayout {
     property var chosen: ({})  // collection url -> ticked
     property bool editingDav: false
     property bool editingMail: false
+    readonly property bool gmail: /^(imap\.(gmail|googlemail)\.com\.?)$/i.test(imapHost.text.trim())
+        || (!imapHost.text.trim() && /@(gmail|googlemail)\.com$/i.test(mailAddress.text.trim()))
     property string problem: ""
     property string note: ""
     property bool busy: false
@@ -312,9 +314,30 @@ ColumnLayout {
                 enabled: !pim.busy && mailAddress.text.indexOf("@") > 0
                 onClicked: pim.request("/pim/mail/guess", {address: mailAddress.text.trim()}, data => {
                     pim.fillMail(data);
-                    pim.note = data.found === "published" ? i18n("Your mail domain published these settings.")
+                    pim.note = data.found === "gmail" ? i18n("Gmail server settings filled in.")
+                              : data.found === "published" ? i18n("Your mail domain published these settings.")
                                                           : i18n("These are the usual names; check them with your mail provider.");
                 })
+            }
+        }
+        ColumnLayout {
+            visible: pim.gmail
+            Layout.fillWidth: true
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: i18n("Gmail requires a Google app password for this connection. Turn on 2-Step Verification in your Google Account, create an app password named Happy Bot, and paste the 16-character code below.")
+            }
+            ThemedControls.Button {
+                objectName: "googleAppPasswords"
+                text: i18n("Open Google App Passwords")
+                icon.name: "internet-web-browser"
+                onClicked: Qt.openUrlExternally("https://myaccount.google.com/apppasswords")
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: i18n("If App Passwords is unavailable, your account’s security settings or organization may require Sign in with Google. Happy Bot currently supports app passwords only for Gmail.")
             }
         }
         Kirigami.FormLayout {
@@ -346,7 +369,7 @@ ColumnLayout {
             ThemedControls.PasswordField {
                 id: mailPassword
                 objectName: "mailPassword"
-                Kirigami.FormData.label: i18n("Password:")
+                Kirigami.FormData.label: pim.gmail ? i18n("Google app password:") : i18n("Password:")
                 Layout.fillWidth: true
                 placeholderText: pim.info?.mail?.has_password && imapHost.text === pim.info?.mail?.imap_host ? i18n("Saved") : ""
             }

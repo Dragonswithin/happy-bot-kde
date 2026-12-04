@@ -142,6 +142,8 @@ Item {
             verify(!shownButton(page, "Find archives and downloads…"));
             verify(!page.goBack());  // the choices are the page, not a step to go back from
             const list = findChild(page, "archiveChoices");
+            mouseClick(findChild(list, "browseArchives"));
+            waitForRendering(page);
             verify(!findChild(list, "pick-wikipedia").checked && !findChild(list, "pick-archlinux").checked);
             verify(!findChild(list, "pick-stackoverflow"));  // its group has no recommendation, so it starts closed
             compare(findChild(list, "pickedTotal").text, "Tick the archives you want.");
@@ -160,9 +162,31 @@ Item {
             verify(!!shownButton(own, "Open an existing archive…"));
         }
 
+        function test_recommended_starts_the_queue_without_save_or_browsing() {
+            for (const component of [wizardPage, settingsPage]) {
+                const page = shown(component);
+                if (!page.guided) mouseClick(shownButton(page, "Find archives and downloads"));
+                const action = findChild(page, "downloadRecommended");
+                tryVerify(() => action.visible && action.enabled && action.text.includes("49 GB"));
+                verify(!findChild(page, "pick-wikipedia"));
+                mouseClick(action);
+                compare(store.bodies["/library/use"].books, ["wikipedia_en_all_nopic", "archlinux_en_all_maxi"]);
+                store.downloading = true;
+                page.refresh();
+                verify(findChild(page, "libraryDownloadProgress").visible && !action.visible);
+                verify(findChild(page, "stopLibraryDownload").visible);
+                store.downloading = false;
+                page.destroy();
+                wait(0);
+            }
+            compare(store.asked.filter(p => p === "/library/use").length, 2);
+        }
+
         function test_ticks_editions_and_groups_decide_what_is_downloaded() {
             const page = shown(wizardPage);
             const list = findChild(page, "archiveChoices");
+            mouseClick(findChild(list, "browseArchives"));
+            waitForRendering(page);
             mouseClick(findChild(list, "selectRecommended"));
             verify(findChild(list, "pick-wikipedia").checked && findChild(list, "pick-archlinux").checked);
             mouseClick(findChild(list, "clearPicks"));
@@ -185,6 +209,8 @@ Item {
             verify(large.visible && !large.checked);
             mouseClick(large);
             compare(findChild(list, "pickedTotal").text, "2 archives selected, 120 GB.");
+            mouseClick(findChild(page, "libraryDownloadOptions"));
+            waitForRendering(page);
             mouseClick(findChild(page, "newArchiveUpdates"));  // "Check for updates each month" goes with the pick
             verify(page.keepUpdated);
             mouseClick(findChild(list, "downloadPicked"));
@@ -206,6 +232,8 @@ Item {
             verify(!shownButton(page, "Use th"));
             verify(page.newPickUpdates);  // whatever is added now follows "Updates"
             const list = findChild(page, "archiveChoices");
+            mouseClick(findChild(list, "browseArchives"));
+            waitForRendering(page);
             verify(!findChild(list, "pick-archlinux").checked);  // recommended and marked, not ticked
             compare(shownTexts(list, "Recommended"), 1);
             mouseClick(findChild(page, "stopUsing-wikipedia_en_all_maxi"));
@@ -215,13 +243,15 @@ Item {
         function test_a_started_download_shows_by_its_button_and_its_note_goes_when_it_ends() {
             const page = shown(wizardPage);
             const list = findChild(page, "archiveChoices");
+            mouseClick(findChild(list, "browseArchives"));
+            waitForRendering(page);
             mouseClick(findChild(list, "pick-archlinux"));
             compare(findChild(list, "pickedTotal").text, "1 archive selected, 41 MB.");  // small archives in MB, not "0.1 GB"
             mouseClick(findChild(list, "downloadPicked"));
             compare(store.message, "Downloading… you can close this; it carries on.");
             store.downloading = true;
             page.refresh();
-            compare(findChild(list, "pickedTotal").text, "Downloading 2 of 3: ArchWiki…");
+            verify(findChild(page, "libraryDownloadProgress").visible);
             store.downloading = false;
             page.refresh();
             compare(store.message, "");  // OfflineDownloadProgress says how it ended
@@ -239,7 +269,7 @@ Item {
             store.downloading = true;
             const page = shown(wizardPage);
             compare(findChild(page, "libraryDownloadProgress").text,
-                    "Downloading ArchWiki (2 of 3): 1 of 2 GB. It carries on if you close this window.");
+                    "Downloading ArchWiki (2 of 3): 1 GB of 2 GB. It carries on if you close this window.");
             verify(!findChild(page, "libraryDownloadResult").visible);
             verify(!findChild(findChild(page, "archiveChoices"), "downloadPicked").enabled);  // one queue at a time
             mouseClick(findChild(page, "stopLibraryDownload"));
@@ -263,6 +293,8 @@ Item {
         function test_the_page_follows_another_mascot_and_native_while_open(theme) {
             const page = shown(wizardPage);
             const list = findChild(page, "archiveChoices");
+            mouseClick(findChild(list, "browseArchives"));
+            waitForRendering(page);
             const before = String(findChild(list, "downloadPicked").accent);
             compare(findChild(list, "pick-archlinux").nativeLook, false);
             store.settings = {ui: theme.ui};

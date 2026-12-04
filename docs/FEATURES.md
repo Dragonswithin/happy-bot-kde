@@ -107,8 +107,7 @@ Offline library (requested 2026-11-25 as offline Wikipedia, Phase 10; widened on
   how-to and repair, health and emergencies, books, video lessons and scanned books),
   each with what it is and its
   size; any number can be ticked and are downloaded one after another. The ones that
-  suit this computer are marked with the reason, and "Select recommended" ticks them
-  (nothing starts ticked): Wikipedia and a dictionary, a Linux
+  suit this computer are marked with the reason, and "Download recommended" starts the listed editions directly: Wikipedia and a dictionary, a Linux
   question-and-answer site, the distribution's own wiki (the ArchWiki on Arch and
   CachyOS, Ask Ubuntu on Ubuntu and Debian), and documentation for the programming
   tools installed, as far as they fit in the free space. "Search the web" searches

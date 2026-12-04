@@ -149,46 +149,6 @@ ColumnLayout {
         onTriggered: view.refreshPrograms()
     }
 
-    // A small line graph of the last minutes; `values` may hold nulls (no reading yet).
-    component Sparkline: Canvas {
-        id: spark
-        property var values: []
-        property real maximum: 100  // 0 = scale to the largest value
-        property color stroke: view.accent
-        Layout.fillWidth: true
-        Layout.preferredHeight: Kirigami.Units.gridUnit * 1.6
-        onValuesChanged: requestPaint()
-        onStrokeChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onPaint: {
-            const context = getContext("2d");
-            context.reset();
-            const points = (spark.values || []).filter(value => value !== null && value !== undefined);
-            if (points.length < 2) {
-                return;
-            }
-            const top = spark.maximum > 0 ? spark.maximum : Math.max(1, ...points);
-            const step = width / (points.length - 1);
-            context.beginPath();
-            points.forEach((value, index) => {
-                const y = height - Math.min(1, value / top) * (height - 2) - 1;
-                if (index === 0) {
-                    context.moveTo(0, y);
-                } else {
-                    context.lineTo(index * step, y);
-                }
-            });
-            context.lineWidth = 1.5;
-            context.strokeStyle = spark.stroke;
-            context.stroke();
-            context.lineTo(width, height);
-            context.lineTo(0, height);
-            context.closePath();
-            context.fillStyle = Qt.alpha(spark.stroke, 0.15);
-            context.fill();
-        }
-    }
-
     // One reading: a heading, its main value, a detail line, and optionally a graph or a bar.
     component Card: Rectangle {
         id: card
@@ -203,7 +163,7 @@ ColumnLayout {
         property string value: ""
         property string detail: ""
         property var graph: null
-        property real graphMaximum: 100
+        property string graphUnit: "%"
         property Component detailContent
         property real uptimeFraction: -1
         property real bar: -1  // 0..1 to draw a bar
@@ -310,11 +270,18 @@ ColumnLayout {
                 to: 1
                 value: Math.max(0, card.bar)
             }
-            Sparkline {
+            HistoryGraph {
+                formatRate: view.rate
+                stroke: view.accent
                 objectName: "systemGraph-" + card.section
                 visible: card.graph !== null
                 values: card.graph || []
-                maximum: card.graphMaximum
+                expanded: card.expanded
+                name: card.section === "temperatures" ? i18n("CPU temperature") : card.section === "network" ? i18n("Download")
+                    : card.section === "drives" ? i18n("All mounted devices") : card.title
+                unit: card.graphUnit
+                times: (card.section.startsWith("gpu-") || card.section === "drives"
+                    ? view.info?.history?.hardware_times : view.info?.history?.times) || []
             }
             Loader {
                 Layout.fillWidth: true
@@ -401,11 +368,11 @@ ColumnLayout {
         }
 
         Repeater {
-            model: view.info ? view.info.gpus : []
+            model: view.info?.gpus?.length || 0
 
             Card {
-                required property var modelData
                 required property int index
+                readonly property var modelData: view.info?.gpus?.[index] || {}
                 section: "gpu-" + index
                 title: view.info.gpus.length > 1 ? i18n("Graphics %1", index + 1) : i18n("Graphics")
                 value: view.percent(modelData.busy_percent)
@@ -424,7 +391,7 @@ ColumnLayout {
                 ? i18n("Download: %1", view.rate(view.info.network.receive_bps))
                 : "↓ " + view.rate(view.info.network.receive_bps)) : ""
             graph: view.info ? view.info.history.receive : null
-            graphMaximum: 0
+            graphUnit: "rate"
             detailContent: ColumnLayout {
                 PlasmaComponents3.Label {
                     Layout.fillWidth: true
@@ -434,10 +401,14 @@ ColumnLayout {
                     wrapMode: Text.Wrap
                 }
 
-                Sparkline {
+                HistoryGraph {
+                    formatRate: view.rate
+                    stroke: view.accent
                     objectName: "systemGraph-network-upload"
                     values: view.info?.history?.send ?? []
-                    maximum: 0
+                    unit: "rate"
+                    name: i18n("Upload")
+                    times: view.info?.history?.times || []
                 }
             }
         }
@@ -453,11 +424,15 @@ ColumnLayout {
             bar: view.info && view.info.battery ? view.info.battery.percent / 100 : -1
         }
         Card {
-            section: "disk-activity"
-            title: i18n("Disk activity")
-            value: view.rate(graph?.length ? graph[graph.length - 1] : null)
+            id: drivesCard
+            section: "drives"
+            title: i18n("Drives")
+            readonly property var drives: view.info?.health?.drives ?? []
+            readonly property int warnings: drives.filter(d => Object.keys(d.issues || {}).length > 0).length
+            value: !expanded && warnings ? i18np("%1 drive warning", "%1 drive warnings", warnings)
+                : view.rate(graph?.length ? graph[graph.length - 1] : null)
             graph: view.info?.history?.disk ?? null
-            graphMaximum: 0
+            graphUnit: "rate"
             detail: i18n("Read and write throughput")
         }
 
@@ -504,12 +479,13 @@ ColumnLayout {
                         TemperatureGauge {
                             Layout.fillWidth: true
                             reading: channel.row
-                            title: channel.row.label || ""
+                            title: channel.row.display_name || channel.row.label || ""
                         }
                     }
                 }
             }
-            graph: !expanded && view.info?.cpu?.temp_c != null ? view.info.history.temp ?? null : null
+            graphUnit: "°C"
+            graph: view.info?.cpu?.temp_c != null ? view.info.history.temp ?? null : null
         }
         Card {
             id: otherSensors
@@ -519,111 +495,12 @@ ColumnLayout {
                 .sort((a,b) => String(a.device || "").localeCompare(String(b.device || "")))
             available: channels.length > 0
             value: i18np("%1 reading", "%1 readings", channels.length)
-            detailContent: ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.largeSpacing
-                Repeater {
-                    model: otherSensors.channels.length
-                    ColumnLayout {
-                        id: measurement
-                        required property int index
-                        readonly property var row: otherSensors.channels[index] || {}
-                        Layout.fillWidth: true
-                        Kirigami.Heading {
-                            level: 4
-                            visible: measurement.index === 0 || measurement.row.device !== otherSensors.channels[measurement.index - 1]?.device
-                            text: measurement.row.device || ""
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            PlasmaComponents3.Label {
-                                Layout.fillWidth: true
-                                wrapMode: Text.Wrap
-                                text: measurement.row.label || ""
-                            }
-                            PlasmaComponents3.Label {
-                                font.weight: Font.DemiBold
-                                text: measurement.row.value != null ? Number(measurement.row.value.toFixed(2)) + " " + measurement.row.unit
-                                    : measurement.row.mode === "ignore" ? i18n("Ignored") : i18n("Unavailable")
-                            }
-                        }
-                        PlasmaComponents3.Label {
-                            Layout.fillWidth: true
-                            visible: text.length > 0
-                            wrapMode: Text.Wrap
-                            font: Kirigami.Theme.smallFont
-                            text: {
-                                const r = measurement.row;
-                                return [r.alarm, r.low != null ? i18n("Low warning set point %1", r.low + " " + r.unit) : "",
-                                    r.high != null ? i18n("High warning set point %1", r.high + " " + r.unit) : "",
-                                    r.critical != null ? i18n("Critical set point %1", r.critical + " " + r.unit) : ""].filter(Boolean).join("    ·    ");
-                            }
-                        }
-                    }
-                }
+            detailContent: SensorReadings {
+                channels: otherSensors.channels
+                accent: view.accent
             }
         }
-        Card {
-            id: healthCard
-            section: "drive-health"
-            title: i18n("Drive health")
-            readonly property var drives: view.info?.health?.drives ?? []
-            readonly property int warnings: drives.filter(d => Object.keys(d.issues).length > 0).length
-            value: warnings ? i18np("%1 drive warning", "%1 drive warnings", warnings)
-                 : drives.length ? i18n("SMART available on %1 of %2", drives.filter(d => d.known).length, drives.length)
-                 : view.info?.health?.sampled ? i18n("No drive health data") : i18n("Checking…")
-            detailContent: ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.largeSpacing
-                SmartAccess {
-                    Layout.fillWidth: true
-                    drives: healthCard.drives
-                    client: view.session
-                    onChanged: view.refresh()
-                }
-                Repeater {
-                    model: healthCard.drives.length
-                    ColumnLayout {
-                        id: diskHealth
-                        required property int index
-                        readonly property var drive: healthCard.drives[index] || {}
-                        readonly property var sensor: (view.info?.health?.sensors || []).find(s => s.id && s.id === drive.temperature_id)
-                        Layout.fillWidth: true
-                        Kirigami.Separator { Layout.fillWidth: true }
-                        Kirigami.Heading {
-                            level: 4
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: diskHealth.drive.label || ""
-                        }
-                        PlasmaComponents3.Label {
-                            objectName: "driveHealthStatus"
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: {
-                                const d = diskHealth.drive;
-                                const issues = Object.entries(d.issues || {}).map(([name, count]) => name + " (" + count + ")");
-                                return issues.length ? issues.join(", ") : d.known ? i18n("No reported SMART warning")
-                                    : d.access_note || (d.can_grant ? i18n("Permission needed") : i18n("SMART unavailable"));
-                            }
-                        }
-                        TemperatureGauge {
-                            Layout.fillWidth: true
-                            reading: diskHealth.sensor || {value:diskHealth.drive.temp, high:diskHealth.drive.high, critical:diskHealth.drive.critical}
-                            title: i18n("Drive temperature")
-                        }
-                        PlasmaComponents3.Label {
-                            Layout.fillWidth: true
-                            visible: text.length > 0
-                            wrapMode: Text.Wrap
-                            font: Kirigami.Theme.smallFont
-                            text: [diskHealth.drive.error_entries != null ? i18n("Error log entries: %1", diskHealth.drive.error_entries) : "",
-                                   diskHealth.drive.updated ? i18n("SMART report %1", new Date(diskHealth.drive.updated * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""].filter(Boolean).join("    ·    ")
-                        }
-                    }
-                }
-            }
-        }
+
     }
 
     Kirigami.Heading {
@@ -723,7 +600,7 @@ ColumnLayout {
     }
 
     Kirigami.Heading {
-        visible: (view.detailSection === "hardware" || view.detailSection === "disk-activity")
+        visible: (view.detailSection === "hardware" || view.detailSection === "drives")
             && (view.info?.disks?.length ?? 0) > 0
         level: 5
         text: view.detailSection === "hardware" ? i18n("Mounted storage") : i18n("Activity by device")
@@ -731,42 +608,163 @@ ColumnLayout {
     }
 
     Repeater {
-        model: view.detailSection === "hardware" || view.detailSection === "disk-activity" ? view.info?.disks ?? [] : []
-
+        model: view.detailSection === "hardware" ? view.info?.disks?.length || 0 : 0
         ColumnLayout {
-            id: disk
-            required property var modelData
-            readonly property var activity: view.info?.history?.disk_by_device?.[modelData.device] ?? null
+            required property int index
+            readonly property var volume: view.info?.disks?.[index] || {}
             Layout.fillWidth: true
-            spacing: 2
-
             RowLayout {
                 PlasmaComponents3.Label {
                     Layout.fillWidth: true
-                    text: view.detailSection === "hardware"
-                        ? [modelData.mount, modelData.device, modelData.filesystem].filter(Boolean).join(" · ")
-                        : modelData.mount
+                    text: [volume.mount, volume.device, volume.filesystem].filter(Boolean).join(" · ")
                     elide: Text.ElideMiddle
                 }
                 PlasmaComponents3.Label {
-                    text: view.detailSection === "hardware"
-                        ? i18n("%1 free of %2", view.size(modelData.total - modelData.used), view.size(modelData.total))
-                        : view.rate(disk.activity?.length ? disk.activity[disk.activity.length - 1] : null)
+                    text: i18n("%1 free of %2", view.size(volume.total - volume.used), view.size(volume.total))
                     font: Kirigami.Theme.smallFont
-                    opacity: 0.75
                 }
             }
             ThemedControls.ProgressBar {
                 Layout.fillWidth: true
-                visible: view.detailSection === "hardware"
                 from: 0
-                to: Math.max(1, modelData.total)
-                value: modelData.used
+                to: Math.max(1, volume.total || 0)
+                value: volume.used || 0
             }
-            Sparkline {
-                visible: view.detailSection === "disk-activity" && disk.activity !== null
-                values: disk.activity || []
-                maximum: 0
+        }
+    }
+
+    Repeater {
+        model: view.detailSection === "drives" ? view.info?.disks?.length || 0 : 0
+        Rectangle {
+            id: disk
+            required property int index
+            readonly property var volume: view.info?.disks?.[index] || {}
+            readonly property string device: volume.device || ""
+            readonly property var activity: view.info?.history?.disk_by_device?.[device]
+            readonly property string title: volume.label || (volume.mount === "/" ? i18n("System drive") : volume.mount) || device
+            objectName: "diskActivityCard-" + device
+            Layout.fillWidth: true
+            implicitHeight: diskContent.implicitHeight + Kirigami.Units.largeSpacing * 2
+            radius: Kirigami.Units.cornerRadius * 2
+            color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.alpha(view.accent, 0.04))
+            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.22)
+
+            ColumnLayout {
+                id: diskContent
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.largeSpacing
+                RowLayout {
+                    Layout.fillWidth: true
+                    Kirigami.Icon {
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.medium
+                        Layout.preferredHeight: Layout.preferredWidth
+                        source: "drive-harddisk"
+                        Accessible.ignored: true
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Kirigami.Heading {
+                            level: 3
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            text: disk.title
+                        }
+                        PlasmaComponents3.Label {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            text: [disk.volume.raid?.toUpperCase() || disk.volume.model,
+                                   disk.volume.mount !== disk.title ? disk.volume.mount : "", disk.device].filter(Boolean).join("  ·  ")
+                        }
+                    }
+                }
+                Kirigami.Separator { Layout.fillWidth: true }
+                HistoryGraph {
+                    id: deviceGraph
+                    objectName: "diskActivityGraph-" + disk.device
+                    visible: !!disk.activity
+                    formatRate: view.rate
+                    stroke: view.accent
+                    values: disk.activity || []
+                    unit: "rate"
+                    name: i18n("Read + write")
+                    Accessible.name: disk.title + " · " + name
+                    times: view.info?.history?.hardware_times || []
+                }
+                PlasmaComponents3.Label {
+                    visible: !disk.activity
+                    text: i18n("Activity readings unavailable")
+                }
+            }
+            onDeviceChanged: if (deviceGraph) deviceGraph.pinned = NaN
+        }
+    }
+
+    Loader {
+        Layout.fillWidth: true
+        active: drivesCard.expanded
+        visible: active
+        sourceComponent: ColumnLayout {
+            objectName: "driveHealthSection"
+            spacing: Kirigami.Units.largeSpacing
+            Kirigami.Heading {
+                level: 4
+                text: i18n("Drive health")
+            }
+            PlasmaComponents3.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: drivesCard.drives.length ? i18n("SMART available on %1 of %2", drivesCard.drives.filter(d => d.known).length, drivesCard.drives.length)
+                    : view.info?.health?.sampled ? i18n("No drive health data") : i18n("Checking…")
+            }
+            SmartAccess {
+                Layout.fillWidth: true
+                drives: drivesCard.drives
+                client: view.session
+                onChanged: view.refresh()
+            }
+            Repeater {
+                model: drivesCard.drives.length
+                ColumnLayout {
+                    id: diskHealth
+                    required property int index
+                    readonly property var drive: drivesCard.drives[index] || {}
+                    readonly property var sensor: (view.info?.health?.sensors || []).find(s => s.id && s.id === drive.temperature_id)
+                    Layout.fillWidth: true
+                    Kirigami.Separator { Layout.fillWidth: true }
+                    Kirigami.Heading {
+                        level: 4
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: diskHealth.drive.label || ""
+                    }
+                    PlasmaComponents3.Label {
+                        objectName: "driveHealthStatus"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: {
+                            const d = diskHealth.drive;
+                            const issues = Object.entries(d.issues || {}).map(([name, count]) => name + " (" + count + ")");
+                            return issues.length ? issues.join(", ") : d.known ? i18n("No reported SMART warning")
+                                : d.access_note || (d.can_grant ? i18n("Permission needed") : i18n("SMART unavailable"));
+                        }
+                    }
+                    TemperatureGauge {
+                        Layout.fillWidth: true
+                        reading: diskHealth.sensor || {value:diskHealth.drive.temp, high:diskHealth.drive.high, critical:diskHealth.drive.critical}
+                        title: diskHealth.sensor?.display_name || i18n("Drive temperature")
+                    }
+                    PlasmaComponents3.Label {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        wrapMode: Text.Wrap
+                        font: Kirigami.Theme.smallFont
+                        text: [diskHealth.drive.error_entries != null ? i18n("Error log entries: %1", diskHealth.drive.error_entries) : "",
+                               diskHealth.drive.updated ? i18n("SMART report %1", new Date(diskHealth.drive.updated * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""].filter(Boolean).join("    ·    ")
+                    }
+                }
             }
         }
     }
