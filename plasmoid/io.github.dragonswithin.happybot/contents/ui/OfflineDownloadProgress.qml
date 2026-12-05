@@ -35,7 +35,7 @@ ColumnLayout {
     signal stopRequested()
     signal resultDismissed(string result)
 
-    readonly property bool active: download.state === "downloading" || download.state === "verifying"
+    readonly property bool active: download.state === "checking_mirrors" || download.state === "downloading" || download.state === "verifying"
     readonly property bool ended: download.state === "done" || download.state === "failed"
 
     function sizeText(bytes) {
@@ -55,7 +55,7 @@ ColumnLayout {
             from: 0
             to: Math.max(1, progress.download.total_bytes || 1)
             value: progress.download.done_bytes || 0
-            indeterminate: !(progress.download.total_bytes > 0)
+            indeterminate: progress.download.state === "checking_mirrors" || !(progress.download.total_bytes > 0)
         }
 
         ThemedControls.Button {
@@ -76,6 +76,8 @@ ColumnLayout {
             const which = progress.download.count > 1
                 ? i18n("%1 (%2 of %3)", progress.download.title, progress.download.index, progress.download.count)
                 : (progress.download.title || "");
+            if (progress.download.state === "checking_mirrors")
+                return i18n("Checking download mirror speeds for %1…", which);
             return progress.download.state === "verifying"
                 ? i18n("Checking %1…", which)
                 : progress.download.total_bytes > 0

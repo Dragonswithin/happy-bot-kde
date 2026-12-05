@@ -91,6 +91,11 @@ def note_tools(read_settings: Callable[[], dict[str, Any]]) -> list[Tool]:
 
     def list_todos(arguments: dict[str, Any]) -> str:
         items = [item for item in store.list() if arguments.get("include_done") or not item["done"]]
+        title = str(arguments.get("title") or "").strip()
+        if title:
+            items = [item for item in items if item["text"].casefold() == title.casefold()]
+            if not items:
+                return f"No task has the exact title {title!r}."
         today = datetime.date.today().isoformat()
         lines = []
         for number, item in enumerate(items, 1):
@@ -119,6 +124,8 @@ def note_tools(read_settings: Callable[[], dict[str, Any]]) -> list[Tool]:
         warning = store.sync_reminders()
         result = f"{action.capitalize()} task: {item['text']} (id: {item['id']})"
         if action in {"create", "edit", "reopen"}:
+            if "group" in fields:
+                result += f"\nTask list: {item['group'] or 'none'}."
             result += (f"\nDue date: {item['due'] or 'none'}. Repeat: {item['repeat']}. "
                        f"Reminder time: {item['reminder'] or 'none'}.")
         return f"{result}\n{warning}" if warning else result
@@ -126,25 +133,38 @@ def note_tools(read_settings: Callable[[], dict[str, Any]]) -> list[Tool]:
     text = {"type": "string"}
     fields = {
         "text": text, "due": {"type": "string", "description": "YYYY-MM-DD or empty"},
-        "group": text, "priority": {"type": "string", "enum": ["none", "low", "normal", "high"]},
+        "group": {"type": "string", "description": "Name of the task list this item belongs to. Set it to the destination list to move the item, or empty to ungroup it."},
+        "priority": {"type": "string", "enum": ["none", "low", "normal", "high"]},
         "repeat": {"type": "string", "enum": ["none", "daily", "weekly", "monthly"]},
-        "parent": {"type": "string", "description": "Parent task ID or empty"},
+        "parent": {"type": "string", "description": "Parent task ID from list_todos. Omit for a top-level task."},
         "reminder": {"type": "string", "description": "Due-date local time HH:MM or empty"},
     }
     return [
-        Tool("add_note", "Write down a quick note for the user (kept in their notes file with the time).",
+        Tool("add_note", "Save a quick note in Happy Bot's notes file with the time. "
+             "For typing in an existing application window, use type_text.",
              object_schema({"text": text}, ["text"]), RISK_CHANGE, add_note, summarize=lambda a: "Write a note"),
         Tool("find_notes", "Read the user's quick notes, optionally only those mentioning some words.",
              object_schema({"contains": text}), RISK_READ, find_notes, summarize=lambda a: "Look through notes"),
-        Tool("add_todo", "Create a task or subtask with optional scheduling details.",
+        Tool("add_todo", "Create a task or subtask with optional scheduling details. For a subtask under a "
+             "named task, call list_todos first, put its ID in parent, and put only the subtask title in text. "
+             "Set a due date, priority, repeat, or reminder only when the user requests it for the new task. "
+             "Subtasks do not inherit these fields from their parent. "
+             "Fix obvious typos in "
+             "unquoted task wording, for example 'pcik up film' becomes 'Pick up film'. Preserve quoted titles, "
+             "names, and identifiers as supplied.",
              object_schema(fields, ["text"]), RISK_CHANGE, lambda a: change("create", a)),
-        Tool("list_todos", "List tasks with stable task IDs and scheduling details.",
-             object_schema({"include_done": {"type": "boolean"}}), RISK_READ, list_todos),
-        Tool("edit_todo", "Edit the supplied fields of a task by ID.",
+        Tool("list_todos", "Find items in the user's task lists. Returns titles, list names (group), stable task IDs and scheduling details.",
+             object_schema({"include_done": {"type": "boolean"},
+                            "title": {"type": "string", "description": "Optional exact task title, ignoring case"}}),
+             RISK_READ, list_todos),
+        Tool("edit_todo", "Update an existing task by ID from list_todos. To rename a task, set text to the new title. "
+             "To move an item to another list, set group to that list's name. Omit fields the user didn't ask to change.",
              object_schema({"id": text, **fields}, ["id"]), RISK_CHANGE, lambda a: change("edit", a)),
-        Tool("complete_todo", "Complete a task by ID, list number, or words from its title.",
+        Tool("complete_todo", "Mark an existing task as done or complete by ID, list number, or words from its title. "
+             "'Mark X as done' refers to a task even if the action verb has an obvious typo.",
              object_schema({"id": text, "item": text}), RISK_CHANGE, lambda a: change("complete", a)),
-        Tool("reopen_todo", "Reopen a completed task by ID.",
+        Tool("reopen_todo", "Reopen a completed task by ID. To find a finished task by title, call list_todos "
+             "with include_done=true.",
              object_schema({"id": text}, ["id"]), RISK_CHANGE, lambda a: change("reopen", a)),
         Tool("delete_todo", "Delete a task and its subtasks by ID.",
              object_schema({"id": text}, ["id"]), RISK_DANGER, lambda a: change("delete", a)),

@@ -120,7 +120,7 @@ def _stamp(moment: datetime.datetime) -> str:
 
 def event_text(summary: str, start: datetime.date | datetime.datetime, end: datetime.date | datetime.datetime,
                location: str = "", description: str = "", uid: str = "") -> tuple[str, str]:
-    """``(uid, iCalendar text)`` for one event; dates for an all-day event, else times in UTC."""
+    """``(uid, iCalendar text)`` for one event. All-day end dates are exclusive. Times are written in UTC."""
     uid = uid or f"{uuid.uuid4()}@happy-bot"
     timed = isinstance(start, datetime.datetime)
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Happy Bot//EN", "BEGIN:VEVENT", f"UID:{uid}",

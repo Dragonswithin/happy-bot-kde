@@ -32,6 +32,7 @@ safe to use from several threads at once, so every entry point takes
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import threading
@@ -48,7 +49,9 @@ INTERACTIVE_ROLES = {
     "radio menu item", "menu", "combo box", "entry", "text", "password text", "spin button", "slider", "page tab",
     "link", "list item", "tree item", "table cell", "push button menu", "document text", "terminal", "paragraph",
 }
-CONTEXT_ROLES = {"label", "heading", "static", "alert", "dialog", "frame", "status bar", "notification", "tool tip"}
+READABLE_ROLES = {"label", "heading", "static", "alert", "status bar", "notification", "tool tip"}
+CONTEXT_ROLES = READABLE_ROLES | {"dialog", "frame", "progress bar"}
+TEXT_ROLES = READABLE_ROLES | {"entry", "text", "document text", "paragraph", "terminal", "progress bar"}
 _LOCK = threading.RLock()
 _atspi: Any = None
 _bus_guid: str | None = None
@@ -92,7 +95,8 @@ class Element:
         parts = [f"{self.ref} {self.role}"]
         if self.name:
             parts.append(f'"{self.name}"')
-        if self.value:
+        name_preview = self.name[:VALUE_CHARS] + ("…" if len(self.name) > VALUE_CHARS else "")
+        if self.value and _clean(self.value) not in (self.name, name_preview):
             parts.append(f"= {self.value!r}")
         flags = [*self.states, *(["editable"] if self.editable else []), *([] if self.showing else ["hidden"])]
         if flags:
@@ -107,6 +111,7 @@ class Snapshot:
     application: str
     elements: list[Element]
     truncated: bool
+    window_id: str = ""
 
     def by_ref(self, ref: str) -> Element | None:
         return next((element for element in self.elements if element.ref == ref), None)
@@ -213,10 +218,39 @@ def _read_text(node: Any, limit: int) -> tuple[str, int]:
     return atspi.Text.get_text(node, 0, min(count, limit)), count
 
 
-def _value(node: Any, editable: bool, role: str) -> str:
+def _progress_value(node: Any) -> str:
+    atspi = _load()
+    if node.get_state_set().contains(atspi.StateType.INDETERMINATE):
+        return "indeterminate"
+    if node.get_value_iface() is None:
+        return ""
+    # Some toolkits publish meaningful units or a phase here; others only implement the numeric properties.
     try:
-        if node.get_text_iface() is not None and (
-                editable or role in ("entry", "text", "document text", "paragraph", "terminal")):
+        text = " ".join((atspi.Value.get_text(node) or "").split())
+        if text:
+            return text if len(text) <= VALUE_CHARS else text[:VALUE_CHARS] + "…"
+    except Exception:  # noqa: BLE001 - the optional Value.Text property may be unavailable
+        pass
+    low, high = atspi.Value.get_minimum_value(node), atspi.Value.get_maximum_value(node)
+    if high == low:
+        return "indeterminate"
+    current = atspi.Value.get_current_value(node)
+    span = high - low
+    if math.isfinite(span) and low <= current <= high:
+        percent = 100 * ((current - low) / span)
+        return f"{percent:.1f}".removesuffix(".0") + "%"
+    return ""
+
+
+def _value(node: Any, editable: bool, role: str) -> str:
+    if role == "password text":
+        return ""
+    try:
+        if role == "progress bar":
+            value = _progress_value(node)
+            if value:
+                return value
+        if (editable or role in TEXT_ROLES) and node.get_text_iface() is not None:
             content, count = _read_text(node, VALUE_CHARS)
             return " ".join(content.split()) + ("…" if count > VALUE_CHARS else "")
     except Exception:  # noqa: BLE001 - a missing interface is normal
@@ -237,7 +271,7 @@ def _label_of(atspi: Any, node: Any) -> str:
         return ""
 
 
-def _find_window(atspi: Any, pid: int, title: str) -> tuple[Any, Any]:
+def _find_window(atspi: Any, pid: int, title: str, require_title=False) -> tuple[Any, Any]:
     desktop = atspi.get_desktop(0)
     candidates = []
     for index in range(desktop.get_child_count()):
@@ -254,6 +288,21 @@ def _find_window(atspi: Any, pid: int, title: str) -> tuple[Any, Any]:
         raise WindowUnavailable(
             "this application does not publish its interface for assistive tools, so it cannot be operated this way")
     wanted = _clean(title)
+    if require_title:
+        # The compositor may decorate a caption with the application name.
+        # Keep an exact title ahead of a decorated match and refuse ambiguous siblings.
+        named = [(pair, _clean(pair[1].get_name()).casefold()) for pair in candidates]
+        caption = wanted.casefold()
+        matches = [pair for pair, name in named if name and name == caption]
+        if not matches:
+            for pair, name in named:
+                app = _clean(pair[0].get_name()).casefold()
+                if name and app and any(caption == name + sep + suffix for suffix in (app, app.rsplit(".", 1)[-1])
+                                        for sep in (" — ", " – ", " - ")):
+                    matches.append(pair)
+        if len(matches) == 1:
+            return matches[0]
+        raise WindowUnavailable(f'The application does not expose a unique accessible window matching "{title}".')
     for application, window in candidates:
         if _clean(window.get_name()) == wanted:
             return application, window
@@ -263,11 +312,11 @@ def _find_window(atspi: Any, pid: int, title: str) -> tuple[Any, Any]:
     return candidates[-1]
 
 
-def take_snapshot(pid: int, title: str) -> Snapshot:
-    """Read the window of process ``pid`` whose title is ``title`` (else its active window)."""
+def take_snapshot(pid: int, title: str, window_id: str = "", require_title: bool = False) -> Snapshot:
+    """Read the requested window. Only an untargeted read may fall back to the process's active window."""
     with _LOCK:
         atspi = _load()
-        application, window = _find_window(atspi, pid, title)
+        application, window = _find_window(atspi, pid, title, require_title)
         elements: list[Element] = []
         visited = 0
         truncated = False
@@ -285,12 +334,13 @@ def take_snapshot(pid: int, title: str) -> Snapshot:
                 action_iface = node.get_action_iface()
                 actions = tuple(
                     action_iface.get_action_name(i) for i in range(action_iface.get_n_actions())) if action_iface else ()
-                keep = (role in INTERACTIVE_ROLES and (name or editable or actions)) or (
-                    role in CONTEXT_ROLES and name and showing) or editable
-                if keep:
-                    elements.append(Element(
-                        f"e{len(elements) + 1}", role, name, depth, showing, flags, actions,
-                        editable or node.get_editable_text_iface() is not None, _value(node, editable, role), node))
+                interactive = editable or (role in INTERACTIVE_ROLES and (name or actions))
+                if interactive or (showing and role in CONTEXT_ROLES):
+                    value = _value(node, editable, role)
+                    if interactive or name or value or role == "progress bar":
+                        elements.append(Element(
+                            f"e{len(elements) + 1}", role, name, depth, showing, flags, actions,
+                            editable or node.get_editable_text_iface() is not None, value, node))
                 count = node.get_child_count()
                 if count > MAX_CHILDREN:
                     truncated = True
@@ -302,11 +352,12 @@ def take_snapshot(pid: int, title: str) -> Snapshot:
                 return
 
         walk(window, 0)
-        return Snapshot(pid, _clean(window.get_name()), _clean(application.get_name()), elements, truncated)
+        return Snapshot(pid, _clean(window.get_name()), _clean(application.get_name()), elements, truncated, window_id)
 
 
-def find_elements(snapshot: Snapshot, text: str, actionable_only: bool = False) -> list[Element]:
-    """Elements named like ``text``: exact matches, else prefix matches, else substring matches."""
+def find_elements(snapshot: Snapshot, text: str, actionable_only: bool = False, *,
+                  visible_details: bool = False) -> list[Element]:
+    """Match names (exact, prefix, substring); a read-only snapshot query can also find visible roles or values."""
     wanted = _clean(text).lower().rstrip(".…")
     pool = [element for element in snapshot.elements
             if element.name and (not actionable_only or element.actions or element.editable)]
@@ -316,6 +367,9 @@ def find_elements(snapshot: Snapshot, text: str, actionable_only: bool = False) 
         if matches:
             showing = [element for element in matches if element.showing]
             return showing or matches
+    if visible_details and not actionable_only and wanted:
+        return [element for element in snapshot.elements if element.showing and
+                (wanted in element.role.casefold() or wanted in _clean(element.value).lower())]
     return []
 
 
@@ -368,6 +422,11 @@ def set_text(element: Element, text: str) -> None:
 def get_text(element: Element, limit: int) -> str:
     with _LOCK:
         node = _alive(element)
+        role = node.get_role_name()
+        if role == "password text":
+            raise AccessibilityUnavailable("Password contents are private.")
+        if role == "progress bar":
+            return _value(node, False, role) or element.name
         if node.get_text_iface() is None:
             return element.name
         content, count = _read_text(node, limit)

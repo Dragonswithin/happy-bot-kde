@@ -221,6 +221,16 @@ Item {
                     }
 
                     PlasmaComponents3.Label {
+                        objectName: "toolResultSummary"
+                        Layout.fillWidth: true
+                        visible: entry.kind === "tool" && (entry.stage === "ok" || entry.stage === "failed") && entry.detail.length > 0
+                        text: entry.detail
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font: Kirigami.Theme.smallFont
+                    }
+
+                    PlasmaComponents3.Label {
                         Layout.fillWidth: true
                         visible: entry.running && entry.progress.length > 0
                         text: entry.progress
@@ -352,6 +362,14 @@ Item {
                         Layout.fillWidth: true
                         visible: entry.kind === "assistant"
                         text: entry.kind === "assistant" ? entry.text : ""
+                        userRequest: {
+                            if (!/<(?:answer|response)>/i.test(text) || !entry.client?.entries) return "";
+                            for (let i = entry.index - 1; i >= 0; --i) {
+                                const row = entry.client.entries.get(i);
+                                if (row?.kind === "user") return row.text;
+                            }
+                            return "";
+                        }
                         onLinkActivated: link => entry.linkActivated(link)
                     }
 
@@ -362,7 +380,7 @@ Item {
                         ReadAloudButton {
                             objectName: "replyReader"
                             client: entry.client
-                            passage: entry.text
+                            passage: answerText.presentation.speech
                             visible: entry.choicesEnabled || !!job || pending
                         }
                         ThemedControls.ToolButton {

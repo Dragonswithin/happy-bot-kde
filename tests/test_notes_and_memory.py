@@ -8,6 +8,7 @@ real ``settings.py``. Undo is checked for each kind of change.
 from __future__ import annotations
 
 import datetime
+import re
 import sys
 import tempfile
 import unittest
@@ -80,6 +81,17 @@ class NoteTests(unittest.TestCase):
         self.assertTrue((self.docs / "mine" / "log.md").exists())
         with self.assertRaisesRegex(SettingsError, "'notes_file' must be empty or an absolute path"):
             validate_settings({"personal": {"notes_file": "notes.md"}})
+
+    def test_move_a_named_item_between_lists_reports_the_saved_group(self) -> None:
+        self.tools["add_todo"].handler({"text": "Return samples", "group": "Intake"})
+        self.tools["add_todo"].handler({"text": "Return keys", "group": "Intake"})
+        listing = self.tools["list_todos"].handler({})
+        ident = re.search(r"Return samples \[id: ([^,]+)", listing).group(1)
+        reply = self.tools["edit_todo"].handler({"id": ident, "group": "Deliveries"})
+        self.assertIn("Task list: Deliveries.", reply)
+        saved = self.tools["list_todos"].handler({})
+        self.assertRegex(saved, r"Return samples \[id: [^,]+, group: Deliveries,")
+        self.assertRegex(saved, r"Return keys \[id: [^,]+, group: Intake,")
 
 
 class MemoryTests(unittest.TestCase):

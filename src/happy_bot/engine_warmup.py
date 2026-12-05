@@ -13,16 +13,14 @@ conversation would send to the first model in the user's order that runs on the 
 engine has read it before the user asks. It runs when asked (``request``): at daemon start, after an
 engine setting change (local_engine.py ``apply``) and after any settings save (daemon_http.py), each time
 after ``DELAY_SECONDS`` so a burst of changes warms once. It does nothing when the engine is not set up or
-not running, when that beginning is the same as the one last warmed (``fingerprint``, which leaves out
-the minute-by-minute time line), and while a chat is running (it tries again later), so it never delays
-the user. Only one warm-up runs at a time, on its own thread; failures are logged and ignored.
+not running, when that beginning is the same as the one last warmed (``fingerprint``), and while a chat
+is running (it tries again later). Only one warm-up runs at a time, on its own thread. Failures are logged and ignored.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable
@@ -32,12 +30,11 @@ if TYPE_CHECKING:
 
 DELAY_SECONDS = 5.0
 BUSY_RETRY_SECONDS = 30.0
-_NOW_LINE = re.compile(r"Now: [^.]*\.")
 
 
 def fingerprint(name: str, model: dict[str, Any], messages: list, specs: list) -> str:
-    """What decides whether the engine can reuse a warmed beginning; the current time is left out."""
-    texts = [_NOW_LINE.sub("", getattr(message, "text", "") or "") for message in messages[:-1]]
+    """Fingerprint the reusable prefix before the user message."""
+    texts = [message.text for message in messages[:-1]]
     tools = [getattr(spec, "__dict__", spec) for spec in specs]
     body = json.dumps([name, model.get("model"), model.get("thinking"), texts, tools], default=str, sort_keys=True)
     return hashlib.sha256(body.encode()).hexdigest()

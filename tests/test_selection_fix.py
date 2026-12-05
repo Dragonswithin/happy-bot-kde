@@ -39,15 +39,16 @@ def settings(policy: str = "local", local_only: bool = False, order=("online", "
 
 
 class FakeProvider:
-    def __init__(self, reply: str = "", error: str = "") -> None:
+    def __init__(self, reply: str = "", error: str = "", stop: str = "") -> None:
         self.reply, self.error, self.seen = reply, error, []
+        self.stop = stop
 
     def stream(self, messages, tools, cancel):
         self.seen.append((messages, tools))
         if self.error:
             raise ProviderError(self.error)
         yield TextDelta(self.reply)
-        yield TurnEnd(input_tokens=10, output_tokens=5)
+        yield TurnEnd(input_tokens=10, output_tokens=5, stop_reason=self.stop)
 
 
 class RewriteTests(unittest.TestCase):
@@ -71,10 +72,40 @@ class RewriteTests(unittest.TestCase):
 
     def test_replies_are_cleaned_of_what_models_add(self) -> None:
         cases = {"<think>hmm</think>\nHello there.": "Hello there.", "```\nfixed text\n```": "fixed text",
-                 '"Quoted answer."': "Quoted answer.", "“Curly.”": "Curly.", 'He said "hi".': 'He said "hi".'}
+                 '"Quoted answer."': "Quoted answer.", "“Curly.”": "Curly.", 'He said "hi".': 'He said "hi".',
+                 "prefilled thoughts\n</THINK>\n\nHello.": "Hello.", "<think>unfinished": "",
+                 "One <think>private</think>two.": "One two."}
         for reply, cleaned in cases.items():
             with self.subTest(reply=reply):
                 self.assertEqual(text_rewrite.clean(reply), cleaned)
+
+    def test_proofreading_preserves_real_quotes_fences_and_literal_markup(self) -> None:
+        examples = [
+            ('“A typo.”', 'thinking</think>“A fix.”', '“A fix.”'),
+            ('```\npasss\n```', '```\npass\n```', '```\npass\n```'),
+            ('Show <think> and </think>.', 'analysis</think>Show <think> and </think>.', 'Show <think> and </think>.'),
+        ]
+        for source, reply, expected in examples:
+            with self.subTest(source=source), mock.patch.object(text_rewrite, "create_provider", return_value=FakeProvider(reply)):
+                self.assertEqual(text_rewrite.rewrite(settings(), source, "fix")["text"], expected)
+
+    def test_spelling_reuses_source_layout_and_other_requests_can_change_it(self) -> None:
+        source = "\t Realy?!\r\n\r\n  donnt\t wory.\n"
+        with mock.patch.object(text_rewrite, "create_provider", return_value=FakeProvider("Really don't worry")):
+            for instruction in ("Fix the spelling.", "Can you correct my typos?", "Fix the speling here."):
+                self.assertEqual(text_rewrite.rewrite(settings(), source, "", instruction)["text"],
+                                 "\t Really?!\r\n\r\n  don't\t worry.\n")
+            self.assertEqual(text_rewrite.rewrite(settings(), source, "", "Fix the spelling and remove punctuation.")["text"],
+                             "\t Really don't worry\n")
+        with mock.patch.object(text_rewrite, "create_provider", return_value=FakeProvider("A lot of mail")):
+            self.assertEqual(text_rewrite.rewrite(settings(), "Alot of mail.", "", "Fix the typos.")["text"], "A lot of mail.")
+
+    def test_truncated_responses_are_never_replacements(self) -> None:
+        for truncated in (FakeProvider("<think>thinking only"), FakeProvider("Partial result", stop="length")):
+            with self.subTest(truncated=truncated.reply), mock.patch.object(
+                    text_rewrite, "create_provider", side_effect=[truncated, FakeProvider("Fixed.")]):
+                result = text_rewrite.rewrite(settings("any"), "Ficed.", "fix")
+                self.assertEqual(result, {"text": "Fixed.", "model": "local", "replaces": True})
 
     def test_translations_name_their_language_first_and_same_language_text_is_refused(self) -> None:
         with mock.patch.dict(os.environ, {"LANG": "en_US.UTF-8", "LC_ALL": "", "LC_MESSAGES": ""}):
@@ -239,6 +270,15 @@ class RouteTests(unittest.TestCase):
 
         Server.settings = settings()
         self.server = Server()
+
+    def test_selection_route_returns_only_the_finished_spelling_correction(self) -> None:
+        body = {"text": "  The NB-8605 parcell has arived.\n", "instruction": "Correct the spelling in this note."}
+        provider = FakeProvider("The selection has a spelling error.\n</think>\n\nThe NB-8605 parcel has arrived")
+        with mock.patch.object(text_rewrite, "create_provider", return_value=provider):
+            status, result = daemon_routes.selection_rewrite(self.server, {}, body)
+        self.assertEqual(status, 200)
+        self.assertEqual(result, {"ok": True, "replaces": True, "model": "local",
+                                  "text": "  The NB-8605 parcel has arrived.\n"})
 
     def test_the_fix_shortcut_notes_the_selection_before_the_app_opens(self) -> None:
         self.assertIn("fix", app_control.ACTIONS)

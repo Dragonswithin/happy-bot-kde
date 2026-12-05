@@ -10,8 +10,8 @@ server that cannot do either is refused.
 - ``check(account)``: log in to both servers and log out, to test settings before they are saved.
 - ``messages(account, words, unread, limit)``: newest first, as ``{"uid", "from", "to", "subject", "date",
   "unread"}`` from the headers only. Fetched with ``BODY.PEEK``, so listing never marks mail as read.
-- ``read(account, uid)``: one message's sender, recipients, subject, date and text (the plain-text part,
-  else the HTML part reduced to text), at most ``MAX_TEXT`` characters; also without marking it read.
+- ``read(account, uid)``: sender, recipients, subject, date, MIME file inventory and body text (at most
+  ``MAX_TEXT`` characters). It can also preview up to three files, without marking the message read.
 - ``draft(...)``: saves a message to the Drafts folder (the one the server marks ``\\Drafts``, or the
   configured ``drafts_folder``); a reply gets ``In-Reply-To``/``References`` from the original, so it
   stays in its thread.
@@ -26,6 +26,7 @@ Failures raise ``MailError`` saying what went wrong; a refused login says so pla
 from __future__ import annotations
 
 import email
+import email.errors
 import email.policy
 import email.utils
 import html
@@ -41,6 +42,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
+from . import document_text
 from .network import urlopen
 
 TIMEOUT = 30
@@ -163,20 +165,41 @@ def check(account: dict[str, Any]) -> str:
 
 
 def _header(message: email.message.EmailMessage, name: str) -> str:
-    return str(message.get(name, "") or "").strip()
+    return " ".join(str(message.get(name, "") or "").split())
+
+
+def _select_mail(box: imaplib.IMAP4, all_mail: bool) -> None:
+    folder = "INBOX"
+    if all_mail:
+        name = _folder(box, r"\All")
+        if not name:
+            raise MailError("Gmail's All Mail folder is unavailable through IMAP.")
+        folder = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    status, _ = box.select(folder, readonly=True)
+    if status != "OK":
+        raise MailError("The mail server could not open the requested mailbox.")
+
+
+def _quoted_term(term: str) -> bytes:
+    return ('"' + term.replace("\\", "\\\\").replace('"', '\\"') + '"').encode("utf-8")
 
 
 def messages(account: dict[str, Any], words: str = "", unread: bool = False, limit: int = 10) -> list[dict[str, Any]]:
     box = _imap(account)
     try:
-        box.select("INBOX", readonly=True)
+        query = " ".join(words[:200].split())
+        all_mail = bool(query and _gmail_server(account, "imap"))
+        _select_mail(box, all_mail)
         criteria = ["UNSEEN"] if unread else ["ALL"]
-        if words.strip():
-            # One quoted search string, as UTF-8 bytes (imaplib passes bytes through unchanged).
-            quoted = '"' + words.strip()[:200].replace("\\", "\\\\").replace('"', '\\"') + '"'
-            _status, found = box.uid("SEARCH", "CHARSET", "UTF-8", *criteria, "TEXT", quoted.encode("utf-8"))
-        else:
-            _status, found = box.uid("SEARCH", *criteria)
+        if all_mail:
+            criteria.extend(["X-GM-RAW", _quoted_term(query)])
+        elif query:
+            for term in query.split():
+                criteria.extend(["TEXT", _quoted_term(term)])
+        charset = ["CHARSET", "UTF-8"] if not query.isascii() else []
+        status, found = box.uid("SEARCH", *charset, *criteria)
+        if status != "OK" or not found or not isinstance(found[0], bytes):
+            raise MailError("The mail server could not complete the search.")
         uids = (found[0] or b"").split()[-max(1, min(limit, MAX_LIST)):][::-1]
         listed = []
         for uid in uids:
@@ -184,7 +207,7 @@ def messages(account: dict[str, Any], words: str = "", unread: bool = False, lim
             header = next((part[1] for part in data if isinstance(part, tuple)), b"")
             flags = b" ".join(part[0] if isinstance(part, tuple) else part for part in data if part)
             message = email.message_from_bytes(header, policy=email.policy.default)
-            listed.append({"uid": uid.decode(), "from": _header(message, "From"), "to": _header(message, "To"),
+            listed.append({"uid": ("all:" if all_mail else "") + uid.decode(), "from": _header(message, "From"), "to": _header(message, "To"),
                            "subject": _header(message, "Subject"), "date": _header(message, "Date"),
                            "unread": b"\\Seen" not in flags})
         return listed
@@ -208,22 +231,161 @@ def _fetch(box: imaplib.IMAP4, uid: str) -> email.message.EmailMessage:
     _status, data = box.uid("FETCH", uid, "(BODY.PEEK[])")
     raw = next((part[1] for part in data if isinstance(part, tuple)), None)
     if not raw:
-        raise MailError(f"There is no message {uid} in the inbox.")
+        raise MailError("This message is no longer in the selected mailbox.")
     return email.message_from_bytes(raw, policy=email.policy.default)
 
 
-def read(account: dict[str, Any], uid: str) -> dict[str, Any]:
+def _read_message(account: dict[str, Any], uid: str) -> EmailMessage:
     box = _imap(account)
     try:
-        box.select("INBOX", readonly=True)
-        message = _fetch(box, uid)
+        all_mail = uid.startswith("all:")
+        number = uid.removeprefix("all:")
+        if not re.fullmatch(r"[1-9][0-9]*", number):
+            raise MailError("The message reference is invalid. Search for the email again.")
+        _select_mail(box, all_mail)
+        return _fetch(box, number)
     finally:
         box.logout()
+
+
+def _attachments(message: EmailMessage) -> list[tuple[EmailMessage, bool]]:
+    """File parts in MIME order and whether they are inline resources. Keep files inside forwarded mail."""
+    files = []
+    mixed_files = set()
+    related_resources = set()
+    for part in message.walk():
+        if part.get_content_type() == "multipart/mixed":
+            mixed_files.update(part.iter_attachments())
+        elif part.get_content_type() == "multipart/related":
+            related_resources.update(part.iter_attachments())
+        main_type = part.get_content_maintype()
+        if (part.is_attachment() or part.get_filename() or part in related_resources
+                or (part in mixed_files and main_type != "multipart")
+                or (part is message and main_type not in {"text", "multipart"})):
+            inline = not part.is_attachment() and (part in related_resources or part.get_content_disposition() == "inline")
+            files.append((part, inline))
+    return files
+
+
+def _inventory_complete(message: EmailMessage) -> bool:
+    # A broken multipart boundary can hide file parts from the parser.
+    errors = (email.errors.NoBoundaryInMultipartDefect, email.errors.StartBoundaryNotFoundDefect,
+              email.errors.CloseBoundaryNotFoundDefect, email.errors.MultipartInvariantViolationDefect)
+    return not any(isinstance(defect, errors) for part in message.walk() for defect in part.defects)
+
+
+def _filename(part: EmailMessage) -> str:
+    return " ".join((part.get_filename() or "unnamed file").split())[:200]
+
+
+def _attachment_label(part: EmailMessage, index: int) -> str:
+    return f"Attachment {index}: {_filename(part)}"
+
+
+def mailbox_reference(uid: str, subject: str, sender: str, sent: str, *, has_files: bool) -> str:
+    lines = [f"Subject: {subject or '(no subject)'}", f"From: {sender or '(sender missing)'}",
+             f"Email sent: {sent or '(date header missing)'}",
+             "In your mail app, find this email by its subject, sender and sent date.",
+             f"Mailbox message ID: {uid} (internal lookup for Happy Bot)"]
+    if has_files:
+        lines += ["Storage: mailbox attachment; no local copy was saved.",
+                  "To view the original, open this email and choose its attachment by name."]
+    return "\n".join(lines)
+
+
+# A run of explicit label/value lines is common on forms and invoices. Keep the
+# actual text, order and surrounding headings intact, including when an excerpt is partial.
+_LABELED_LINES = re.compile(r"(?m)^(?:[ \t]*[^\W\d_][\w '/().’–-]{0,60}:[ \t]+\S[^\n]*(?:\n|\Z)){2,}")
+
+
+def _attachment_excerpt(part: EmailMessage, index: int, offset: int, length: int, ocr: bool,
+                        *, open_file: bool = True, evidence: list[str] | None = None) -> tuple[str, str]:
+    """The reading status for the inventory, and any text actually obtained."""
+    name = part.get_filename() or ""
+    suffix = Path(name).suffix.lower()
+    if suffix not in document_text.SUPPORTED:
+        suffix = mimetypes.guess_extension(part.get_content_type()) or suffix
+    if suffix not in document_text.SUPPORTED:
+        return "unsupported file type", ""
+    if not open_file:
+        return "not previewed", ""
+    data = part.get_payload(decode=True)
+    if not data:
+        return "no readable file data", ""
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        return "larger than the attachment reading limit", ""
+    text = document_text.extract(data, suffix, name, ocr=ocr, max_chars=offset + length + 1)
+    if not text:
+        if not ocr and suffix not in document_text.TEXT_TYPES:
+            return "no text extracted", ""
+        return "no readable text", ""
+    excerpt = text[offset:offset + length]
+    layout = ("Document fields in this excerpt use the sender's labels. Each value applies to its own field.\n\n"
+              if _LABELED_LINES.search(excerpt) else "")
+    more = f"\nHappy Bot can continue with attachment {index}, offset {offset + length}." if len(text) > offset + length else ""
+    quoted = f"{_attachment_label(part, index)}\n{excerpt or '(end of attachment)'}"
+    if evidence is not None and offset == 0 and not more:
+        evidence.append(quoted)
+    return "text extracted", f"{layout}{quoted}{more}"
+
+
+def _reading_hint(status: str, index: int) -> str:
+    if status == "not previewed":
+        return f"{status}, Happy Bot can read attachment {index}"
+    if status == "no text extracted":
+        return f"{status}, Happy Bot can try OCR on attachment {index}"
+    return status
+
+
+def attachment_read(account: dict[str, Any], uid: str, index: int, offset: int, *, evidence=None) -> tuple[str, str]:
+    """Read once and return the full source text and a separate human-readable receipt."""
+    message = _read_message(account, uid)
+    parts = _attachments(message)
+    if not parts:
+        if not _inventory_complete(message):
+            raise MailError("Cannot verify this message's attachments because its MIME structure is incomplete.")
+        raise MailError("This message has no attachments.")
+    if not 1 <= index <= len(parts):
+        raise MailError("That attachment number does not exist in this message.")
+    part, inline = parts[index - 1]
+    status, excerpt = _attachment_excerpt(part, index, offset, 6000, ocr=True, evidence=evidence)
+    source = mailbox_reference(uid, _header(message, "Subject"), _header(message, "From"), _header(message, "Date"), has_files=True)
+    detail = source + "\n\n" + (excerpt or f"{_attachment_label(part, index)} ({_reading_hint(status, index)})")
+    kind = "Inline file" if inline else "Attachment"
+    return detail, f"{kind} “{_filename(part)}” — {status}. No local copy was saved."
+
+
+def attachment_text(account: dict[str, Any], uid: str, index: int, offset: int, *, evidence=None) -> str:
+    return attachment_read(account, uid, index, offset, evidence=evidence)[0]
+
+
+def read(account: dict[str, Any], uid: str, *, preview_attachments: bool = False, evidence=None) -> dict[str, Any]:
+    message = _read_message(account, uid)
+    parts = _attachments(message)
+    previews = []
+    inventory = []
+    file_statuses = []
+    # Signature images still have numbers, but do not crowd a document out of the automatic previews.
+    preview_indices = sorted(range(len(parts)), key=lambda i: parts[i][1])[:3] if preview_attachments else []
+    for index, (part, inline) in enumerate(parts, 1):
+        status, excerpt = _attachment_excerpt(part, index, 0, 2400, ocr=False,
+                                             open_file=index - 1 in preview_indices, evidence=None if inline else evidence)
+        kind = "inline, " if inline else ""
+        inventory.append(f"{_attachment_label(part, index)} ({kind}{part.get_content_type()}, {_reading_hint(status, index)})")
+        file_statuses.append({"name": _filename(part), "inline": inline, "status": status})
+        if excerpt:
+            previews.append(excerpt)
     text = re.sub(r"\n{3,}", "\n\n", _text(message)).strip()
+    if evidence is not None and (not _inventory_complete(message) or len(evidence) != sum(not inline for _, inline in parts)):
+        evidence.clear()  # A partial set of source documents cannot establish a unique field.
     return {"uid": uid, "from": _header(message, "From"), "to": _header(message, "To"), "cc": _header(message, "Cc"),
             "subject": _header(message, "Subject"), "date": _header(message, "Date"),
             "message_id": _header(message, "Message-ID"), "text": text[:MAX_TEXT],
-            "attachments": [part.get_filename() for part in message.iter_attachments() if part.get_filename()]}
+            "attachments": [part.get_filename() for part, _inline in parts],
+            "attachment_inventory": inventory, "file_statuses": file_statuses,
+            "inline_file_count": sum(inline for _part, inline in parts),
+            "inventory_complete": _inventory_complete(message),
+            "attachment_previews": previews}
 
 
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024  # in all: mail servers commonly refuse much more once encoded

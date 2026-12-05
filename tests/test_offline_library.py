@@ -10,10 +10,12 @@ fake archive behind it. Setup, downloads and updating are in test_offline_setup.
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -173,6 +175,46 @@ class KiwixTests(TemporaryFolder):
         self.assertEqual(progress.snapshot()["done_bytes"], 3000)
         with mock.patch.object(kiwix_catalog, "urlopen", side_effect=kiwix):
             self.assertEqual(kiwix_catalog.update(self.folder, "wikipedia", "wikipedia_en_all_mini")["action"], "current")
+
+    def test_mirror_check_uses_the_first_complete_matching_range_and_falls_back(self) -> None:
+        directory, name = "wikipedia", "example.zim"
+        official = kiwix_catalog._address(directory, name)
+        good = "https://fast.example/zim/wikipedia/example.zim"
+        def probe(url, headers, *, timeout):
+            self.assertEqual(headers["Range"], "bytes=10-13")
+            if url == official:
+                raise OSError("unavailable")
+            response = io.BytesIO(b"data")
+            response.headers = {"Content-Range": "bytes 10-13/100"}
+            response.status = 206 if url == good else 200
+            response.geturl = lambda: url
+            return response
+
+        with mock.patch.object(kiwix_catalog, "_open", side_effect=probe), \
+                mock.patch.object(kiwix_catalog, "PROBE_BYTES", 4):
+            for bases, expected in [(("https://stale.example", "https://fast.example/zim"), good),
+                                    (("https://stale.example",), official)]:
+                with mock.patch.object(kiwix_catalog, "MIRROR_BASES", bases):
+                    self.assertEqual(kiwix_catalog._choose_mirror(directory, name, 10, 100, threading.Event()), expected)
+
+    def test_failed_mirror_resume_keeps_partial_and_retries_with_kiwix(self) -> None:
+        kiwix = FakeKiwix("wikipedia_en_all_mini_2026-09.zim", b"test archive")
+        target = self.folder / kiwix.name
+        target.with_suffix(".zim.partial").write_bytes(kiwix.data[:4])
+        def serve(request, timeout, public):
+            if request.full_url == "https://mirror.example/archive":
+                response = io.BytesIO(b"incorrect")
+                response.status = 200
+                return response
+            return kiwix(request, timeout, public)
+
+        with mock.patch.object(kiwix_catalog, "MIN_MIRROR_CHECK", 1), \
+                mock.patch.object(kiwix_catalog, "_choose_mirror", return_value="https://mirror.example/archive") as check, \
+                mock.patch.object(kiwix_catalog, "urlopen", side_effect=serve):
+            kiwix_catalog.update(self.folder, "wikipedia", "wikipedia_en_all_mini")
+        self.assertEqual(check.call_args.args[2], 4)
+        self.assertEqual(kiwix.ranges, ["bytes=4-"])
+        self.assertEqual(target.read_bytes(), kiwix.data)
 
     def test_a_stale_catalog_preserves_the_newer_local_build(self) -> None:
         current = make_archive(self.folder, "wikipedia_en_all_mini_2026-11.zim")

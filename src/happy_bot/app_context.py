@@ -202,5 +202,5 @@ def for_model(history: list[Message], policy: str, local_model: bool, vision: bo
             prepared.append(message)
         else:
             prepared.append(Message(message.role, text, message.tool_calls, message.tool_call_id, message.echo,
-                                    images=images))
+                                    images=images, mail_parts=message.mail_parts))
     return prepared

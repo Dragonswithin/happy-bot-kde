@@ -23,12 +23,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_model_service import FakeModelService, chunks_for  # noqa: E402
 
-from happy_bot.agent_loop import run_turn  # noqa: E402
+from happy_bot.agent_loop import RepeatedCalls, _check_command_reply, run_turn  # noqa: E402
 from happy_bot.conversation import (  # noqa: E402
     Message, TextDelta, ThinkingDelta, ToolCall, ToolCallReady, ToolSpec, TurnEnd, trim_history)
 from happy_bot.providers import ProviderError, create_provider  # noqa: E402
 from happy_bot.providers.openai_compatible import OpenAICompatibleProvider, list_models  # noqa: E402
-from happy_bot.tools.registry import RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolRegistry, object_schema  # noqa: E402
+from happy_bot.tools.registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolRegistry, object_schema  # noqa: E402
 
 ECHO = ToolSpec("echo", "Echo text.", object_schema({"text": {"type": "string"}}, ["text"]))
 
@@ -246,6 +246,36 @@ def call(call_id: str, name: str, **arguments) -> ToolCallReady:
 
 
 class AgentLoopTests(unittest.TestCase):
+    def test_general_mail_lookup_includes_read_mail(self):
+        for request, unread in (("Find my final booking in email.", False),
+                                ("Find unread booking emails.", True)):
+            with self.subTest(request=request):
+                calls = []
+                registry = ToolRegistry([
+                    Tool("list_mail", "Search mail.", object_schema(), RISK_READ,
+                         lambda arguments: calls.append(dict(arguments)) or "Found mail."),
+                ])
+                provider = ScriptedProvider([call("1", "list_mail", query="booking", unread=True)],
+                                            [TextDelta("Found the booking.")])
+                run_turn(provider, [Message("user", request)], registry, lambda event: None,
+                         threading.Event())
+                self.assertEqual(calls, [{"query": "booking", "unread": unread}])
+
+    def test_rounded_package_size_does_not_mean_no_files_removed(self):
+        answer = "Package removed. No files were deleted (0.00 MiB total size)."
+        output = "Total Removed Size:  0.00 MiB\n(1/1) removing example"
+        self.assertEqual(_check_command_reply(answer, output, "Remove example."), "Package removed. ")
+        self.assertEqual(_check_command_reply(answer, "0.00 MiB", "Remove example."), answer)
+
+    def test_removes_only_a_duplicate_command_receipt(self):
+        summary = "The result is **3468 crates**."
+        output = "Inventory total: 3468 crates"
+        answer = summary + "\n\n<result>\n" + output + "\n</result>"
+        self.assertEqual(_check_command_reply(answer, output, "Tell me the result."), summary)
+        self.assertEqual(_check_command_reply(answer, output, "Show the XML."), answer)
+        distinct = answer.replace("**3468 crates**", "**17 boxes**")
+        self.assertEqual(_check_command_reply(distinct, output, "Tell me the result."), distinct)
+
     def setUp(self) -> None:
         self.ran: list[dict] = []
         self.cancel = threading.Event()
@@ -293,6 +323,41 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(self.history[-1], Message("assistant", "Hi there"))
         self.assertEqual(self.events[-1]["stop"], "answered")
 
+    def test_checked_reply_does_not_replay_rejected_text_from_provider_metadata(self):
+        class Provider:
+            def stream(self, messages, tools, cancel):
+                yield TextDelta("Original ")
+                yield TextDelta("draft")
+                yield TurnEnd("stop", input_tokens=7, output_tokens=2, echo="Original draft")
+
+        self.run_loop(Provider(), reply_check_for=lambda messages, question: lambda draft: "Quoted receipt")
+        self.assertEqual(self.history[-1], Message("assistant", "Quoted receipt"))
+        self.assertEqual([e for e in self.events if e["type"] == "text_delta"],
+                         [{"type": "text_delta", "text": "Quoted receipt", "source_check": "corrected"}])
+        self.assertEqual(self.events[-1]["usage"], {"input_tokens": 7, "output_tokens": 2, "requests": 1})
+
+    def test_cancel_discards_a_buffered_reply(self):
+        class Provider:
+            def stream(self, messages, tools, cancel):
+                yield TextDelta("Unverified partial draft")
+                cancel.set()
+                yield TurnEnd("cancelled")
+
+        self.run_loop(Provider(), reply_check_for=lambda messages, question: lambda draft: draft)
+        self.assertEqual(self.events[-1]["stop"], "cancelled")
+        self.assertNotIn("text_delta", self.kinds())
+        self.assertEqual([m.role for m in self.history], ["system", "user"])
+
+    def test_source_result_waits_for_the_model_to_finish_looking(self):
+        provider = ScriptedProvider(
+            [TextDelta("Guess based on the first candidate."), call("next", "echo", text="read another")],
+            [TextDelta("The second candidate fits.")])
+        self.run_loop(provider, reply_check_for=lambda messages, question: lambda draft: "Verified result")
+        self.assertEqual(self.ran, [{"text": "read another"}])
+        self.assertEqual([e["text"] for e in self.events if e["type"] == "text_delta"], ["Verified result"])
+        self.assertEqual(provider.seen[1][2].text, "")
+        self.assert_history_valid()
+
     def test_tools_run_in_order_and_results_reach_the_model(self) -> None:
         provider = ScriptedProvider(
             [TextDelta("Checking. "), call("1", "echo", text="a"), call("2", "echo", text="b")],
@@ -306,6 +371,18 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual([m.role for m in second_request], ["system", "user", "assistant", "tool", "tool"])
         self.assertEqual([m.text for m in second_request[-2:]], ["echo: a", "echo: b"])
         self.assert_history_valid()
+
+    def test_dbus_approval_receives_the_full_method_from_the_request(self):
+        self.history[-1] = Message("user", "Read org.example.Status.Version on /Status.")
+        self.registry = ToolRegistry([Tool("dbus_call", "Call D-Bus.", object_schema(),
+                                           RISK_DANGER, self.ran.append)])
+        self.run_loop(ScriptedProvider(
+            [call("1", "dbus_call", service="org.example.Status", path="/Status", method="Version")],
+            [TextDelta("Approval required.")]))
+        sent = next(e for e in self.events if e["type"] == "tool_call")
+        self.assertEqual(sent["arguments"]["method"], "org.example.Status.Version")
+        self.assertEqual(sent["risk"], RISK_DANGER)
+        self.assertEqual(self.ran, [])
 
     def test_how_can_i_question_blocks_unrequested_delete_before_approval(self):
         self.history[-1] = Message("user", "How can I clear the trash on my storage drive?")
@@ -373,6 +450,119 @@ class AgentLoopTests(unittest.TestCase):
         self.run_loop(provider, max_steps=3)
         self.assertEqual(done_core(self.events[-1]), {"type": "done", "stop": "step_limit", "actions": []})
         self.assertEqual(len(provider.seen), 3)
+        self.assert_history_valid()
+
+    def test_repeated_read_is_skipped_but_changed_arguments_and_other_batch_calls_run(self):
+        first = {"colors": ["red", "blue"], "unit": "cm"}
+        reordered = {"unit": "cm", "colors": ["red", "blue"]}
+        changed = {"unit": "cm", "colors": ["blue", "red"]}
+        provider = ScriptedProvider(
+            [call("1", "echo", item=first), call("2", "echo", item=reordered)],
+            [call("3", "echo", item=reordered)],
+            [call("4", "echo", item=first), call("5", "echo", item=changed), call("6", "echo", item=first)],
+            [TextDelta("Finished.")])
+        self.run_loop(provider)
+        self.assertEqual([args["item"] for args in self.ran], [first, reordered, changed, first])
+        skipped = [e for e in self.events if e.get("reason") == "repeated_call"]
+        self.assertEqual([(e["id"], e["ok"], e["repeat_count"]) for e in skipped], [("3", False, 3), ("4", False, 4)])
+        self.assertTrue(skipped[0]["show_text"])
+        self.assertIn("duplicate step", skipped[0]["text"])
+        self.assertIn("previous result", provider.seen[2][-1].text)
+        self.assertEqual(self.events[-1]["stop"], "answered")
+        self.assert_history_valid()
+
+    def test_a_model_repeating_only_the_blocked_failure_gets_a_bounded_stop(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from happy_bot.ask_stream import _run_chain
+
+        failing = Mock(side_effect=ToolFailure("server unavailable"))
+        self.registry = ToolRegistry([Tool("read", "Read data", object_schema(), RISK_READ, failing)])
+        provider = ScriptedProvider(*[[call(str(i), "read")] for i in range(10)])
+        backup = ScriptedProvider()
+        model = {"context_window": 32768, "hand_over_long": True, "own_server": True}
+        chat = SimpleNamespace(history=self.history, cancel=self.cancel)
+        _run_chain([("first", model, provider), ("backup", model, backup)], chat, self.registry,
+                   self.events.append, None, {"max_steps": 10})
+        self.assertEqual(failing.call_count, 2)
+        self.assertEqual(len(provider.seen), 4)
+        self.assertFalse(backup.seen)
+        self.assertIn("previous error", provider.seen[3][-1].text)
+        self.assertEqual(self.events[-1]["stop"], "no_answer")
+        self.assertIn("stopped", self.history[-1].text)
+        skipped = next(event for event in self.events if event.get("reason") == "repeated_call")
+        self.assertIn("previous error", skipped["text"])
+        self.assert_history_valid()
+
+    def test_failed_actions_still_require_approval_and_a_changed_action_can_be_declined(self):
+        from unittest.mock import Mock
+
+        action = Mock(side_effect=ToolFailure("package missing"))
+        gate = Mock()
+        gate.check.side_effect = [(True, ""), (True, ""), (False, "Declined by the user.")]
+        self.registry = ToolRegistry([Tool("install", "Install", object_schema(), RISK_DANGER, action)])
+        self.run_loop(ScriptedProvider([call("1", "install", name_="x")], [call("2", "install", name_="x")],
+                                       [call("3", "install", name_="x"), call("4", "install", name_="y")]), gate=gate)
+        self.assertEqual(action.call_count, 2)
+        self.assertEqual([args.args[0] for args in gate.check.call_args_list], ["1", "2", "4"])
+        self.assertEqual([a["outcome"] for a in self.events[-1]["actions"]], ["failed", "failed", "not_run", "declined"])
+        self.assert_history_valid()
+
+    def test_already_completed_dangerous_action_keeps_its_specific_reason(self):
+        from unittest.mock import Mock
+
+        handler = Mock(return_value="Installed.")
+        gate = Mock(check=Mock(return_value=(True, "")))
+        self.registry = ToolRegistry([Tool("install", "Install", object_schema(), RISK_DANGER, handler)])
+        self.run_loop(ScriptedProvider(*[[call(str(i), "install")] for i in range(3)], [TextDelta("Installed.")]), gate=gate)
+        handler.assert_called_once()
+        gate.check.assert_called_once()
+        skipped = next(e for e in self.events if e.get("repeat_count") == 3)
+        self.assertIn("already succeeded", skipped["text"])
+        self.assertNotIn("previous error", skipped["text"])
+
+    def test_successful_polls_can_repeat_and_failed_polls_must_recover(self):
+        from unittest.mock import Mock
+
+        poll = Mock(side_effect=["busy"] * 4 + [ToolFailure("worker disconnected")] * 2)
+        self.registry = ToolRegistry([Tool("status", "Check progress", object_schema(), RISK_READ, poll,
+                                           allow_repeated_calls=True)])
+        self.run_loop(ScriptedProvider(*[[call(str(i), "status")] for i in range(7)], [TextDelta("Disconnected.")]))
+        self.assertEqual(poll.call_count, 6)
+        results = [e for e in self.events if e["type"] == "tool_result"]
+        self.assertEqual([result["ok"] for result in results], [True] * 4 + [False] * 3)
+        self.assertEqual(results[-1]["reason"], "repeated_call")
+        self.assert_history_valid()
+
+    def test_repeat_count_survives_model_handover_but_excludes_app_reads_and_prior_user_turn(self):
+        from dataclasses import replace
+
+        self.registry = ToolRegistry([replace(self.registry.get("echo"), private=True)])
+        repeats = RepeatedCalls()
+        self.run_loop(ScriptedProvider([call("1", "echo")], [call("2", "echo")]), max_steps=2,
+                      initial_read=ToolCall("app", "echo", {}), repeated_calls=repeats)
+        self.assertEqual(self.events[-1]["stop"], "step_limit")
+        self.assertEqual(len(self.ran), 3)
+        self.run_loop(ScriptedProvider([call("3", "echo")], [TextDelta("Here is the earlier result.")]),
+                      repeated_calls=repeats)
+        self.assertEqual(len(self.ran), 3)
+        self.assertEqual([e["id"] for e in self.events if e.get("reason") == "repeated_call"], ["3"])
+        self.history.append(Message("user", "Check again."))
+        self.run_loop(ScriptedProvider([call("4", "echo")], [TextDelta("Checked.")]))
+        self.assertEqual(len(self.ran), 4)
+        self.assert_history_valid()
+
+    def test_empty_after_a_change_requests_only_a_summary_and_rejects_a_second_change(self) -> None:
+        changed = []
+        self.registry = ToolRegistry([Tool("add", "Add an item.", object_schema(), RISK_CHANGE,
+                                          lambda args: changed.append(args["item"]) or "Added item")])
+        provider = ScriptedProvider([call("1", "add", item="first")], [], [call("2", "add", item="second")])
+        self.run_loop(provider)
+        self.assertEqual(changed, ["first"])
+        self.assertIn("Report the outcomes", provider.seen[-1][0].text)
+        self.assertEqual(self.events[-1]["stop"], "no_answer")
+        self.assertEqual([a["outcome"] for a in self.events[-1]["actions"]], ["done"])
+        self.assertEqual([m.tool_call_id for m in self.history if m.role == "tool"], ["1"])
         self.assert_history_valid()
 
     def test_provider_failure_leaves_history_untouched(self) -> None:

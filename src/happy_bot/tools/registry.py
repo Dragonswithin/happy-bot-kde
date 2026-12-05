@@ -3,7 +3,8 @@
 A ``Tool`` is everything the assistant needs to offer an action to a model
 and carry it out: a model-facing name, description and JSON-schema
 parameters, a risk class, and a handler that takes the model's arguments and
-returns text for the model to read.
+returns text for the model to read. A handler may return a ``ToolResult`` to
+give the user a separate, concise receipt while the model gets the full text.
 
 A tool's ``risk`` is its default. A tool whose effect depends on its
 arguments (a shell command, a file write) also supplies ``classify``, which
@@ -60,6 +61,7 @@ _NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 class CallContext:
     progress: Callable[[str], None]
     cancel: threading.Event
+    registry: ToolRegistry | None = None  # operations actually offered to this model on this turn
 
 
 call_context: ContextVar[CallContext | None] = ContextVar("call_context", default=None)
@@ -81,10 +83,40 @@ class AssessedArguments(dict):
 
     destination_stamp = None
     destination_checked = False
+    existing_directory = None
 
 
 class ToolFailure(RuntimeError):
-    """An expected tool failure; the message is shown to the model."""
+    """An expected failure with a string or a ToolResult containing a user-facing explanation."""
+
+    def result(self) -> ToolResult:
+        if len(self.args) == 1 and isinstance(self.args[0], ToolResult):
+            return self.args[0]
+        return ToolResult(str(self))
+
+
+class ToolResult(str):
+    """Model text with an optional user-facing receipt. Direct string callers keep working."""
+
+    __slots__ = ("user_text",)
+    user_text: str | None
+
+    def __new__(cls, model_text: str, user_text: str | None = None):
+        if not isinstance(model_text, str) or (user_text is not None and not isinstance(user_text, str)):
+            raise TypeError("Tool result text must be a string.")
+        result = super().__new__(cls, model_text)
+        result.user_text = user_text
+        return result
+
+    @property
+    def model_text(self) -> str:
+        return str(self)
+
+    def redacted(self, secrets) -> ToolResult:
+        user_text = self.user_text
+        if user_text is not None:
+            user_text = shorten(tool_storage.hide_values(user_text, secrets))
+        return ToolResult(shorten(tool_storage.hide_values(self.model_text, secrets)), user_text)
 
 
 @dataclass(frozen=True)
@@ -106,6 +138,7 @@ class Tool:
     # so the agent loop stops instead of asking the model again.
     ends_turn: bool = False
     requires_separate_call: bool = False
+    allow_repeated_calls: bool = False
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
@@ -196,22 +229,33 @@ class ToolRegistry:
         try:
             tool.precheck(arguments)
         except ToolFailure as failure:
-            return str(failure)
+            result = failure.result()
+            return ToolResult(result.model_text or "The call failed its precheck.", result.user_text).redacted(
+                tool_storage.secret_values.get())
         except Exception:  # noqa: BLE001 - a faulty precheck must not block the call
             return ""
         return ""
 
     def run(self, name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
-        """Run a tool; return ``(succeeded, text for the model)``."""
+        """Compatibility API for direct callers that consume the tool's model text."""
+        ok, result = self.run_result(name, arguments)
+        return ok, result.model_text
+
+    def run_result(self, name: str, arguments: dict[str, Any]) -> tuple[bool, ToolResult]:
+        """Execute once. Strip configured secrets from either audience's text before returning it."""
         tool = self._tools.get(name)
-        if tool is None:
-            return False, f"There is no tool named '{name}'. Available: {', '.join(self._tools) or 'none'}."
+        secrets = tool_storage.secret_values.get()
         try:
+            if tool is None:
+                raise ToolFailure(f"There is no tool named '{name}'. Available: {', '.join(self._tools) or 'none'}.")
             tool_storage.check_tool_paths(arguments)
-            text = tool.handler(arguments)
-            return True, shorten(tool_storage.hide_values(text, tool_storage.secret_values.get())) or "(no output)"
-        except (ToolFailure, tool_storage.PrivateStorageError) as failure:
-            return False, shorten(tool_storage.hide_values(str(failure), tool_storage.secret_values.get()))
+            output = tool.handler(arguments)
+            result = output if isinstance(output, ToolResult) else ToolResult(output)
+            return True, ToolResult(result.model_text or "(no output)", result.user_text).redacted(secrets)
+        except ToolFailure as failure:
+            result = failure.result()
+        except tool_storage.PrivateStorageError as failure:
+            result = ToolResult(str(failure))
         except Exception as error:  # noqa: BLE001 - a tool bug must not end the turn
-            return False, shorten(tool_storage.hide_values(f"The tool failed unexpectedly: {type(error).__name__}: {error}",
-                                                         tool_storage.secret_values.get()))
+            result = ToolResult(f"The tool failed unexpectedly: {type(error).__name__}: {error}")
+        return False, result.redacted(secrets)

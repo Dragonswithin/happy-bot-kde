@@ -76,6 +76,7 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -157,7 +158,7 @@ def play_scheduled_cue(event: str) -> None:
 
 
 def stream_ask(message: str, conversation_id: str = "", dry_run: bool = False, notify: bool = False,
-               background: bool = False) -> int:
+               background: bool = False, workspace: str = "") -> int:
     """Send one request and print the streamed turn. Returns the process exit status.
 
     ``dry_run`` offers the model only look-up tools and asks for the steps it
@@ -165,8 +166,10 @@ def stream_ask(message: str, conversation_id: str = "", dry_run: bool = False, n
     notification; routines started by a timer use it, since nobody watches
     their output.
     """
-    payload = json.dumps({"message": message, "conversation_id": conversation_id, "dry_run": dry_run,
-                          "background": background}).encode("utf-8")
+    body = {"message": message, "conversation_id": conversation_id, "dry_run": dry_run, "background": background}
+    if workspace:
+        body["workspace"] = str(Path(workspace).expanduser().resolve())
+    payload = json.dumps(body).encode("utf-8")
     headers = {"Authorization": f"Bearer {read_token()}", "Content-Type": "application/json"}
     request = Request(f"{base_url()}/ask", data=payload, method="POST", headers=headers)
     status = 0
@@ -190,13 +193,15 @@ def stream_ask(message: str, conversation_id: str = "", dry_run: bool = False, n
                     print(f"[warning] {warning}", file=sys.stderr)
                 print(f"[conversation {event['conversation_id']} model {event['model']}]", file=sys.stderr)
             elif kind == "tool_call":
-                print(f"[tool] {event['name']} {json.dumps(event['arguments'], ensure_ascii=False)}", file=sys.stderr)
+                print(f"[tool] {event.get('summary') or event['name']}", file=sys.stderr)
             elif kind == "approval_required":
                 answer_approval(event)
             elif kind == "tool_progress":
                 print(f"[progress] {event['text'][:160]}", file=sys.stderr)
             elif kind == "tool_result" and not event["ok"]:
                 print(f"[tool failed] {event['name']}: {event['text'][:200]}", file=sys.stderr)
+            elif kind == "tool_result" and event.get("show_text") and event.get("text"):
+                print(event["text"], file=sys.stderr)
             elif kind == "error":
                 print(f"[error] {event['message']}", file=sys.stderr)
                 problems.append(event["message"])
@@ -334,6 +339,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     ask = sub.add_parser("ask", help="Send a request to the assistant and print its answer as it arrives.")
     ask.add_argument("message", nargs="+")
+    ask.add_argument("--workspace", default="", metavar="DIR", help="Use this project folder for the conversation.")
     ask.add_argument("--conversation", default="", help="Continue the conversation with this id.")
     ask.add_argument("--dry-run", action="store_true",
                      help="Only look things up and list the steps that would be taken; change nothing.")
@@ -715,7 +721,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"{item['id']}  {time.strftime('%Y-%m-%d %H:%M', time.localtime(item['updated']))}  {item['title']}")
                     return 0
         elif args.command == "ask":
-            return stream_ask(" ".join(args.message), args.conversation, args.dry_run, args.notify, args.background)
+            return stream_ask(" ".join(args.message), args.conversation, args.dry_run, args.notify, args.background, args.workspace)
         elif args.command == "model":
             reply = run_model(args)
         elif args.command == "folders":

@@ -51,9 +51,14 @@ ColumnLayout {
     function sameDay(a, b) {
         return key(a) === key(b);
     }
+    function occursOn(event, dayKey) {
+        const start = event.start.substring(0, 10);
+        // All-day CalDAV dates carry no timezone. The end is the first day outside the event.
+        return event.all_day && event.end ? start <= dayKey && dayKey < event.end : start === dayKey;
+    }
     function eventsOn(day) {
         const wanted = key(day);
-        return page.monthEvents.filter(event => event.start.substring(0, 10) === wanted);
+        return page.monthEvents.filter(event => occursOn(event, wanted));
     }
     function when(event) {
         if (event.all_day) return i18n("All day");
@@ -208,7 +213,7 @@ ColumnLayout {
                 required property int index
                 readonly property bool inMonth: modelData.getMonth() === page.month.getMonth()
                 readonly property bool today: page.sameDay(modelData, page.now)
-                readonly property bool busy: page.monthEvents.some(event => event.start.substring(0, 10) === page.key(modelData))
+                readonly property bool busy: page.monthEvents.some(event => page.occursOn(event, page.key(modelData)))
                 objectName: "calendarDay-" + page.key(modelData)
                 themeOwner: page  // not the grid: a cell leaving with its month has no parent to ask
                 Layout.fillWidth: true
@@ -296,7 +301,7 @@ ColumnLayout {
     Repeater {
         id: comingUp
         model: page.sameDay(page.selected, page.now)
-            ? page.upcoming.filter(event => event.start.substring(0, 10) !== page.key(page.now)) : []
+            ? page.upcoming.filter(event => !page.occursOn(event, page.key(page.now))) : []
         delegate: eventRow
     }
 

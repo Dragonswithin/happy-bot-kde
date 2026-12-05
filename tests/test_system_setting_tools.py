@@ -208,6 +208,30 @@ class DriveTests(unittest.TestCase):
         self.assertEqual(recorder.commands[-2:], [["udisksctl", "unmount", "-b", "/dev/sdb1"],
                                                    ["udisksctl", "power-off", "-b", "/dev/sdb"]])
 
+    def test_bluetooth_devices_report_pairing_and_available_battery(self) -> None:
+        headphones = "00:11:22:33:44:55"
+        keyboard = "AA:BB:CC:DD:EE:FF"
+        recorder = Recorder({
+            "bluetoothctl devices Connected": f"Device {keyboard} Keyboard",
+            "bluetoothctl devices": f"Device {headphones} Headphones\nDevice {keyboard} Keyboard",
+            f"bluetoothctl info {headphones}": "\tPaired: yes\n\tBattery Percentage: 0x1f (31)",
+            f"bluetoothctl info {keyboard}": "\tPaired: yes",
+        })
+        with mock.patch.object(devices, "run_checked", recorder):
+            self.assertEqual(devices.bluetooth_devices({}),
+                             "Headphones: paired, disconnected, battery 31%\nKeyboard: paired, connected")
+
+    def test_temperature_tool_reports_configured_limits_separately(self) -> None:
+        health = {"sampled": True, "sensors": [
+            {"device": "Atlas SSD", "display_name": "Drive temperature", "unit": "°C",
+             "mode": "custom", "value": 62.5, "low": None, "high": 78, "critical": 85},
+            {"device": "Board", "display_name": "Aux", "unit": "°C", "mode": "ignore"},
+        ]}
+        tool = next(t for t in devices.device_tools(lambda: health) if t.name == "temperatures")
+        self.assertEqual(tool.handler({}),
+                         "Atlas SSD / Drive temperature: current 62.5°C, warning threshold 78°C, "
+                         "critical threshold 85°C\nBoard / Aux: ignored")
+
     def test_temperatures_are_summarised(self) -> None:
         sensors = json.dumps({"k10temp-pci-00c3": {"Adapter": "PCI", "Tctl": {"temp1_input": 61.5}},
                               "nvme-pci-0100": {"Composite": {"temp1_input": 40.0, "temp1_max": 80.0}}})

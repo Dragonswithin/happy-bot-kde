@@ -170,8 +170,8 @@ def _call(operation, *args):
             "before taking any further action.")
 
 
-def take_snapshot(pid: int, title: str) -> Snapshot:
-    return _call("snapshot", pid, title)
+def take_snapshot(pid: int, title: str, *, window_id: str = "", require_title: bool = False) -> Snapshot:
+    return _call("snapshot", pid, title, window_id, require_title)
 
 
 def last_snapshot(pid: int) -> Snapshot | None:

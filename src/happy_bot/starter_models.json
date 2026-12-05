@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "revision": 4,
-  "reviewed_on": "2026-12-04",
+  "revision": 5,
+  "reviewed_on": "2026-12-05",
   "feature_thresholds": {
     "whisper_base": {"ram_mib":1024, "threads":4, "disk_mib":300},
     "potion_8m": {"ram_mib":1024, "threads":2, "disk_mib":1024}
@@ -10,6 +10,7 @@
     {"model":"qwen3:235b", "download_gb":142.2, "memory_gib":180, "cpu_threads":0, "vision":false, "harder_questions":true},
     {"model":"gpt-oss:120b", "download_gb":65.4, "memory_gib":96, "cpu_threads":0, "vision":false, "harder_questions":true},
     {"model":"qwen3.8:27b-q4_K_M", "download_gb":17.7, "memory_gib":25, "cpu_threads":0, "vision":true, "harder_questions":true},
+    {"model":"qwen4:35b-a3b-q4_K_M", "download_gb":37, "memory_gib":48, "cpu_threads":0, "vision":true, "harder_questions":true},
     {"model":"qwen3.6:35b-a3b-q4_K_M", "download_gb":23.9, "memory_gib":32, "cpu_threads":0, "vision":true, "harder_questions":true},
     {"model":"llama3.3:70b", "download_gb":42.5, "memory_gib":60, "cpu_threads":0, "vision":false, "harder_questions":true},
     {"model":"nemotron-3-nano:30b", "download_gb":24.3, "memory_gib":36, "cpu_threads":0, "vision":false, "harder_questions":true},

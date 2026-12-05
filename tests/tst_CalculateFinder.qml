@@ -70,6 +70,92 @@ Item {
             view.setInput("");
         }
 
+        function test_chat_tool_summaries_follow_the_stream_and_replay() {
+            const oldUi = session.ui, oldMascot = view.useRobotMascot;
+            const call = {type: "tool_call", id: "mail", name: "read_mail", summary: "Read the booking email"};
+            const result = {type: "tool_result", id: "mail", ok: true, show_text: true,
+                            text: "No files were attached to this message."};
+            try {
+                session.ui = Object.assign({}, oldUi, {robot_style: "orbit"});
+                view.useRobotMascot = true;
+                session.chatParked = false;
+                session.entries.clear();
+                session.applyEvent(call);
+                session.applyEvent(result);
+                session.applyEvent({type: "done", stop: "answered", actions: []});
+                tryVerify(() => findChild(view, "toolResultSummary")?.visible === true);
+                compare(findChild(view, "toolResultSummary").text, result.text);
+                compare(findChild(view, "toolResultSummary").textFormat, Text.PlainText);
+                view.useRobotMascot = false;
+                session.openConversation("tool-receipts-test");
+                latest("/conversation?id=tool-receipts-test").success({
+                    id: "tool-receipts-test", title: "Booking", events: [call, result]
+                });
+                tryVerify(() => findChild(view, "toolResultSummary")?.visible === true);
+                compare(findChild(view, "toolResultSummary").text, result.text);
+                session.replay([call, {type: "tool_result", id: "mail", ok: true, text: "old technical output"}]);
+                compare(session.entries.get(0).detail, "");
+                tryVerify(() => !findChild(view, "toolResultSummary")?.visible);
+            } finally {
+                session.entries.clear();
+                session.conversationId = "";
+                session.ui = oldUi;
+                view.useRobotMascot = oldMascot;
+            }
+        }
+
+        function test_calendar_tile_includes_a_trip_return_day_and_excludes_the_next_event() {
+            const originalUi = session.ui, originalMascot = view.useRobotMascot;
+            try {
+                session.ui = Object.assign({}, originalUi, {start_screen: ["calendar"], robot_style: "orbit"});
+                view.useRobotMascot = true;
+                const tile = findChild(view, "startTile-calendar");
+                verify(tile && tile.visible);
+                tile.clicked();
+                tryCompare(view, "calendarVisible", true);
+
+                const today = new Date(), year = today.getFullYear(), month = today.getMonth();
+                const day = offset => Qt.formatDate(new Date(year, month, offset), "yyyy-MM-dd");
+                // Departure is the previous month's last day. Return is day 2. A separate event starts on day 3.
+                const events = [
+                    {title: "Island trip", start: day(0), end: day(3), all_day: true, location: "", id: "/trip.ics"},
+                    {title: "Next appointment", start: day(3), end: day(4), all_day: true, location: "", id: "/next.ics"}
+                ];
+                function reply() {
+                    const reads = requestsStarting("/calendar/events");
+                    verify(reads.length > 0);
+                    reads.forEach(req => req.success({ok: true, set_up: true, events}));
+                }
+                reply();
+                const rows = findChild(view, "calendarDayEvents");
+                const back = findChild(view, "calendarDay-" + day(2));
+                verify(back.busy);
+                back.clicked();
+                compare(rows.model.map(event => event.title), ["Island trip"]);
+                const calendar = back.themeOwner;
+                compare(calendar.nativeLook, false);
+                compare(calendar.accent, view.accent);
+
+                view.useRobotMascot = false;
+                tryCompare(calendar, "nativeLook", true);
+                const next = findChild(view, "calendarDay-" + day(3));
+                next.clicked();
+                compare(rows.model.map(event => event.title), ["Next appointment"]);
+                verify(!findChild(view, "calendarDay-" + day(4)).busy);
+
+                findChild(view, "previousMonth").clicked();
+                reply();
+                const departure = findChild(view, "calendarDay-" + day(0));
+                verify(departure.busy);
+                departure.clicked();
+                compare(rows.model.map(event => event.title), ["Island trip"]);
+            } finally {
+                session.stopFinding();
+                session.ui = originalUi;
+                view.useRobotMascot = originalMascot;
+            }
+        }
+
         function test_the_calculate_tile_opens_a_page_of_answers_only() {
             session.ui = Object.assign({}, session.ui, { start_screen: ["files", "web", "calculate", "help"] });
             const tile = findTile("Calculate");

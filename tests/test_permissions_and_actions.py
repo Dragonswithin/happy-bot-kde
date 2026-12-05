@@ -32,13 +32,14 @@ from fake_model_service import FakeModelService, chunks_for  # noqa: E402
 
 from happy_bot.agent_loop import run_turn  # noqa: E402
 from happy_bot.conversation import Message, TextDelta, ToolCall, ToolCallReady, TurnEnd  # noqa: E402
+from happy_bot.conversations import Conversation  # noqa: E402
 from happy_bot.daemon_http import AssistantServer  # noqa: E402
 from happy_bot.permissions import ApprovalBroker, PermissionGate, needs_approval  # noqa: E402
 from happy_bot.settings import SettingsError, validate_settings  # noqa: E402
-from happy_bot.tools import apps, files, shell, system  # noqa: E402
+from happy_bot.tools import apps, files, project_workspace, shell, system  # noqa: E402
 from happy_bot.tools.catalog import builtin_tools  # noqa: E402
 from happy_bot.tools.registry import (  # noqa: E402
-    RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolRegistry, object_schema)
+    AssessedArguments, RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolRegistry, object_schema)
 
 
 class PolicyTests(unittest.TestCase):
@@ -268,6 +269,63 @@ class FileToolTests(unittest.TestCase):
         self.assertEqual(files.classify_write({"path": self.p("brand-new.txt"), "content": "x", "overwrite": True})[0],
                          RISK_CHANGE)
 
+    def test_named_project_file_modes_and_explicit_absolute_destinations(self) -> None:
+        project = self.root / "folder"
+        inside = project / "note.txt"
+        outside = self.root / "note.txt"
+        inside.write_text("original")
+        token = project_workspace.current_chat.set(Conversation("project", workspace=str(project)))
+        self.addCleanup(project_workspace.current_chat.reset, token)
+        registry = ToolRegistry(files.file_tools())
+
+        def attempt(path, risk, **options):
+            args = AssessedArguments(path=str(path), content="x", **options)
+            self.assertEqual(registry.assess("write_text_file", args)[0], risk)
+            return registry.run("write_text_file", args)
+
+        ok, detail = attempt(outside, RISK_CHANGE, mode="replace")
+        self.assertFalse(ok)
+        self.assertIn(str(inside), detail)
+        self.assertFalse(outside.exists())
+        self.assertEqual(inside.read_text(), "original")
+        self.assertTrue(attempt("note.txt", RISK_DANGER, mode="replace")[0])
+        self.assertEqual(inside.read_text(), "x")
+        self.assertTrue(attempt(outside, RISK_CHANGE, mode="create")[0])
+        self.assertFalse(attempt(outside, RISK_CHANGE, mode="create")[0])
+        self.assertTrue(attempt(outside, RISK_CHANGE, mode="append")[0])
+        self.assertEqual(outside.read_text(), "xx")
+        self.assertTrue(attempt(outside, RISK_DANGER, mode="replace")[0])
+        self.assertEqual(outside.read_text(), "x")
+        for mode in ({"mode": "upsert"}, {"overwrite": True}):
+            outside.unlink()
+            self.assertTrue(attempt(outside, RISK_CHANGE, **mode)[0])
+            self.assertTrue(attempt(outside, RISK_DANGER, **mode)[0])
+        self.assertFalse(attempt("note.txt", RISK_DANGER, mode="replace", append=True)[0])
+        assessed = AssessedArguments(path="note.txt", mode="replace", content="replacement")
+        self.assertEqual(registry.assess("write_text_file", assessed)[0], RISK_DANGER)
+        inside.unlink()
+        self.assertFalse(registry.run("write_text_file", assessed)[0])
+        self.assertFalse(inside.exists())
+        self.assertEqual(registry.assess("write_text_file", assessed)[0], RISK_CHANGE)
+        inside.write_text("concurrent creation")
+        self.assertFalse(registry.run("write_text_file", assessed)[0])
+        self.assertEqual(inside.read_text(), "concurrent creation")
+
+    def test_edit_preserves_other_bytes_and_refuses_ambiguous_or_stale_edits(self) -> None:
+        path = self.root / "note.txt"
+        path.write_bytes(b"one\r\ntwo\r\none\r\n")
+        registry = ToolRegistry(files.file_tools())
+        args = AssessedArguments(path=str(path), old_text="two", new_text="THREE")
+        self.assertEqual(registry.assess("edit_text_file", args)[0], RISK_DANGER)
+        self.assertTrue(registry.run("edit_text_file", args)[0])
+        self.assertEqual(path.read_bytes(), b"one\r\nTHREE\r\none\r\n")
+        args.update(old_text="one")
+        registry.assess("edit_text_file", args)
+        self.assertFalse(registry.run("edit_text_file", args)[0])
+        path.write_text("one", encoding="utf-8")
+        self.assertFalse(registry.run("edit_text_file", args)[0])
+        self.assertEqual(path.read_bytes(), b"one")
+
     def test_system_paths_are_danger_for_every_file_tool(self) -> None:
         self.assertEqual(files.classify_write({"path": "/etc/fstab", "content": "x"})[0], RISK_DANGER)
         self.assertEqual(files.classify_make_directory({"path": "/boot/new"})[0], RISK_DANGER)
@@ -276,6 +334,34 @@ class FileToolTests(unittest.TestCase):
         self.assertEqual(files.classify_transfer({"source": "/etc/hosts", "destination": self.p("h"), "_move": True})[0],
                          RISK_DANGER)
         self.assertEqual(files.classify_transfer({"source": "/etc/hosts", "destination": self.p("h")})[0], RISK_CHANGE)
+
+    def test_an_existing_folder_assessed_as_a_read_cannot_be_created_or_redirected(self):
+        registry = ToolRegistry(files.file_tools())
+        token = project_workspace.current_chat.set(Conversation("project", workspace=str(self.root)))
+        self.addCleanup(project_workspace.current_chat.reset, token)
+        target = self.root / "folder"
+        alias = self.root / "chosen"
+        alias.symlink_to(target)
+        for name in (target.name, alias.name):
+            args = AssessedArguments(path=name)
+            self.assertEqual(registry.assess("make_directory", args)[0], RISK_READ)
+            self.assertTrue(registry.run("make_directory", args)[0])
+            moved = self.root / "moved"
+            target.rename(moved)
+            self.assertFalse(registry.run("make_directory", args)[0])
+            self.assertFalse(target.exists())
+            target.mkdir()
+            self.assertFalse(registry.run("make_directory", args)[0])
+            target.rmdir()
+            moved.rename(target)
+        target.rmdir()
+        dangling = AssessedArguments(path=alias.name)
+        self.assertEqual(registry.assess("make_directory", dangling)[0], RISK_CHANGE)
+        self.assertFalse(registry.run("make_directory", dangling)[0])
+        self.assertTrue(alias.is_symlink())
+        fresh = AssessedArguments(path="new-folder")
+        self.assertEqual(registry.assess("make_directory", fresh)[0], RISK_CHANGE)
+        self.assertTrue(registry.run("make_directory", fresh)[0])
 
     def test_move_and_copy_never_replace_without_the_flag(self) -> None:
         (self.root / "other.txt").write_text("other", encoding="utf-8")
@@ -328,6 +414,14 @@ class ShellToolTests(unittest.TestCase):
             self.assertEqual(shell.classify({"command": "ls", "working_directory": tmp}), (RISK_READ, ""))
             self.assertEqual(shell.classify({"command": "rm note.txt", "working_directory": tmp})[0], RISK_DANGER)
             self.assertEqual(shell.classify({"command": "echo y > note.txt", "working_directory": tmp})[0], RISK_DANGER)
+
+    def test_workspace_aliases_select_the_directory_and_refuse_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for key in ("working_directory", "cwd", "workdir"):
+                result = shell.run_command({"command": "pwd", key: tmp})
+                self.assertEqual(result.splitlines()[-1], tmp)
+            with self.assertRaisesRegex(ToolFailure, "one working directory"):
+                shell.precheck({"command": "pwd", "cwd": tmp, "working_directory": "~"})
 
     def test_timeout_kills_the_command_and_long_output_is_cut(self) -> None:
         started = time.monotonic()
@@ -483,6 +577,50 @@ class ShellProgressAndTerminalTests(unittest.TestCase):
                 shell.terminal_precheck({"command": "sudo pacman -S foo"})
             shell.terminal_precheck({"command": "make -j8"})  # not an administrator command: fine
         self.assertEqual(shell.privilege_blocked(), "")  # the test process can raise privileges
+
+    def test_bare_package_operation_gets_a_separately_approved_terminal_call(self):
+        from unittest import mock
+        registry = ToolRegistry(shell.shell_tools())
+        with mock.patch.object(shell.os, "geteuid", return_value=1000), \
+                mock.patch.object(shell, "privilege_blocked", return_value=""), \
+                mock.patch.object(shell.shutil, "which", return_value="/usr/bin/sudo"):
+            for name in ("run_command", "run_in_terminal"):
+                text = registry.precheck(name, {"command": "pacman -S orbit"})
+                self.assertIn("Nothing ran or requested approval", text)
+                self.assertIn("call run_in_terminal with command: sudo pacman -S orbit", text)
+            for command in ("sudo pacman -S orbit", "yay -S orbit", "shelly install standard orbit",
+                            "flatpak install --user flathub org.example.Orbit"):
+                self.assertFalse(registry.precheck("run_in_terminal", {"command": command}))
+            self.assertEqual(registry.assess("run_in_terminal", {"command": "sudo pacman -S orbit"})[0], RISK_DANGER)
+            for command in ("apt-get install orbit", "/usr/bin/dnf remove orbit", "zypper install orbit"):
+                self.assertIn("sudo " + command, registry.precheck("run_in_terminal", {"command": command}))
+            for command in ("pacman -S orbit; true", "pacman -S orbit\ntrue", "pacman -S -x orbit",
+                            "./pacman -S orbit", "pacman -S /tmp/orbit", "pacman -S 'orbit two'"):
+                self.assertFalse(shell._package_command_with_sudo(command))
+            self.assertEqual(shell._package_command_with_sudo("pacman -S --noconfirm orbit"), "sudo pacman -S orbit")
+            with mock.patch.object(shell.shutil, "which", return_value=None):
+                self.assertIn("sudo is unavailable", registry.precheck("run_in_terminal", {"command": "pacman -S orbit"}))
+            with mock.patch.object(shell.os, "geteuid", return_value=0):
+                self.assertFalse(registry.precheck("run_in_terminal", {"command": "pacman -S orbit"}))
+
+    def test_refused_sudo_result_reports_the_actual_error_without_requesting_another_attempt(self):
+        from unittest import mock
+        # Only a terminal recorder runs, never sudo or a package transaction.
+        def terminal(program, command, directory, log, status):
+            Path(log).write_text("sudo: a password is required\n")
+            Path(status).write_text("1\n")
+            return ["/bin/true"]
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(shell, "ensure_runtime_root", return_value=Path(tmp)), \
+                mock.patch.object(shell, "terminal_command", side_effect=terminal), \
+                mock.patch.object(shell, "terminal_program", return_value="konsole"), \
+                mock.patch.object(shell, "pending_reboot", return_value=""):
+            with self.assertRaises(ToolFailure) as failure:
+                shell.run_in_terminal({"command": "sudo pacman -S orbit", "working_directory": tmp})
+            text = str(failure.exception)
+            self.assertIn("sudo: a password is required", text)
+            self.assertIn("already used sudo", text)
+            self.assertNotIn("call run_in_terminal", text)
 
     def test_closing_the_window_early_and_stop_are_reported_without_killing(self) -> None:
         closed, _ = self.run_terminal("true", close_window=True)
@@ -726,6 +864,16 @@ class AppVisibilityTests(unittest.TestCase):
         with mock.patch.object(self.v, "installed_applications", return_value=[]), \
                 self.assertRaisesRegex(ToolFailure, "No launcher entry"):
             self.v.verify_app_install({"name": "Nothing"})
+
+    def test_verify_reports_a_command_without_a_launcher(self) -> None:
+        from unittest import mock
+
+        with mock.patch.object(self.v, "installed_applications", return_value=[]), \
+                mock.patch.object(self.v.shutil, "which", side_effect={"VectorLab": None,
+                                                                      "vectorlab": "/usr/bin/vectorlab"}.get):
+            result = self.v.verify_app_install({"name": "VectorLab"})
+        self.assertIn("/usr/bin/vectorlab", result)
+        self.assertIn("No launcher entry", result)
 
     def test_refresh_schedules_a_shell_restart_only_when_the_shell_lacks_the_folder(self) -> None:
         with self.shell_sees([self.root, "/usr/share"]), self.cached(True):

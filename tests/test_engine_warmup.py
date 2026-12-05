@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -16,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import isolation  # noqa: E402,F401  (must come before the package: private runtime dir)
 
-from happy_bot import engine_warmup, local_chat  # noqa: E402
+from happy_bot import ask_stream, engine_warmup, local_chat  # noqa: E402
+from happy_bot.agent_loop import system_prompt  # noqa: E402
 from happy_bot.conversation import Message  # noqa: E402
 
 MODEL = {"provider": "openai_compatible", "base_url": "http://127.0.0.1:43210/v1", "model": "qwen", "thinking": "",
@@ -24,8 +26,9 @@ MODEL = {"provider": "openai_compatible", "base_url": "http://127.0.0.1:43210/v1
 
 
 def opening(minute: str = "12:11", instructions: str = "Be brief.") -> tuple[list, list]:
-    return ([Message("system", f"Rules. Now: Sunday, 29 November 2026, {minute} PST. User: ken. {instructions}"),
-             Message("user", "Hello")], [{"name": "change_panel"}, {"name": "run_command"}])
+    messages = [Message("system", system_prompt(instructions=instructions)), Message("user", "Hello")]
+    now = datetime.fromisoformat(f"2026-11-29T{minute}:00+00:00")
+    return ask_stream._with_request_time(messages, now), [{"name": "change_panel"}, {"name": "run_command"}]
 
 
 class FakeProvider:
@@ -76,6 +79,19 @@ class WarmupTests(unittest.TestCase):
         self.assertEqual(engine_warmup.fingerprint("local", MODEL, opening(minute="23:59")[0], specs), base)
         self.assertNotEqual(engine_warmup.fingerprint("local", {**MODEL, "thinking": "none"}, messages, specs), base)
         self.assertNotEqual(engine_warmup.fingerprint("local", MODEL, messages, specs[:1]), base)
+
+    def test_the_clock_changes_only_the_outgoing_request(self):
+        earlier = Message("user", "Earlier question")
+        latest = Message("user", "Is tomorrow a weekday?", context="Calendar")
+        history = [Message("system", system_prompt()), earlier, Message("assistant", "Earlier reply"), latest]
+        evening = ask_stream._with_request_time(history, datetime(2026, 11, 29, 23, 59, tzinfo=timezone.utc))
+        morning = ask_stream._with_request_time(history, datetime(2026, 11, 30, 0, 1, tzinfo=timezone.utc))
+        self.assertEqual(evening[:-1], morning[:-1])
+        self.assertIn("Sunday, 29 November 2026, 23:59 UTC", evening[-1].text)
+        self.assertIn("Monday, 30 November 2026, 00:01 UTC", morning[-1].text)
+        self.assertTrue(morning[-1].text.startswith(latest.text + "\n\n"))
+        self.assertEqual(morning[-1].context, latest.context)
+        self.assertIs(history[-1], latest)
 
     def test_an_engine_setting_change_asks_for_a_fresh_warm_up(self):
         from happy_bot import local_engine

@@ -89,6 +89,11 @@ class ResponsesProviderTests(unittest.TestCase):
         self.assertEqual(replayed[1:], [REASONING, CALL, {"type": "function_call_output", "call_id": "call_1",
                                                           "output": "sunny"}])
 
+    def test_refusal_text_reaches_the_conversation(self) -> None:
+        events = self.run_stream([{"type": "response.refusal.delta", "delta": "I cannot do that."},
+                                  {"type": "response.completed", "response": {}}], [Message("user", "test")])
+        self.assertEqual([event.text for event in events if isinstance(event, TextDelta)], ["I cannot do that."])
+
     def test_history_from_another_model_is_sent_as_plain_items(self) -> None:
         history = [Message("user", "hi"), Message("assistant", "Hello", (ToolCall("c9", "note", {"x": 1}),)),
                    Message("tool", "ok", tool_call_id="c9")]

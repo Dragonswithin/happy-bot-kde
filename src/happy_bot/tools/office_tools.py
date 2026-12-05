@@ -5,8 +5,8 @@ The suite is ``settings["office"]["suite"]`` (office_apps.py). Files are made by
 Bot can work inside it (the Craft suite: office_craft.py, headless), and otherwise written by Happy Bot
 (office_files.py, office_slides.py), so every suite opens them; if a Craft app fails, Happy Bot writes the
 file itself and says so. Then the file is opened in the chosen suite's app for that kind
-(office_apps.py ``open_command``), or with the desktop's default app when no suite is chosen yet (the
-result then suggests the wizard's Office apps step).
+(office_apps.py ``open_command``), or through the desktop's default file opener. The receipt reports
+the launch request separately from successful file creation.
 
 - ``create_spreadsheet``: ``rows`` (the first row is the header), an optional ``chart`` of the numeric
   columns against the first one;
@@ -17,7 +17,8 @@ result then suggests the wizard's Office apps step).
   presentation is made; ``_slide_pictures``); the first is the title slide;
 - ``open_office_file``: an existing file.
 
-New files go to the user's Documents folder (``folder`` to choose another), named after ``title``; an
+New files go to this conversation's project or, without one, the user's Documents folder. An explicit
+``folder`` selects a different location. Each file is named after ``title``; an
 existing file is never replaced (" 2", " 3", ... is added). Folders Happy Bot keeps private are refused
 (tool_storage.py ``checked_path``). A new file is recorded in ``undo_journal`` (kind ``file_created``:
 undo moves it to the trash). Risk: ``change``.
@@ -34,6 +35,7 @@ from typing import Any, Callable
 
 from .. import office_apps, office_craft, office_files, office_slides, undo_journal
 from ..tool_storage import checked_path
+from .project_workspace import project_path
 from .registry import RISK_CHANGE, Tool, ToolFailure, object_schema
 
 KIND_OF = {".xlsx": "spreadsheets", ".ods": "spreadsheets", ".csv": "spreadsheets", ".xls": "spreadsheets",
@@ -51,8 +53,13 @@ def _target(arguments: dict[str, Any], extension: str, read_settings) -> Path:
     if not title:
         raise ToolFailure("give the file a title")
     name = re.sub(r'[/\\:*?"<>|\x00-\x1f]', " ", title).strip(" .")[:120] or "Untitled"
-    overrides = ((read_settings() if read_settings else {}) or {}).get("folders") or {}
-    folder = Path(str(arguments.get("folder") or user_folders(overrides)["Documents"])).expanduser()
+    requested = arguments.get("folder")
+    if requested is not None and not isinstance(requested, (str, Path)):
+        raise ToolFailure("Give an output folder path.")
+    folder = project_path(str(requested or "."))
+    if not requested and not folder.is_absolute():
+        overrides = ((read_settings() if read_settings else {}) or {}).get("folders") or {}
+        folder = Path(user_folders(overrides)["Documents"]).expanduser()
     if not folder.is_absolute():
         raise ToolFailure("folder must be a full path")
     path = folder / f"{name}{extension}"
@@ -69,16 +76,16 @@ def _open(path: Path, kind: str, suite_id: str) -> str:
     if not command and shutil.which("xdg-open"):
         command = ["xdg-open", str(path)]
     if not command:
-        return " It could not be opened: no office app was found."
+        return " Could not request opening the file. No office launcher or desktop file opener was available."
     try:
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
     except OSError as error:
-        return f" It could not be opened: {error}."
+        return f" Could not start the file opener: {error}."
+    if command[0] == "xdg-open":
+        return " Asked the desktop to open it with the default app."
     chosen = office_apps.suite(suite_id)
-    where = chosen.apps[kind].name if chosen and command[0] != "xdg-open" else "the default app"
-    hint = "" if suite_id else " No office suite is chosen yet; the setup wizard's Office apps step sets one."
-    return f" Opened it in {where}.{hint}"
+    return f" Asked {chosen.apps[kind].name} to open it."
 
 
 def _make(kind: str, path: Path, suite_id: str, craft: Callable[[], None], own: Callable[[], Any]) -> str:
@@ -205,12 +212,18 @@ def open_office_file(arguments: dict[str, Any], read_settings=None) -> str:
 
 def office_tools(read_settings: Callable[[], dict[str, Any]] | None = None) -> list[Tool]:
     title = {"type": "string", "description": "Also the file name"}
-    folder = {"type": "string", "description": "Default: the user's Documents folder"}
+    folder = {"type": "string", "description": "Omit to save in this chat's selected project, or in Documents "
+              "when there is no project. Give a project-relative subfolder or an explicit full path to save elsewhere."}
     show = {"type": "boolean", "description": "Open it afterwards (default true)"}
     return [
         Tool("create_spreadsheet", "Make a spreadsheet file (.xlsx) from rows of data, optionally with a chart, in the "
-             "user's office app. The first row is the header; numbers must be numbers, not text.",
-             object_schema({"title": title, "rows": {"type": "array", "items": {"type": "array"}},
+             "user's office app. For references such as 'those costs', check earlier user messages for the "
+             "original labels and amounts. A follow-up can clarify what earlier numbers mean. Prefer those "
+             "user-supplied numbers over earlier assistant guesses. If required amounts are missing, ask before creating the file.",
+             object_schema({"title": title, "rows": {"type": "array", "items": {"type": "array"},
+                            "description": 'Start with the column headers, then one list of cells per row. '
+                                           'Use the exact supplied numeric values. Keep labels and numeric amounts in separate cells, for example '
+                                           '[["Category","Amount"],["Supplies",12]].'},
                             "chart": {"type": "object", "description": "{\"type\": line|column|bar|area|pie, \"title\"}: "
                                       "charts every numeric column against the first column"},
                             "sheet": {"type": "string"}, "folder": folder, "open": show}, ["title", "rows"]),

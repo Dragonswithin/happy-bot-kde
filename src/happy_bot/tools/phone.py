@@ -196,7 +196,8 @@ def send_sms(arguments: dict[str, Any]) -> str:
 def phone_tools() -> list[Tool]:
     device = {"type": "string", "description": "Part of the device's name; default is the one reachable phone"}
     return [
-        Tool("list_phone_devices", "The user's paired devices that KDE Connect can reach now, with battery level.",
+        Tool("list_phone_devices", "Phones and tablets paired with KDE Connect, with reachability and battery level. "
+             "For Bluetooth accessories such as headphones or earbuds, use bluetooth_devices.",
              object_schema(), RISK_READ, list_devices, summarize=lambda a: "Check connected phones"),
         Tool("ring_phone", "Make the phone ring loudly so the user can find it.", object_schema({"device": device}),
              RISK_CHANGE, ring_phone, summarize=lambda a: "Ring the phone"),

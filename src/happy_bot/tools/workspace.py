@@ -269,7 +269,8 @@ def workspace_tools() -> list[Tool]:
              RISK_READ, list_workspaces, summarize=lambda a: "List desktops and activities"),
         Tool("desktop_action", "Switch to, create, rename or remove a virtual desktop.",
              object_schema({"action": {"type": "string", "enum": ["switch", "create", "rename", "remove"]},
-                            "desktop": {"type": "string", "description": "Its number or name"},
+                            "desktop": {"type": "string", "description": "Exact existing name or number from list_workspaces. "
+                                        "For 'rename my Work desktop to Office', pass desktop 'Work' and name 'Office'."},
                             "name": {"type": "string", "description": "New name"}}, ["action"]),
              RISK_CHANGE, desktop_action, summarize=lambda a: f"Virtual desktop: {a.get('action', '?')} {a.get('desktop') or a.get('name') or ''}"),
         Tool("activity_action", "Switch to or create a Plasma activity.",
@@ -279,8 +280,10 @@ def workspace_tools() -> list[Tool]:
         Tool("find_window_with_text", "Find the open window that shows some text (in its title or its "
              "contents), for example 'the window with the invoice'.", object_schema({"text": {"type": "string"}}, ["text"]),
              RISK_READ, find_window_with_text, summarize=lambda a: f"Look for the window showing '{a.get('text', '?')}'"),
-        Tool("show_desktop", "Minimise everything to show the desktop, or bring the windows back.",
-             object_schema({"show": {"type": "boolean"}}), RISK_CHANGE, show_desktop,
+        Tool("show_desktop", "Set Plasma's Show Desktop mode. Pass show: true to reveal the desktop and hide "
+             "the windows. Pass show: false to leave the desktop view and bring the windows back.",
+             object_schema({"show": {"type": "boolean", "description": "True shows the desktop. False restores the windows."}},
+                           ["show"]), RISK_CHANGE, show_desktop,
              summarize=lambda a: "Show the desktop" if a.get("show", True) else "Bring the windows back"),
         Tool("close_other_windows", "Close every window except those of the named applications.",
              object_schema({"keep": {"type": "array", "items": {"type": "string"}}}, ["keep"]), RISK_CHANGE,

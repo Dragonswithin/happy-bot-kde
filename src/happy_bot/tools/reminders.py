@@ -172,7 +172,8 @@ def cancel_reminder(arguments: dict[str, Any]) -> str:
 def reminder_tools() -> list[Tool]:
     return [
         Tool("set_reminder", "Schedule an alarm, countdown timer or reminder at a time or after some minutes. "
-             "Use kind=alarm for alarms and countdown timers. It works even if the assistant is closed or the computer restarts.",
+             "Use kind=reminder for 'remind me', including reminders specified in minutes. Use kind=alarm only "
+             "when the user requests an alarm or countdown timer. It works with the assistant closed.",
              object_schema({"text": {"type": "string"},
                             "at": {"type": "string", "description": "Local time: YYYY-MM-DD HH:MM, or HH:MM for the "
                                    "next time that clock time comes"},
@@ -182,7 +183,8 @@ def reminder_tools() -> list[Tool]:
                                                     "for a reminder, even one requested in a number of minutes."}}, ["text"]),
              RISK_CHANGE, set_reminder,
              summarize=lambda a: f"Remind: {str(a.get('text', ''))[:120]}"),
-        Tool("list_reminders", "The reminders and timers that are set, with their ids.", object_schema(), RISK_READ,
+        Tool("list_reminders", "Look up already scheduled alarms, reminders and named timers, including the time "
+             "each is set for and its ID.", object_schema(), RISK_READ,
              list_reminders, summarize=lambda a: "List reminders"),
         Tool("cancel_reminder", "Cancel a reminder or timer by its id from list_reminders.",
              object_schema({"id": {"type": "string"}}, ["id"]), RISK_CHANGE, cancel_reminder,

@@ -35,11 +35,15 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import http.client
 import re
 import shutil
 import threading
 import time
 import urllib.request
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 
 from .network import urlopen
 from dataclasses import dataclass, field
@@ -54,6 +58,12 @@ CHUNK = 8 * 1024 * 1024
 FREE_SPACE_MARGIN = 5 * 1024**3
 SOCKET_TIMEOUT = 120
 ATTEMPTS = 3
+# The Kiwix redirector participates alongside direct mirrors so its regional choice can win.
+MIRROR_BASES = ("https://ftpmirror.your.org/pub/kiwix/zim", "https://ftp.fau.de/kiwix/zim",
+                "https://mirror.accum.se/mirror/kiwix.org/zim")
+PROBE_BYTES = 1024 * 1024
+PROBE_TIMEOUT = 5
+MIN_MIRROR_CHECK = 32 * 1024**2
 LISTING_TTL = 900.0
 # One file on a listing page: its name, book, build and the size shown at the end of its line.
 _LISTING = re.compile(r'href="((' + BOOK + r"?)_(" + BUILD + r')\.zim)"[^\n]*?\s(\d+(?:\.\d+)?[KMGT]?)\s*$', re.M)
@@ -106,9 +116,10 @@ class Download:
     existing: bool = False
 
 
-def _open(url: str, headers: dict[str, str] | None = None, method: str = "GET") -> Any:
+def _open(url: str, headers: dict[str, str] | None = None, method: str = "GET", *,
+          timeout: float = SOCKET_TIMEOUT) -> Any:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})}, method=method)
-    return urlopen(request, timeout=SOCKET_TIMEOUT, public=True)
+    return urlopen(request, timeout=timeout, public=True)
 
 
 def _text(url: str) -> str:
@@ -183,13 +194,54 @@ def published_size(directory: str, name: str) -> int:
     return int(length)
 
 
+def _choose_mirror(directory: str, name: str, offset: int, total: int, cancel: threading.Event) -> str:
+    """Race equal byte ranges of the requested edition. Slow probes never hold up the transfer."""
+    official = _address(directory, name)
+    end = offset + PROBE_BYTES - 1
+    deadline = time.monotonic() + PROBE_TIMEOUT
+    finished = threading.Event()
+
+    def sample(url: str) -> str | None:
+        with _open(url, {"Range": f"bytes={offset}-{end}"}, timeout=PROBE_TIMEOUT) as response:
+            if response.status != 206 or response.headers.get("Content-Range") != f"bytes {offset}-{end}/{total}":
+                return None
+            remaining = PROBE_BYTES
+            while remaining and not (finished.is_set() or cancel.is_set() or time.monotonic() >= deadline):
+                chunk = response.read1(min(64 * 1024, remaining))
+                if not chunk:
+                    return None
+                remaining -= len(chunk)
+            return response.geturl() if remaining == 0 else None
+
+    urls = [official, *(f"{base}/{directory}/{name}" for base in MIRROR_BASES)]
+    pool = ThreadPoolExecutor(max_workers=len(urls), thread_name_prefix="library-mirror")
+    try:
+        # Each worker must inherit the caller's Local only policy.
+        probes = [pool.submit(copy_context().run, sample, url) for url in urls]
+        for ready in as_completed(probes, timeout=PROBE_TIMEOUT):
+            _check_cancelled(cancel)
+            try:
+                winner = ready.result()
+            except (OSError, http.client.HTTPException):
+                continue
+            if winner:
+                return winner
+    except TimeoutError:
+        pass
+    finally:
+        finished.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+    return official
+
+
 def _download(url: str, partial: Path, total: int, progress: Progress, cancel: threading.Event) -> None:
     offset = partial.stat().st_size if partial.exists() else 0
     if offset == total and total > 0:
         return  # A stopped verification can reuse the completed download.
     with _open(url, {"Range": f"bytes={offset}-"} if offset else None) as response:
-        if offset and response.status != 206:
-            offset = 0  # the mirror ignored the range: start again
+        if offset and (response.status != 206 or response.headers.get("Content-Range") !=
+                       f"bytes {offset}-{total - 1}/{total}"):
+            raise CatalogError("The mirror could not resume from the saved position.")
         with partial.open("ab" if offset else "wb") as out:
             while chunk := response.read(CHUNK):
                 if cancel.is_set():
@@ -252,15 +304,23 @@ def update(folder: str | Path, directory: str, book: str, progress: Progress | N
             raise CatalogError(f"Not enough free space: it needs {(total - have + FREE_SPACE_MARGIN) / 1024**3:.0f} GB "
                                f"and {free / 1024**3:.0f} GB are free.")
         progress.set(state="downloading", book=book, done_bytes=have, total_bytes=total, message="")
+        official = _address(directory, latest)
+        source = official
+        if total - have >= MIN_MIRROR_CHECK:
+            _check_cancelled(cancel)
+            progress.set(state="checking_mirrors")
+            source = _choose_mirror(directory, latest, have, total, cancel)
+            progress.set(state="downloading")
         problems = []
         for attempt in range(ATTEMPTS):
             try:
                 _check_cancelled(cancel)
-                _download(_address(directory, latest), partial, total, progress, cancel)
+                _download(source, partial, total, progress, cancel)
                 break
-            except (OSError, CatalogError) as error:
+            except (OSError, http.client.HTTPException, CatalogError) as error:
                 if cancel.is_set():
                     raise CatalogError(str(error)) from error
+                source = official
                 problems.append(str(error))
                 time.sleep(min(30, 5 * (attempt + 1)))
         else:

@@ -36,19 +36,28 @@ Everything is ``read`` except changing a Flatpak permission (``change``).
 
 from __future__ import annotations
 
+import gettext
 import json
+import os
 import re
+import shlex
 import shutil
 from pathlib import Path
 from typing import Any
 
 from ..desktop_context import run_command
+from . import installed_software
 from .power import run_checked
-from .registry import RISK_CHANGE, RISK_READ, Tool, ToolFailure, object_schema
+from .registry import AssessedArguments, RISK_CHANGE, RISK_READ, Tool, ToolFailure, ToolResult, object_schema
 
 PACMAN_LOG = Path("/var/log/pacman.log")
 MAX_HITS = 15
+_PACKAGE_NAME = re.compile(r"[a-zA-Z0-9_@+][a-zA-Z0-9._@+-]{0,254}")
 _ACTIONS = re.compile(r"^\[([^\]]+)\] \[ALPM\] (installed|upgraded|removed|downgraded) (\S+) \((.*)\)$")
+_PACKAGE_ACTION = ("For a requested install or removal, "
+                   "submit the matching command with run_in_terminal once the target and source are clear. "
+                   "Submitting a system installation or removal opens its approval card. When the user asks "
+                   "to approve the change, use that card. If they decline, stop.")
 
 
 def _optional(command: list[str], timeout: float = 60) -> str:
@@ -58,37 +67,174 @@ def _optional(command: list[str], timeout: float = 60) -> str:
     return result["stdout"] if result["ok"] else ""
 
 
+def _catalogue_search(command, source, *, timeout=60, empty_exit=None):
+    if not shutil.which(command[0]):
+        return "", f"Could not check {source}: {command[0]} is unavailable."
+    result = run_command(command, timeout=timeout)
+    diagnostics = " ".join(result["stderr"].split())[:160]
+    if not result["ok"]:
+        if empty_exit is not None and result["returncode"] == empty_exit and not diagnostics and not result["stdout"].strip():
+            return "", ""  # pacman -Ss uses exit 1 with no output for an empty search.
+        return "", f"Could not check {source}: " + (diagnostics or "the catalogue query failed.")
+    return result["stdout"], (f"Could not verify all {source}: " + diagnostics if diagnostics else "")
+
+
+def _catalogue_section(title, entries, warning, visible):
+    if warning:
+        entries.append("  " + warning)
+        visible.append(warning)
+    return title + ":\n" + ("\n".join(entries) or "  none")
+
+
+def _search_scope(arguments):
+    scope = getattr(arguments, "package_scope", None)
+    if scope in ("installed", "distribution"):
+        return scope
+    if arguments.get("installed_only") is True:
+        return "installed"
+    return "distribution" if arguments.get("cached_distribution_only") is True else "combined"
+
+
+def _lookup_summary(arguments):
+    scope, query = _search_scope(arguments), arguments.get("query", "?")
+    if scope == "installed":
+        return f"Look up installed copies of {query}"
+    if scope == "distribution":
+        return f"Check the cached distribution catalog for {query}"
+    return f"Search for {query} in every software source"
+
+
 def search_software(arguments: dict[str, Any]) -> str:
     query = str(arguments.get("query") or "").strip()
-    if not query or not re.fullmatch(r"[\w .+-]{2,60}", query):
+    if not query or not re.fullmatch(r"[\w+@][\w .+:@-]{0,254}", query):
         raise ToolFailure("'query' must be a short name to search for")
-    sections, installed = [], []
+    evidence = arguments if isinstance(arguments, AssessedArguments) else None
+    overview = getattr(evidence, "package_overview", False)
+    search_scope = _search_scope(arguments)
+    user_scope = getattr(arguments, "package_scope", None)
+    if evidence is not None:
+        evidence.package_read = search_scope
+    # An explicit distribution-only find does not need the installed inventory. The ordinary
+    # cached comparison checks both, including when only its second half was missing.
+    local = None if user_scope == "distribution" else installed_software.report(query, evidence=evidence)
+    if search_scope == "installed":
+        scope = "Repository availability was not checked."
+        if user_scope == "installed" or overview:
+            return ToolResult(f"{local}\n{scope}", f"Package: {query}\n{local.user_text}\n{scope}")
+        return ToolResult(f"{local}\n{scope} If the user also asks whether this package is available to install, "
+                          "call search_software again with the same query and installed_only=false before answering. "
+                          f"For an installed-only question, report the local result. {_PACKAGE_ACTION}",
+                          f"Package: {query}\n{local.user_text}\n{scope}")
+    sections = [local] if local else []
+    if local and not overview:
+        sections.append("For a lookup only, report the results and stop. " + _PACKAGE_ACTION)
+    installed = []
+    visible = [local.user_text] if local else []
     # pacman and yay end an installed package's line with "[installed]" or "(Installed)"; the rest of
     # the line is captured so that mark is kept, and installed ones are also named up front.
-    repo = re.findall(r"^(\S+)/(\S+) (\S+)(.*)\n\s+(.*)$", _optional(["pacman", "-Ss", query]), re.M)
+    cached = search_scope == "distribution"
+    # pacman -Ss reads the synced package database. Its query is a regex, so escape
+    # literal identifiers for this exact cache check, including Flatpak-style dots.
+    search = "^" + re.escape(query) + "$" if cached else query
+    output, repo_warning = _catalogue_search(["pacman", "-Ss", search], "distribution repositories", empty_exit=1)
+    repo = re.findall(r"^(\S+)/(\S+) (\S+)(.*)\n\s+(.*)$", output, re.M)
+    if output.strip() and not repo and not repo_warning:
+        repo_warning = "Could not check distribution repositories: the package manager returned an unrecognized response."
+    repo.sort(key=lambda row: row[1].casefold() != query.casefold())
+    if cached:
+        repo = [row for row in repo if row[1].casefold() == query.casefold()]
     installed += [name for _, name, _, rest, _ in repo if _INSTALLED.search(rest)]
-    sections.append("Distribution repositories:\n" + ("\n".join(
-        f"  {name} {version} [{repository}]{_mark(rest)} - {description[:100]}"
-        for repository, name, version, rest, description in repo[:MAX_HITS]) or "  none"))
-    if shutil.which("yay"):
-        aur = re.findall(r"^aur/(\S+) (\S+)(.*)\n\s+(.*)$", _optional(["yay", "-Ss", "--aur", query], timeout=90), re.M)
-        installed += [name for name, _, rest, _ in aur if _INSTALLED.search(rest)]
-        sections.append("AUR (community; prefer names ending in -bin for pre-built):\n" + ("\n".join(
-            f"  {name} {version}{_mark(rest)} - {description[:100]}" for name, version, rest, description in aur[:MAX_HITS])
-            or "  none"))
-    flatpaks = _optional(["flatpak", "search", "--columns=name,application,remotes", query])
-    rows = [line.split("\t") for line in flatpaks.splitlines() if "\t" in line]
-    have = set(_optional(["flatpak", "list", "--app", "--columns=application"]).split()) if rows else set()
-    installed += [row[1] for row in rows if len(row) >= 3 and row[1] in have]
-    sections.append("Flatpak (all configured remotes):\n" + ("\n".join(
-        f"  {row[0]} [{row[1]}] from {row[2]}{' [installed]' if row[1] in have else ''}"
-        for row in rows[:MAX_HITS] if len(row) >= 3) or "  none"))
-    if shutil.which("shelly"):
+    shelly = bool(shutil.which("shelly"))
+    package_command = []
+    if shelly:
+        package_command = ["shelly", "install", "standard"]
+    elif os.geteuid() == 0:
+        package_command = ["pacman", "-S"]
+    elif shutil.which("sudo"):
+        package_command = ["sudo", "pacman", "-S"]
+    repo_lines = []
+    seen_names = [row[1] for row in repo]
+    for repository, name, version, rest, description in repo[:MAX_HITS]:
+        mark = _mark(rest)
+        repo_lines.append(f"  {name} {version} [{repository}]{mark} - {description[:100]}")
+        if not user_scope and not overview and package_command and not mark and _PACKAGE_NAME.fullmatch(name) and _PACKAGE_NAME.fullmatch(repository):
+            # pacman resolves a unique name directly. Qualify it when another configured repository has a match.
+            target = name
+            if seen_names.count(name) > 1:
+                if shelly:
+                    continue
+                target = f"{repository}/{name}"
+            repo_lines.append("    Install command for run_in_terminal: " + shlex.join([*package_command, target]))
+    exact_repo = [f"{name} {version} [{repository}]" for repository, name, version, _, _ in repo
+                  if name.casefold() == query.casefold()]
+    if exact_repo:
+        visible.append("Available in distribution repositories: " + ", ".join(exact_repo[:3]))
+        if overview:
+            repository, _, _, _, description = repo[0]  # Exact name matches sort first.
+            visible.append(f"Catalog description ({repository}): {description.strip()[:240]}")
+        if evidence is not None:
+            evidence.package_found = True
+    elif repo:
+        note = "Related packages matched the search. No exact distribution package name was verified."
+        repo_lines.append("  " + note)
+        visible.append(note)
+    elif not repo_warning:
+        visible.append("No matching package in the distribution repositories.")
+    sections.append(_catalogue_section("Distribution repositories", repo_lines, repo_warning, visible))
+    if cached:
+        scope = "Checked the locally cached distribution catalog only. Online software sources were not searched."
+        return ToolResult("\n".join([*sections, scope]), "\n".join([f"Package: {query}", *visible, scope]))
+    output, aur_warning = _catalogue_search(["yay", "-Ss", "--aur", query], "AUR results", timeout=90)
+    aur = re.findall(r"^aur/(\S+) (\S+)(.*)\n\s+(.*)$", output, re.M)
+    if output.strip() and not aur and not aur_warning:
+        aur_warning = "Could not check AUR results: yay returned an unrecognized response."
+    installed += [name for name, _, rest, _ in aur if _INSTALLED.search(rest)]
+    exact_aur = [f"Available in the AUR: {name} {version}" for name, version, _, _ in aur
+                 if name.casefold() == query.casefold()]
+    if aur:
+        visible.extend(exact_aur[:3] or [f"Related AUR results: {len(aur)}."])
+        if overview and exact_aur:
+            description = next(row[3] for row in aur if row[0].casefold() == query.casefold())
+            visible.append(f"Catalog description (AUR): {description.strip()[:240]}")
+    elif not aur_warning:
+        visible.append("No matching package in the AUR.")
+    aur_lines = [f"  {name} {version}{_mark(rest)} - {description[:100]}" for name, version, rest, description in aur[:MAX_HITS]]
+    sections.append(_catalogue_section("AUR (community; prefer names ending in -bin for pre-built)", aur_lines, aur_warning, visible))
+    columns = "--columns=name,application,remotes" + (",description" if overview else "")
+    flatpaks, flatpak_warning = _catalogue_search(["flatpak", "search", columns, query], "Flatpak remotes")
+    rows = [row for row in (line.split("\t") for line in flatpaks.splitlines()) if len(row) >= 3]
+    if not rows and not flatpak_warning and flatpaks.strip() not in ("", "No matches found", gettext.dgettext("flatpak", "No matches found")):
+        flatpak_warning = "Could not check Flatpak remotes: Flatpak returned an unrecognized response."
+    have = set()
+    if rows:
+        ids, local_warning = _catalogue_search(["flatpak", "list", "--app", "--columns=application"], "installed Flatpak IDs")
+        have.update(ids.split())
+        if local_warning:
+            sections.append(local_warning)
+            visible.append(local_warning)
+    installed += [row[1] for row in rows if row[1] in have]
+    exact_flatpak = [f"Available as a Flatpak: {row[1]} from {row[2]}" for row in rows
+                     if query.casefold() in (row[0].casefold(), row[1].casefold())]
+    if rows:
+        visible.extend(exact_flatpak[:3] or [f"Related Flatpak results: {len(rows)}."])
+        if overview and exact_flatpak:
+            row = next(row for row in rows if query.casefold() in (row[0].casefold(), row[1].casefold()))
+            if len(row) >= 4 and row[3].strip():
+                visible.append(f"Catalog description ({row[2]}): {row[3].strip()[:240]}")
+    elif not flatpak_warning:
+        visible.append("No matching package in the configured Flatpak remotes.")
+    flatpak_lines = [f"  {row[0]} [{row[1]}] from {row[2]}{' [installed]' if row[1] in have else ''}" for row in rows[:MAX_HITS]]
+    sections.append(_catalogue_section("Flatpak (all configured remotes)", flatpak_lines, flatpak_warning, visible))
+    if shelly and not overview:
         sections.append(SHELLY_INSTALLS)
-    if installed:
+    if installed and not overview:
         sections.insert(0, "Already installed (start it or say so; do not offer to install it again): "
                         + ", ".join(dict.fromkeys(installed)))
-    return "\n".join(sections)
+    if evidence is not None:
+        evidence.combined_catalog_read = True
+        if exact_aur or exact_flatpak:
+            evidence.package_found = True
+    return ToolResult("\n".join(sections), "\n".join([f"Package: {query}", *visible]))
 
 
 SHELLY_INSTALLS = (
@@ -216,23 +362,39 @@ def firmware_updates(arguments: dict[str, Any]) -> str:
 
 def software_tools() -> list[Tool]:
     return [
-        Tool("search_software", "Search for software in every source at once: the distribution's repositories, "
-             "the AUR and Flatpak remotes, each result labelled with where it comes from. Use before installing.",
-             object_schema({"query": {"type": "string"}}, ["query"]), RISK_READ, search_software,
-             summarize=lambda a: f"Search for {a.get('query', '?')} in every software source"),
+        Tool("search_software", "Find installed packages and available distribution, AUR and Flatpak software. "
+             "For installed versus available, omit installed_only or set it to false to check both in one lookup. "
+             "Before removal, look up the name or launcher ID with installed_only=true. For a requested change, "
+             "call run_in_terminal with the matching command to start the approval workflow. For a lookup "
+             "only, report the results. After installing an app use verify_app_install.",
+             object_schema({"query": {"type": "string"}, "installed_only": {"type": "boolean",
+                            "description": "True checks only local installations, e.g. before removal. "
+                                           "False (default) checks installed copies and available software sources."},
+                            "cached_distribution_only": {"type": "boolean", "description":
+                                "Check local installations and the exact package in the cached distribution catalog, "
+                                "without refreshing or contacting online sources. Installed-only takes precedence."}},
+                           ["query"]), RISK_READ, search_software,
+             summarize=_lookup_summary),
         Tool("check_updates", "What updates are waiting (distribution, AUR, Flatpak), whether a restart will be "
              "needed, and the one command that installs them all. Use before updating the computer, then run that "
              "command with run_in_terminal.", object_schema(), RISK_READ, check_updates,
              summarize=lambda a: "Check for updates"),
-        Tool("recent_updates", "What the last system update installed, upgraded or removed (or the history of one "
-             "package), and whether a reboot is needed.", object_schema({"package": {"type": "string"}}),
+        Tool("recent_updates", "Read package history to find when an app was installed, upgraded, or removed, "
+             "or show what the last system update changed and whether a reboot is needed.",
+             object_schema({"package": {"type": "string", "description": "Package or app name for its dated history."}}),
              RISK_READ, recent_updates, summarize=lambda a: "Check the update history"),
-        Tool("flatpak_permissions", "A Flatpak app's sandbox permissions (files, network, devices).",
-             object_schema({"app": {"type": "string"}}, ["app"]), RISK_READ, flatpak_permissions,
+        Tool("flatpak_permissions", "Check what files and folders an installed Flatpak app can read or write, "
+             "and whether it has network or device access. A directory listing cannot determine app permissions.",
+             object_schema({"app": {"type": "string", "description": "Flatpak application ID, for example org.kde.krita."}},
+                           ["app"]), RISK_READ, flatpak_permissions,
              summarize=lambda a: f"Check what {a.get('app', '?')} may access"),
         Tool("set_flatpak_permission", "Grant or remove one Flatpak permission for an app, for this user only "
              "(--reset restores its defaults).",
-             object_schema({"app": {"type": "string"}, "permission": {"type": "string"}}, ["app", "permission"]),
+             object_schema({"app": {"type": "string"}, "permission": {
+                 "type": "string", "description": "One complete Flatpak override option, including the leading --. "
+                 "For example, --share=network grants network access and --unshare=network removes it.",
+                 "pattern": _PERMISSION.pattern,
+             }}, ["app", "permission"]),
              RISK_CHANGE, set_flatpak_permission,
              summarize=lambda a: f"Flatpak {a.get('app', '?')}: {a.get('permission', '?')}"),
         Tool("firmware_updates", "Firmware updates available for this computer's devices.", object_schema(),

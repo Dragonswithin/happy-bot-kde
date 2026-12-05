@@ -192,8 +192,20 @@ and explicit per-chat choices still apply.
 
 ### Tools
 
-Each tool is a name, a JSON schema, a risk class, and a handler that returns a
-compact text result. Two sources feed one registry:
+Each tool has a name, a JSON schema, a risk class and a handler. A handler
+can return plain text or `ToolResult(model_text, user_text)`. The model can
+use the first field for further calls. The optional second field appears in
+the chat activity and replays with the conversation. For example, the mail
+reader keeps mailbox lookup IDs in the model result and shows the user
+which attachments arrived. Existing result cards can accompany either form.
+
+The agent checks consecutive calls with identical tools and arguments during
+a user turn. It asks the model to change course before executing a third
+identical call. Read-only tools that report live progress can opt into
+`allow_repeated_calls` for successful polls. The permission gate and
+protection against repeating a completed action still apply.
+
+Two sources feed the registry.
 
 - **Built-in tools** for the desktop itself, in the tiers below.
 - **MCP tools** from servers the user connects (stdio first). File/RAG search

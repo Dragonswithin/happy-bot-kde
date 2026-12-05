@@ -228,3 +228,6 @@ return current ? describe(current) : null;
 LIST_WINDOWS_JS = WINDOW_FIELDS_JS + """
 return workspace.windowList().filter(function (w) { return w.normalWindow; }).map(describe);
 """
+LIST_INSPECTABLE_WINDOWS_JS = WINDOW_FIELDS_JS + """
+return workspace.windowList().filter(function (w) { return !w.deleted && (w.normalWindow || w.dialog); }).map(describe);
+"""

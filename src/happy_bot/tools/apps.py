@@ -99,11 +99,14 @@ def list_applications(arguments: dict[str, Any]) -> str:
     applications = installed_applications()
     matches = match_applications(query, applications) if query.strip() else applications
     if not matches:
-        return f"No installed application matches '{query}'."
+        return (f"No launchable application matches '{query}'. Use search_software to check availability, "
+                "or set installed_only=true to check installed packages.")
     lines = [f"{app['name']}" + (f" ({app['generic']})" if app["generic"] else "") + f"  [{app['id']}]"
              for app in matches[:MAX_LISTED]]
     if len(matches) > MAX_LISTED:
         lines.append(f"[{len(matches) - MAX_LISTED} more; give a query to narrow down]")
+    lines.append("These are desktop launchers. To check availability, use search_software with the application's "
+                 "name. For its installed version or removal command, use its name or launcher ID with installed_only=true.")
     return "\n".join(lines)
 
 
@@ -176,13 +179,18 @@ def open_terminal(arguments: dict[str, Any], preferred: str = "") -> str:
 def app_tools(terminal: str = "") -> list[Tool]:
     """The application tools; ``terminal`` is the user's ``agent.terminal`` setting ("" for automatic)."""
     return [
-        Tool("list_applications", "List installed applications, optionally filtered by a query.",
+        Tool("list_applications", "Find launchable applications by their desktop menu entries. To check package "
+             "availability and installed copies, use search_software. For a local inventory or removal, "
+             "use search_software with installed_only=true.",
              object_schema({"query": {"type": "string"}}), RISK_READ, list_applications),
-        Tool("launch_application", "Start an installed application by name, for example 'Firefox' or 'Konsole'.",
+        Tool("launch_application", "Start an installed application by name when the user asks to open or launch it. "
+             "For questions about which app is installed or what it does, use list_applications.",
              object_schema({"name": {"type": "string"}}, ["name"]), RISK_CHANGE, launch_application,
              summarize=lambda arguments: f"Start {arguments.get('name', '')}"),
         Tool("open_folder", "Show a folder, or a file selected inside its folder, in the file manager (Dolphin).",
-             object_schema({"path": {"type": "string"}}, ["path"]), RISK_CHANGE, open_folder,
+             object_schema({"path": {"type": "string", "description": "Use the absolute path exactly as provided. "
+                                      "A path starting with / is already rooted. Use ~ for the user's home."}}, ["path"]),
+             RISK_CHANGE, open_folder,
              summarize=lambda arguments: f"Show {arguments.get('path', '')} in the file manager"),
         Tool("open_terminal", "Open a terminal window in a folder for the user to work in.",
              object_schema({"folder": {"type": "string"}}), RISK_CHANGE,

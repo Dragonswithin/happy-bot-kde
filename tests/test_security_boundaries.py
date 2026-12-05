@@ -371,6 +371,7 @@ class SecurityBoundaries(unittest.TestCase):
 
         def page():
             response = io.BytesIO(b"%PDF-test")
+            response.geturl = lambda: "https://test.invalid/paper"
             response.headers = Message()
             response.headers["Content-Type"] = "application/pdf"
             return response

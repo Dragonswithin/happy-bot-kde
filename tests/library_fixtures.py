@@ -148,6 +148,7 @@ class FakeKiwix:
         if self.fail_after is not None:
             body, self.fail_after = body[:self.fail_after], None
         response = io.BytesIO(body)
+        response.headers = {"Content-Range": f"bytes {start}-{len(self.data) - 1}/{len(self.data)}"}
         response.status = 206 if start else 200
         return response
 

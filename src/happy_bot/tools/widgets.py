@@ -286,7 +286,8 @@ def widget_tools(local_only: bool = False) -> list[Tool]:
         Tool("add_widget", "Add a Plasma widget to a screen's desktop (default: the first screen) or a panel. For the "
              "weather widget give place (the user's town, with state or country when known) to set its location.",
              object_schema({
-                 "widget": {"type": "string", "description": "Plugin id from list_widgets, or a word such as weather"},
+                 "widget": {"type": "string", "description": "Plugin ID from list_widgets or the widget's full name "
+                            "(for example, 'Analog Clock'). Preserve qualifiers such as analog or digital."},
                  "screen": {"type": "integer", "description": "Screen number for the desktop, 0 is the first"},
                  "panel": {"type": "string", "description": "A panel id from list_panels, to add it there instead"},
                  "place": {"type": "string", "description": "Weather widget only: the town, e.g. \"Portland, OR\""},

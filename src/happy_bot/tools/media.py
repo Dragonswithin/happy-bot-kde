@@ -221,7 +221,7 @@ def set_app_volume(arguments: dict[str, Any]) -> str:
 
 def set_microphone_mute(arguments: dict[str, Any]) -> str:
     mute = arguments.get("mute")
-    if mute not in (True, False, "toggle"):
+    if not isinstance(mute, bool) and mute != "toggle":
         raise ToolFailure("'mute' must be true, false or \"toggle\"")
     if not shutil.which("wpctl"):
         raise ToolFailure("the 'wpctl' command is not installed")
@@ -360,7 +360,7 @@ def media_tools() -> list[Tool]:
              RISK_CHANGE, download_media, summarize=lambda a: f"Download {a.get('url', '?')}"),
         Tool("now_playing", "What each media player (including a connected phone) is playing: status, title, "
              "artist, album and position.", object_schema(), RISK_READ, now_playing,
-             summarize=lambda a: "Check what is playing"),
+             summarize=lambda a: "Check what is playing", allow_repeated_calls=True),
         Tool("seek_media", "Jump to a position in the playing track.",
              object_schema({"position_seconds": {"type": "number"}, "player": player}, ["position_seconds"]),
              RISK_CHANGE, seek_media, summarize=lambda a: f"Jump to {a.get('position_seconds', '?')} s"),
@@ -377,7 +377,9 @@ def media_tools() -> list[Tool]:
                             "mute": {"type": "boolean"}}, ["application"]),
              RISK_CHANGE, set_app_volume, summarize=lambda a: f"Change the volume of {a.get('application', '?')}"),
         Tool("set_microphone_mute", "Mute or unmute the microphone.",
-             object_schema({"mute": {"description": "true, false or \"toggle\""}}, ["mute"]),
+             object_schema({"mute": {"enum": [True, False, "toggle"],
+                                     "description": "Boolean true mutes and boolean false unmutes. "
+                                                    "Use the string \"toggle\" to reverse the current state."}}, ["mute"]),
              RISK_CHANGE, set_microphone_mute, summarize=lambda a: "Mute the microphone" if a.get("mute") is True
              else "Unmute the microphone" if a.get("mute") is False else "Toggle the microphone"),
     ]

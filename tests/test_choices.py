@@ -19,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: E402,F401  (must come before the package: private runtime dir)
 
 from happy_bot.agent_loop import run_turn  # noqa: E402
-from happy_bot.conversation import Message, TextDelta  # noqa: E402
+from happy_bot.ask_stream import _prepare_model_input  # noqa: E402
+from happy_bot.conversation import Message, TextDelta, ToolCall  # noqa: E402
 from happy_bot.tools import choices  # noqa: E402
 from happy_bot.tools.registry import ToolFailure, ToolRegistry  # noqa: E402
 from test_provider_and_agent_loop import ScriptedProvider, call  # noqa: E402
@@ -30,7 +31,7 @@ class ChoiceToolTests(unittest.TestCase):
         text = choices.ask_user({"question": "Which  edition?", "choices": ["Java | mods", "Bedrock", "Bedrock", " "]})
         self.assertEqual(choices.choices_card(text), {"kind": "choices", "question": "Which edition?",
                                                       "choices": ["Java / mods", "Bedrock"], "follow_up": False})
-        self.assertIn("Stop now", text)
+        self.assertIn("type their own reply", text)
 
     def test_suggestions_are_follow_ups(self) -> None:
         card = choices.choices_card(choices.suggest_next({"suggestions": ["Open Prism Launcher", "x" * 90]}))
@@ -48,6 +49,29 @@ class ChoiceToolTests(unittest.TestCase):
 
 
 class EndsTurnTests(unittest.TestCase):
+    def test_previous_buttons_are_proposals_and_the_new_user_message_is_preserved(self):
+        first = Message("user", "I have an outbound and a return booking.")
+        labels = ["Check calendar", "Create a booking", "Modify a booking", "Something else"]
+        question = "What would you like to do?"
+        args = {"question": question, "choices": labels}
+        prior = Message("assistant", "", (ToolCall("choose", "ask_user", args),))
+        legacy = f"Asked the user: {question}\nButtons: {' | '.join(labels)}\nStop now: await the next message."
+        shown = Message("tool", legacy, tool_call_id="choose")
+        for reply, marker in (("Ask which one I want to inspect and let me select it with a button.", "own words"),
+                              ("Check calendar", "matches one of these buttons"),
+                              ("The second one", "own words")):
+            history = [first, prior, shown, Message("user", reply)]
+            view = _prepare_model_input(history, {"base_url": "http://127.0.0.1"}, {})
+            self.assertEqual([view[0].text, view[-1].text], [first.text, reply])
+            self.assertIn(marker, view[-2].text)
+            self.assertNotIn("Stop now", view[-2].text)
+            self.assertEqual(choices.choices_card(view[-2].text)["choices"], labels)
+            self.assertEqual(history[-2].text, legacy)
+        # Only real choice-tool output receives this context, regardless of another tool's content.
+        other = Message("assistant", "", (ToolCall("choose", "read_text_file", {"path": "note.txt"}),))
+        history = [first, other, shown, Message("user", "The second one")]
+        self.assertIs(choices.history_with_choice_reply(history), history)
+
     def test_the_turn_stops_after_buttons_are_shown(self) -> None:
         provider = ScriptedProvider(
             [TextDelta("Two launchers fit. "), call("c1", "ask_user", question="Which edition?", choices=["Java", "Bedrock"])],

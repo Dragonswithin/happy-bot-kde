@@ -36,9 +36,9 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import mail_client, pim_accounts, pim_formats
+from .. import mail_client, mail_fields, pim_accounts, pim_formats
 from ..dav_client import DavClient, DavError
-from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
+from .registry import AssessedArguments, RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolResult, object_schema
 
 MAX_DAYS = 62
 Settings = Callable[[], dict[str, Any]]
@@ -64,21 +64,40 @@ def _when(value: Any, name: str) -> datetime.date | datetime.datetime:
     return moment if moment.tzinfo else moment.astimezone()
 
 
-def _shown(moment: datetime.date | datetime.datetime) -> str:
+def _shown(moment: datetime.date | datetime.datetime, *, year: bool = False) -> str:
+    date_format = "%a %-d %b %Y" if year else "%a %-d %b"
     if isinstance(moment, datetime.datetime):
-        return moment.astimezone().strftime("%a %-d %b %H:%M")
-    return moment.strftime("%a %-d %b")
+        return moment.astimezone().strftime(date_format + " %H:%M")
+    return moment.strftime(date_format)
 
 
-def _line(event: dict[str, Any]) -> str:
+def _line(event: dict[str, Any], *, for_user: bool = False) -> str:
+    span = _shown(event["start"], year=for_user)
     if event["all_day"]:
-        span = _shown(event["start"]) + " (all day)"
-    else:
+        end = event["end"]
+        if not isinstance(end, datetime.datetime) and (end - event["start"]).days > 1:
+            span += " through " + _shown(end - datetime.timedelta(days=1), year=for_user)
+        span += " (all day)"
+    elif isinstance(event["end"], datetime.datetime):
         end = event["end"].astimezone()
-        span = f"{_shown(event['start'])}–{end:%H:%M}" if end.date() == event["start"].astimezone().date() \
-            else f"{_shown(event['start'])} – {_shown(end)}"
+        span += f"–{end:%H:%M}" if end.date() == event["start"].astimezone().date() else " – " + _shown(end, year=for_user)
     where = f" at {event['location']}" if event["location"] else ""
-    return f"- {span}: {event['summary'] or '(no title)'}{where} [id {event_id(event)}]"
+    suffix = "" if for_user else f" [event id {event_id(event)}]"
+    return f"- {span}: {event['summary'] or '(no title)'}{where}{suffix}"
+
+
+def _event_result(action: str, event: dict[str, Any], arguments: dict[str, Any]) -> ToolResult:
+    model_text = action + " " + _line(event).removeprefix("- ")
+    user_text = action + " " + _line(event, for_user=True).removeprefix("- ")
+    if isinstance(arguments, AssessedArguments):
+        arguments.changed_event_id = event_id(event)
+        if getattr(arguments, "show_event_url", False):
+            parts = urllib.parse.urlsplit(event["href"])
+            if parts.scheme in ("http", "https") and parts.netloc and parts.username is None:
+                link = "\nCalDAV event URL: " + parts._replace(query="", fragment="").geturl()
+                user_text += link
+                model_text += link
+    return ToolResult(model_text, user_text)
 
 
 def event_id(event: dict[str, Any]) -> str:
@@ -120,19 +139,47 @@ def agenda(arguments: dict[str, Any], read_settings: Settings) -> str:
     return f"{span}: " + ("nothing in the calendar." if not found else "\n" + "\n".join(_line(event) for event in found))
 
 
+def _event_end(arguments: dict[str, Any], start: datetime.date, duration: datetime.timedelta | None = None):
+    """Translate a user's included calendar dates into iCalendar's exclusive DTEND.
+
+    Old callers may pass `end` as the raw boundary, including for an all-day event. New chat
+    schemas distinguish `last_day` from `end_time` so the model can copy the user's dates.
+    """
+    supplied = [key for key in ("last_day", "end_time", "end") if arguments.get(key)]
+    if len(supplied) > 1:
+        raise ToolFailure("Give one ending for the event.")
+    try:
+        if "last_day" in supplied:
+            last = _when(arguments["last_day"], "last_day")
+            if isinstance(start, datetime.datetime) or isinstance(last, datetime.datetime):
+                raise ToolFailure("For last_day, give dates without times for both start and last_day.")
+            if last < start:
+                raise ToolFailure("The last included day must be on or after the start date.")
+            end = last + datetime.timedelta(days=1)
+        elif supplied:
+            key = supplied[0]
+            end = _when(arguments[key], key)
+            if key == "end_time" and not isinstance(end, datetime.datetime):
+                raise ToolFailure("For an all-day event, use last_day for the final included date.")
+        elif duration is not None:
+            end = start + duration
+        elif isinstance(start, datetime.datetime):
+            end = start + datetime.timedelta(minutes=int(arguments.get("minutes") or 60))
+        else:
+            end = start + datetime.timedelta(days=1)
+    except OverflowError as error:
+        raise ToolFailure("The event's end is outside the supported calendar range.") from error
+    if type(start) is not type(end) or end <= start:
+        raise ToolFailure("The end must come after the start, and both must be dates or both times.")
+    return end
+
+
 def add_event(arguments: dict[str, Any], read_settings: Settings) -> str:
     title = " ".join(str(arguments.get("title") or "").split())
     if not title:
         raise ToolFailure("give the event a title")
     start = _when(arguments.get("start"), "start")
-    if arguments.get("end"):
-        end = _when(arguments["end"], "end")
-    elif isinstance(start, datetime.datetime):
-        end = start + datetime.timedelta(minutes=int(arguments.get("minutes") or 60))
-    else:
-        end = start + datetime.timedelta(days=1)
-    if type(start) is not type(end) or end <= start:
-        raise ToolFailure("the end must come after the start, and both be dates or both times")
+    end = _event_end(arguments, start)
     client, account = _dav(read_settings)
     calendar = account.get("default_calendar") or ""
     try:
@@ -144,7 +191,7 @@ def add_event(arguments: dict[str, Any], read_settings: Settings) -> str:
         raise ToolFailure(str(error) if isinstance(error, DavError) else "there is no calendar to add it to") from error
     event = {"summary": title, "location": str(arguments.get("location") or ""), "start": start, "end": end,
              "all_day": not isinstance(start, datetime.datetime), "href": href}
-    return "Added " + _line(event).removeprefix("- ")
+    return _event_result("Added", event, arguments)
 
 
 def _source(client: DavClient, href: str) -> tuple[str, str]:
@@ -165,9 +212,7 @@ def change_event(arguments: dict[str, Any], read_settings: Settings) -> str:
     if current is None:
         raise ToolFailure("that event could not be read")
     start = _when(arguments["start"], "start") if arguments.get("start") else current["start"]
-    end = _when(arguments["end"], "end") if arguments.get("end") else start + (current["end"] - current["start"])
-    if type(start) is not type(end) or end <= start:
-        raise ToolFailure("the end must come after the start, and both be dates or both times")
+    end = _event_end(arguments, start, current["end"] - current["start"])
     title = " ".join(str(arguments.get("title") or current["summary"]).split())
     location = str(arguments["location"]) if arguments.get("location") is not None else current["location"]
     _uid, updated = pim_formats.event_text(title, start, end, location, current["description"], current["uid"])
@@ -175,20 +220,24 @@ def change_event(arguments: dict[str, Any], read_settings: Settings) -> str:
         client.replace_event(href, updated, etag)
     except DavError as error:
         raise ToolFailure(str(error)) from error
-    return "Changed it to " + _line({"summary": title, "location": location, "start": start, "end": end,
-                                     "all_day": not isinstance(start, datetime.datetime), "href": href}).removeprefix("- ")
+    return _event_result("Changed it to", {"summary": title, "location": location, "start": start, "end": end,
+                                          "all_day": not isinstance(start, datetime.datetime), "href": href}, arguments)
 
 
 def delete_event(arguments: dict[str, Any], read_settings: Settings) -> str:
     client, account = _dav(read_settings)
     href = _event_url(arguments, account)
     text, etag = _source(client, href)
+    event = next(iter(pim_formats.events(text)), None)
+    receipt = ToolResult("Deleted the event.", "Deleted the event.") if event is None else ToolResult(
+        f"Deleted {event['summary']}.", "Deleted " + _line(event, for_user=True).removeprefix("- "))
     try:
         client.delete_event(href, etag)
     except DavError as error:
         raise ToolFailure(str(error)) from error
-    title = next(iter(pim_formats.events(text)), {}).get("summary", "the event")
-    return f"Deleted {title}."
+    if isinstance(arguments, AssessedArguments):
+        arguments.changed_event_id = event_id({"href": href})
+    return receipt
 
 
 def find_contact(arguments: dict[str, Any], read_settings: Settings) -> str:
@@ -216,29 +265,119 @@ def _mail(read_settings: Settings) -> dict[str, Any]:
     return (read_settings().get("pim") or {}).get("mail") or {}
 
 
-def list_mail(arguments: dict[str, Any], read_settings: Settings) -> str:
+def list_mail(arguments: dict[str, Any], read_settings: Settings) -> ToolResult:
+    if arguments.keys() - {"query", "words", "unread", "limit"}:
+        raise ToolFailure("To search mail, pass the search text as query. Omit it to list the inbox.")
+    # Older callers use words. Never silently turn a supplied search into an inbox listing.
+    terms = [arguments[key] for key in ("query", "words") if key in arguments]
+    if any(not isinstance(term, str) for term in terms):
+        raise ToolFailure("The mail search query must be text.")
+    queries = {term.strip() for term in terms if term.strip()}
+    if len(queries) > 1:
+        raise ToolFailure("Give one mail search query.")
+    query = next(iter(queries), "")
+    unread_only = arguments.get("unread", False)
+    if not isinstance(unread_only, bool):
+        raise ToolFailure("Use true or false for the unread filter.")
     limit = arguments.get("limit", 10)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= mail_client.MAX_LIST:
         raise ToolFailure(f"limit must be from 1 to {mail_client.MAX_LIST}")
     try:
-        found = mail_client.messages(_mail(read_settings), str(arguments.get("words") or ""),
-                                     arguments.get("unread") is True, limit)
+        found = mail_client.messages(_mail(read_settings), query, unread_only, limit)
     except mail_client.MailError as error:
         raise ToolFailure(str(error)) from error
+    scope_hint = ("Only unread messages were searched. For a general lookup, omit unread to include "
+                  "messages the user has already opened.")
+    if not found and unread_only:
+        summary = "No unread messages matched the search." if query else "There are no unread messages in the inbox."
+        return ToolResult(f"{summary} {scope_hint}", summary)
+    if not found and query:
+        return ToolResult("No matches for these terms together. Retry with just the most distinctive name or place.",
+                          "No messages matched the search.")
     if not found:
-        return "No messages match." if arguments.get("words") or arguments.get("unread") else "The inbox is empty."
-    return "\n".join(f"- {'(unread) ' if item['unread'] else ''}{item['date']} from {item['from']}: "
-                     f"{item['subject'] or '(no subject)'} [id {item['uid']}]" for item in found)
+        status = "The inbox is empty."
+        return ToolResult(status, status)
+    rows = ["In your mail app, search for the subject and match the sender and sent date. "
+            "Happy Bot uses the lookup references below for further reads."]
+    if unread_only:
+        rows.append(scope_hint)
+    matches = []
+    for number, item in enumerate(found, 1):
+        subject = item["subject"] or "(no subject)"
+        sender = item["from"] or "(sender missing)"
+        sent = item["date"] or "(date header missing)"
+        rows.append(f"Match {number}{' (unread)' if item['unread'] else ''}\n"
+                    f"Subject: {subject}\nFrom: {sender}\nEmail sent: {sent}\n"
+                    f"Happy Bot lookup for match {number}: [id {item['uid']}]")
+        if number <= 3:
+            matches.append(f"{subject[:160]} — {sender[:120]}, {sent[:64]}")
+    scope = " unread" if unread_only else ""
+    summary = f"Found {len(found)}{scope} message{'s' if len(found) != 1 else ''}."
+    return ToolResult("\n\n".join(rows), "\n".join([summary, *matches]))
 
 
-def read_mail(arguments: dict[str, Any], read_settings: Settings) -> str:
+def _read_mail_summary(message: dict[str, Any]) -> str:
+    """Describe the actual MIME inventory without quoting mail content or assistant lookup instructions."""
+    lines = [f"Read “{message['subject'][:160] or '(no subject)'}”."]
+    if message["from"]:
+        lines.append(f"From: {message['from'][:120]}")
+    if message["date"]:
+        lines.append(f"Email sent: {message['date'][:64]}")
+    files = message["file_statuses"]
+    inline = message["inline_file_count"]
+    if not message["inventory_complete"]:
+        lines.append("Attachment inventory incomplete. The message is damaged.")
+    elif not files:
+        lines.append("No files are attached to this message.")
+    if files:
+        count = len(files) - inline
+        heading = "Attachments" if message["inventory_complete"] else "Attachments identified"
+        lines.append(f"{heading}: {count}." + (f" Inline files: {inline}." if inline else ""))
+        for file in sorted(files, key=lambda f: f["inline"])[:3]:
+            prefix = "Inline file " if file["inline"] else ""
+            lines.append(f"{prefix}{file['name']} — {file['status']}.")
+        if len(files) > 3:
+            lines.append(f"{len(files) - 3} more in the email.")
+        lines.append("No local copy was saved.")
+    return "\n".join(lines)
+
+
+def read_mail(arguments: dict[str, Any], read_settings: Settings) -> ToolResult:
     try:
-        message = mail_client.read(_mail(read_settings), str(arguments.get("id") or ""))
+        account = _mail(read_settings)
+        uid = str(arguments.get("id") or "")
+        evidence = None
+        if isinstance(arguments, AssessedArguments):
+            evidence = []
+            arguments.mail_evidence = (mail_fields.account_key(account), evidence)
+        if "attachment" in arguments or "offset" in arguments:
+            index, offset = arguments.get("attachment"), arguments.get("offset", 0)
+            if type(index) is not int or index < 1 or type(offset) is not int or not 0 <= offset <= 5_000_000:
+                raise ToolFailure("Give a positive attachment number and a character offset from 0 to 5000000.")
+            return ToolResult(*mail_client.attachment_read(account, uid, index, offset, evidence=evidence))
+        message = mail_client.read(account, uid, preview_attachments=True, evidence=evidence)
     except mail_client.MailError as error:
         raise ToolFailure(str(error)) from error
-    attached = f"\nAttachments: {', '.join(message['attachments'])}" if message["attachments"] else ""
-    return (f"From: {message['from']}\nTo: {message['to']}" + (f"\nCc: {message['cc']}" if message["cc"] else "")
-            + f"\nDate: {message['date']}\nSubject: {message['subject']}{attached}\n\n{message['text']}")
+    files = message["attachment_inventory"]
+    if not message["inventory_complete"]:
+        inventory = "\n".join(["Attachment inventory incomplete. The message's MIME structure is damaged.",
+                               f"Files identified: {len(files)}", *files])
+    elif files:
+        inline = message["inline_file_count"]
+        count = f"Attachments: {len(files) - inline}" + (f"\nInline files: {inline}" if inline else "")
+        inventory = "\n".join([count, *files])
+    else:
+        inventory = "Attachments: none. No files are attached to this message."
+    source = mail_client.mailbox_reference(uid, message["subject"], message["from"], message["date"], has_files=bool(files))
+    envelope = inventory + "\n\n" + source
+    body = f"Message body:\n{message['text']}"
+    if evidence is not None and message["inventory_complete"]:
+        arguments.mail_envelope = envelope  # Generated only from the MIME inventory and envelope headers.
+        if len(files) == message["inline_file_count"]:
+            evidence.append(body)
+    headers = f"To: {message['to']}" + (f"\nCc: {message['cc']}" if message["cc"] else "")
+    return ToolResult("\n\n".join([envelope, headers, *message["attachment_previews"], body]),
+                      _read_mail_summary(message))
 
 
 def _addresses(value: Any, name: str) -> list[str]:
@@ -333,19 +472,24 @@ def pim_tools(read_settings: Settings | None) -> list[Tool]:
     settings = read_settings() or {}
     tools: list[Tool] = []
     when = {"type": "string", "description": "ISO date or date and time, such as 2026-12-03 or 2026-12-03T12:00"}
-    event_id = {"type": "string", "description": "The event's id from agenda"}
+    last_day = {"type": "string", "description": "All-day events only. Final included date (YYYY-MM-DD), such as a trip's return date."}
+    end_time = {"type": "string", "description": "Timed events only. Date and time the event finishes, such as 2026-12-03T13:00."}
+    event_id = {"type": "string", "description": "Individual event resource path from agenda or a successful add/change result."}
     if pim_accounts.dav_ready(settings):
         tools += [
-            Tool("agenda", "The user's calendar: events from a day (default today) for some days, each with its id.",
+            Tool("agenda", "The user's calendar: events from a day (default today) for some days, each with its individual event id.",
                  object_schema({"start": when, "days": {"type": "integer", "description": f"Default 1, at most {MAX_DAYS}"}}, []),
                  RISK_READ, lambda a: agenda(a, read_settings), summarize=lambda a: "Look at the calendar"),
-            Tool("add_event", "Add an event to the user's calendar. Give an end or minutes (default 60) for a timed "
-                 "event; a date alone makes an all-day event.",
-                 object_schema({"title": {"type": "string"}, "start": when, "end": when, "minutes": {"type": "integer"},
+            Tool("add_event", "Add a calendar event. For an all-day trip or date range, copy the first date into start "
+                 "and the final date into last_day. Both are included. For one day, give only start. "
+                 "For timed events give a start time and end_time or minutes (default 60).",
+                 object_schema({"title": {"type": "string"}, "start": when, "last_day": last_day,
+                                "end_time": end_time, "minutes": {"type": "integer"},
                                 "location": {"type": "string"}, "notes": {"type": "string"}}, ["title", "start"]),
                  RISK_CHANGE, lambda a: add_event(a, read_settings), summarize=lambda a: f"Add {a.get('title', '')} to the calendar"),
-            Tool("change_event", "Change a single event's title, time or place (not a repeating one).",
-                 object_schema({"id": event_id, "title": {"type": "string"}, "start": when, "end": when,
+            Tool("change_event", "Change a single non-repeating event's title, time or place. For an all-day event, "
+                 "last_day is the final included date. Moving only the start preserves the duration.",
+                 object_schema({"id": event_id, "title": {"type": "string"}, "start": when, "last_day": last_day, "end_time": end_time,
                                 "location": {"type": "string"}}, ["id"]),
                  RISK_DANGER, lambda a: change_event(a, read_settings), summarize=lambda a: "Change a calendar event"),
             Tool("delete_event", "Delete a single event from the calendar (not a repeating one).",
@@ -357,13 +501,19 @@ def pim_tools(read_settings: Settings | None) -> list[Tool]:
         ]
     if pim_accounts.mail_ready(settings):
         tools += [
-            Tool("list_mail", "The user's newest mail, or only unread, or messages containing words; each with its id. "
-                 "Does not mark anything read.",
-                 object_schema({"unread": {"type": "boolean"}, "words": {"type": "string"},
+            Tool("list_mail", "Search the user's mail or list recent or unread messages. Start with a distinctive name or place. "
+                 "Give the subject and sender as the user's source. Use a match's internal ID yourself to read its details.",
+                 object_schema({"unread": {"type": "boolean", "description": "Omit for a general search of read and unread mail. Set true only when the user asks for unread messages."},
+                                "query": {"type": "string", "description": "Mail search terms, such as a place or sender"},
                                 "limit": {"type": "integer", "description": "Default 10"}}, []),
                  RISK_READ, lambda a: list_mail(a, read_settings), summarize=lambda a: "Look at the mail"),
-            Tool("read_mail", "Read one message by its id from list_mail. Does not mark it read.",
-                 object_schema({"id": {"type": "string"}}, ["id"]), RISK_READ, lambda a: read_mail(a, read_settings),
+            Tool("read_mail", "Read a message without marking it read. The attachment inventory shows which files actually arrived. "
+                 "If a file mentioned in the body is missing, say so. Read a numbered mailbox attachment for more text or OCR. "
+                 "Attribute dates, times and places to the item the source labels. Say when a requested detail is unspecified.",
+                 object_schema({"id": {"type": "string", "description": "Mailbox message ID from list_mail"},
+                                "attachment": {"type": "integer", "minimum": 1, "description": "Number in this message's attachment inventory"},
+                                "offset": {"type": "integer", "description": "Character offset to continue an attachment"}},
+                               ["id"]), RISK_READ, lambda a: read_mail(a, read_settings),
                  summarize=lambda a: "Read a message"),
         ]
         if settings["pim"]["mail"].get("read_only"):

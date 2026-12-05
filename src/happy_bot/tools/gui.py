@@ -35,6 +35,7 @@ closed or were retitled as a result (a Save dialog, for example).
 
 from __future__ import annotations
 
+from dataclasses import replace
 import re
 import time
 from typing import Any
@@ -42,7 +43,7 @@ from typing import Any
 from .. import accessibility, input_portal, kwin_bridge
 from ..shell_risk import classify_command
 from . import windows
-from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
+from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolRegistry, object_schema
 
 MAX_LISTED = 150
 MAX_QUERY_MATCHES = 60
@@ -59,18 +60,95 @@ FOCUS_SETTLE_SECONDS = 0.25
 PRESS_SETTLE_SECONDS = 0.6
 
 
-def _target(arguments: dict[str, Any]) -> dict[str, Any]:
+_QUOTED = re.compile(r'''"([^"\n]+)"|“([^”\n]+)”|‘([^’\n]+)’|(?<!\w)'([^'\n]+)'(?!\w)''')
+# Match the whole request. Extra instructions, past/future tense and questions about
+# documentation belong to the normal assistant; they do not authorize an automatic read.
+_FIELD = r"(?:status(?: message)?|stage|phase|step|progress|percentage|value|error(?: message)?|warning|message|text|contents?)"
+_READ_REQUESTS = tuple(re.compile(shape, re.I) for shape in (
+    rf"(?:what|which) {_FIELD} has (.+?) reached",
+    rf"(?:what|which) {_FIELD} is (.+?) (?:at|in|on)",
+    r"what does (.+?) (?:say|show|display)",
+    r"(?:what|waht|which) (?:(?:date|time|number|file|input) )?format does (.+?) (?:expect|require|accept)",
+    r"what is (.+?) (?:saying|showing|displaying)",
+    rf"what(?: is|['’]s) (?:the )?{_FIELD} (?:of|in|on|from) (.+?)",
+    rf"what(?: is|['’]s) (.+?)['’]s {_FIELD}",
+    r"what(?: is|['’]s) (?:shown |displayed |written )?in (.+?)",
+    rf"(?:read|check|inspect|show me|tell me) (?:the )?{_FIELD} (?:in|of|on|from) (.+?)",
+    r"(?:read|inspect) (.+?)",
+))
+_WINDOW_TITLE = re.compile(r"(?:(?:my|the|our) +)?(?:(.+?) +(?:window|dialog)|(?:window|dialog)"
+                           r"(?: +(?:called|named|titled))? +(.+))", re.I)
+
+
+def named_read_target(message: str) -> str:
+    """Extract the title only from an explicit, present-tense request about a single named window."""
+    text = message.strip().rstrip(".?!").strip()
+    if not text.isprintable() or len(text) > 300:
+        return ""
+    text = re.sub(r"^(?:i (?:could use|need|would like) your help(?: here| with this)?|"
+                  r"here['’]s what i['’]d like help with)\. +", "", text, flags=re.I)
+    text = re.sub(r"^(?:please +)?(?:(?:can|could|would) you +)?(?:tell me +(?=what|which))?", "", text, flags=re.I)
+    for pattern in _READ_REQUESTS:
+        read = pattern.fullmatch(text)
+        if read:
+            break
+    if not read or not (subject := _WINDOW_TITLE.fullmatch(read[1])):
+        return ""
+    title = subject[1] or subject[2]
+    if quoted := _QUOTED.fullmatch(title):
+        title = next(group for group in quoted.groups() if group is not None).strip()
+    else:
+        # Unquoted titles precede the noun. Avoid indefinite/generic targets, compound
+        # requests, and treating another piece of an instruction as somebody's title.
+        if (not subject[1] or not re.fullmatch(r"[\w][\w ’'.&-]{0,79}", title)
+                or re.search(r"\b(?:a|an|any|my|the|our|your|this|that|other|another|and|or|then|"
+                             r"current|active|focused|foreground|selected|visible|open|modal|window|dialog|"
+                             r"in|from|on|change|delete|close|click|press|read|inspect|check|show)\b", title, re.I)):
+            return ""
+    # "current" is KWin's selector for whichever application has focus, even in quotes.
+    return title if 0 < len(title) <= 100 and title.casefold() != "current" else ""
+
+
+def scoped_window_reads(registry: ToolRegistry, title: str) -> ToolRegistry:
+    """Offer only the reads for this question. Preserve the underlying private tools and permission policy."""
+    tools = []
+    for name in ("ask_user", "suggest_next", "ui_snapshot", "ui_get_text"):
+        tool = registry.get(name)
+        if not tool or tool.source != "builtin" or tool.risk != RISK_READ or tool.classify is not None:
+            continue
+        if name in ("ask_user", "suggest_next"):
+            tools.append(tool)
+            continue
+        if not tool.private:
+            continue
+
+        def check(args, previous=tool.precheck):
+            if args.get("window") != title:
+                raise ToolFailure(f'This request is about "{title}". Use that title as the window selector.')
+            if previous:
+                previous(args)
+
+        props = {**tool.parameters["properties"], "window": {"type": "string", "enum": [title]}}
+        required = list(dict.fromkeys([*tool.parameters["required"], "window"]))
+        params = {**tool.parameters, "properties": props, "required": required}
+        tools.append(replace(tool, parameters=params, precheck=check,
+                             summarize=lambda args: f'Read the interface in "{title}"'))
+    return ToolRegistry(tools)
+
+
+def _target(arguments: dict[str, Any], *, inspect=False) -> dict[str, Any]:
     """The window the call is about, as described by KWin (id, title, app, pid)."""
-    return windows.describe_window(arguments.get("window") or "current")
+    return windows.describe_window(arguments.get("window") or "current", inspect=inspect)
 
 
 def is_terminal(window: dict[str, Any]) -> bool:
     return bool(_TERMINAL_APP.search(str(window.get("app", "")).lower()))
 
 
-def _snapshot(window: dict[str, Any]) -> accessibility.Snapshot:
+def _snapshot(window: dict[str, Any], selector: str = "") -> accessibility.Snapshot:
     try:
-        return accessibility.take_snapshot(int(window["pid"]), window["title"])
+        return accessibility.take_snapshot(int(window["pid"]), window["title"], window_id=window["id"],
+                                           require_title=bool(selector.strip() and selector.strip() != "current"))
     except accessibility.AccessibilityUnavailable as error:
         raise ToolFailure(str(error)) from error
 
@@ -81,14 +159,14 @@ def _resolve(arguments: dict[str, Any], actionable: bool) -> tuple[dict[str, Any
     if not isinstance(wanted, str) or not wanted.strip():
         raise ToolFailure("'element' is required: a ref such as e12 from ui_snapshot, or the control's label")
     wanted = wanted.strip()
-    window = _target(arguments)
+    window = _target(arguments, inspect=not actionable)
     if accessibility.REF_PATTERN.match(wanted):
         snapshot = accessibility.last_snapshot(int(window["pid"]))
-        element = snapshot.by_ref(wanted) if snapshot else None
+        element = snapshot.by_ref(wanted) if snapshot and snapshot.window_id == window["id"] else None
         if element is None:
             raise ToolFailure(f"{wanted} is not from a current snapshot of this window. Call ui_snapshot again.")
         return window, element
-    matches = accessibility.find_elements(_snapshot(window), wanted, actionable_only=actionable)
+    matches = accessibility.find_elements(_snapshot(window, arguments.get("window") or ""), wanted, actionable_only=actionable)
     if not matches:
         raise ToolFailure(f"no control labelled '{wanted}' in \"{window['title']}\". Call ui_snapshot to see what is there.")
     if len(matches) > 1:
@@ -108,11 +186,12 @@ def _guard(action, element: accessibility.Element):
 
 
 def ui_snapshot(arguments: dict[str, Any]) -> str:
-    window = _target(arguments)
-    snapshot = _snapshot(window)
+    window = _target(arguments, inspect=True)
+    selector = str(arguments.get("window") or "current").strip()
+    snapshot = _snapshot(window, selector)
     query = str(arguments.get("query") or "").strip()
     if query:
-        chosen = accessibility.find_elements(snapshot, query)[:MAX_QUERY_MATCHES]
+        chosen = accessibility.find_elements(snapshot, query, visible_details=True)[:MAX_QUERY_MATCHES]
         note = f"{len(chosen)} control(s) matching '{query}'"
     else:
         chosen = [element for element in snapshot.elements if element.showing][:MAX_LISTED]
@@ -121,6 +200,8 @@ def ui_snapshot(arguments: dict[str, Any]) -> str:
         if hidden:
             note += f"; {hidden} more are not on screen (mostly menu entries). Pass query to find one, e.g. query='save'"
     lines = [f"Window \"{snapshot.title}\" ({snapshot.application}), id {window['id']}: {note}."]
+    if selector in ("", "current"):
+        lines.append(windows.FOCUSED_WINDOW_HINT)
     lines += [element.line() for element in chosen]
     if snapshot.truncated:
         lines.append("[the window has more controls than could be read]")
@@ -248,14 +329,17 @@ def type_text(arguments: dict[str, Any]) -> str:
 
 
 def gui_tools() -> list[Tool]:
-    window = {"type": "string", "description": "'current' (default), a window id, or part of an app name or title"}
+    window = {"type": "string", "description": "The window title or app name from the user's request, or its KWin ID. "
+              "Use 'current' for an unnamed focused window."}
     element = {"type": "string", "description": "A ref such as e12 from ui_snapshot, or the control's visible label"}
     return [
-        Tool("ui_snapshot", "List the controls of an application window (buttons, menus, text fields, tabs, list "
-             "items) with a ref for each. Use this before pressing or typing, and again after the window changes.",
+        Tool("ui_snapshot", "Inspect a named on-screen window or dialog, including its prompts, expected input "
+             "formats, status, progress, errors, and labeled controls. Supply its title or window ID. Use the returned refs to read full text "
+             "or act on a control, and snapshot again after a change.",
              object_schema({"window": window, "query": {
-                 "type": "string", "description": "Only controls whose label matches, including ones not on screen"}}),
-             RISK_READ, ui_snapshot, private=True),
+                 "type": "string", "description": "Find controls by label (including hidden controls), or by a "
+                 "visible role or displayed value such as 'status bar' or '50%'."}}),
+             RISK_READ, ui_snapshot, private=True, allow_repeated_calls=True),
         Tool("ui_press", "Press a button, menu entry, tab, link, check box or list item in a window.",
              object_schema({"element": element, "window": window}, ["element"]), RISK_CHANGE, ui_press,
              classify=classify_press, summarize=lambda a: f"Press \"{a.get('element', '')}\""),
@@ -264,13 +348,14 @@ def gui_tools() -> list[Tool]:
              RISK_CHANGE, ui_set_text,
              summarize=lambda a: f"Set text of \"{a.get('element', '')}\" ({len(str(a.get('text', '')))} characters)"),
         Tool("ui_get_text", "Read the full text of a field, editor, label or other control.",
-             object_schema({"element": element, "window": window}, ["element"]), RISK_READ, ui_get_text, private=True),
+             object_schema({"element": element, "window": window}, ["element"]), RISK_READ, ui_get_text,
+             private=True, allow_repeated_calls=True),
         Tool("press_keys", "Press keys in a window, as on the keyboard: a shortcut such as 'ctrl+s', or 'Return', "
              "'Tab', 'Escape', 'alt+F4'. Several are pressed in order.",
              object_schema({"keys": {"type": "array", "items": {"type": "string"}}, "window": window}, ["keys"]),
              RISK_CHANGE, press_keys, classify=classify_keys, summarize=lambda a: f"Press keys {a.get('keys', '')}"),
-        Tool("type_text", "Type text at the cursor of a window, as on the keyboard. Prefer ui_set_text for a field "
-             "you can name; use this when a control accepts only real typing.",
+        Tool("type_text", "Type text at the cursor of an existing window. Pass the requested window title and "
+             "call this directly; it brings the target into focus. Prefer ui_set_text for a named field.",
              object_schema({"text": {"type": "string"}, "window": window}, ["text"]), RISK_CHANGE, type_text,
              classify=classify_type, summarize=lambda a: f"Type {len(str(a.get('text', '')))} characters"),
     ]

@@ -172,6 +172,11 @@ Item {
     property bool needsSetup: false
     property string status: "starting"
     property string statusText: i18n("Starting")
+    property string activityDetail: ""
+    property string activityModel: ""
+    property double activitySince: 0
+    property string toolActivity: ""
+    property string toolDetail: ""
     property bool busy: false
     property string conversationId: ""
     property string conversationTitle: ""
@@ -367,7 +372,10 @@ Item {
         onTriggered: session.refreshStatus()
     }
 
-    function setStatus(status, summary) {
+    function setStatus(status, summary, detail = "") {
+        if (summary !== session.statusText || detail !== session.activityDetail)
+            session.activitySince = Date.now();
+        session.activityDetail = detail;
         session.status = status;
         session.statusText = summary;
     }
@@ -391,10 +399,11 @@ Item {
     }
 
     /** Records a tool result. An approval card keeps the user's answer as its outcome. */
-    function setEntryStage(callId, stage, card) {
+    function setEntryStage(callId, stage, card, resultText) {
         const index = findEntry("callId", callId);
         if (index >= 0 && session.entries.get(index).kind === "tool") {
             session.entries.setProperty(index, "stage", stage);
+            session.entries.setProperty(index, "detail", resultText || "");
             if (card) {
                 session.entries.setProperty(index, "card", JSON.stringify(card));
             }
@@ -436,9 +445,9 @@ Item {
                 session.chatModel = "";
             }
             if (!session.contextUsage) session.refreshContextUsage();
-            session.setStatus("idle", i18n("Ready"));
+            if (!session.busy) session.setStatus("idle", i18n("Ready"));
         }, function(data) {
-            session.setStatus("offline", data.error || i18n("The assistant is not running"));
+            if (!session.busy) session.setStatus("offline", data.error || i18n("The assistant is not running"));
         });
     }
 
@@ -1092,7 +1101,9 @@ Item {
         ++session.contextRevision;
         session.busy = true;
         if (!session.conversationId) session.conversationCreatedAt = Date.now() / 1000;
-        setStatus("thinking", i18n("Thinking"));
+        session.activityModel = "";
+        session.toolActivity = "";
+        setStatus("thinking", i18n("Preparing"), i18n("Sending your request to Happy Bot."));
         appendEntry("user", text);
         const body = { message: text, conversation_id: session.conversationId, model: session.chatModel,
                        attachments: session.sentFiles.map(item => item.path),
@@ -1193,6 +1204,34 @@ Item {
         return name.replace("__", ": ").replace(/_/g, " ");
     }
 
+    function compactToolActivity(event) {
+        switch (event.name) {
+        case "get_volume": return i18n("Checking volume");
+        case "current_time": return i18n("Checking time");
+        case "list_mail": return i18n("Searching mail");
+        case "read_mail": return i18n("Reading mail");
+        case "clipboard_text": return i18n("Reading clipboard");
+        case "find_files": return i18n("Searching files");
+        case "search_project": return i18n("Searching project");
+        case "research_web": return i18n("Researching web");
+        case "read_page":
+        case "read_web_page": return i18n("Reading page");
+        case "agenda": return i18n("Checking calendar");
+        case "launch_application": return i18n("Opening app");
+        case "run_command":
+        case "run_in_terminal": return i18n("Running command");
+        case "read_text_file": return i18n("Reading file");
+        case "list_todos": return i18n("Checking tasks");
+        case "add_todo": return i18n("Adding task");
+        case "calculate": return i18n("Calculating");
+        case "delegate_to_model": return i18n("Switching model");
+        }
+        if ((event.summary || "").startsWith("Searched the web")) return i18n("Searching web");
+        if ((event.summary || "").startsWith("Searched your files")) return i18n("Searching files");
+        if (/(^|__)read_pdf$/.test(event.name)) return i18n("Reading PDF");
+        return i18n("Using tool");
+    }
+
     function applyEvent(event) {
         const last = session.entries.count - 1;
         switch (event.type) {
@@ -1200,6 +1239,8 @@ Item {
             appendEntry("user", event.text);
             break;
         case "start":
+            session.activityModel = event.model || "";
+            setStatus("thinking", i18n("Waiting"), i18n("Waiting for %1 to respond.", session.activityModel));
             if (event.title) session.conversationTitle = event.title;
             session.conversationId = event.conversation_id;
             session.conversationCreatedAt = Number(event.created || session.conversationCreatedAt);
@@ -1209,10 +1250,13 @@ Item {
             session.contextUsage = event;
             break;
         case "thinking":
-            setStatus("thinking", i18n("Thinking"));
+            if (session.statusText === i18n("Processing"))
+                setStatus("thinking", i18n("Reviewing result"), i18n("%1 is working with the tool result.", session.activityModel));
+            else
+                setStatus("thinking", i18n("Deciding"), i18n("%1 is working out its next step.", session.activityModel));
             break;
         case "text_delta":
-            setStatus("thinking", i18n("Answering"));
+            setStatus("thinking", i18n("Answering"), i18n("%1 is writing the reply.", session.activityModel));
             if (last >= 0 && session.entries.get(last).kind === "assistant") {
                 session.entries.setProperty(last, "text", session.entries.get(last).text + event.text);
             } else {
@@ -1220,22 +1264,27 @@ Item {
             }
             break;
         case "tool_call":
-            setStatus("thinking", i18n("Using %1", toolLabel(event.name)));
+            session.toolActivity = compactToolActivity(event);
+            session.toolDetail = i18n("Tool: %1", toolLabel(event.name));
+            setStatus("thinking", session.toolActivity, session.toolDetail);
             appendEntry("tool", event.summary && event.summary !== event.name
                 ? event.summary : toolLabel(event.name), "running", event.id);
             break;
         case "tool_progress": {
             const step = findEntry("callId", event.id);
             if (step >= 0) {
+                if (event.text) session.activityDetail = event.text;
                 session.entries.setProperty(step, "progress", event.text || "");
             }
             break;
         }
         case "tool_result":
-            setEntryStage(event.id, event.ok ? "ok" : "failed", event.card || null);
+            setStatus("thinking", i18n("Processing"), i18n("Received the result from %1.", toolLabel(event.name || "")));
+            setEntryStage(event.id, event.ok ? "ok" : "failed", event.card || null,
+                event.show_text === true ? event.text : "");
             break;
         case "approval_required": {
-            setStatus("thinking", i18n("Waiting for your approval"));
+            setStatus("thinking", i18n("Needs approval"), event.summary || i18n("Waiting for your decision."));
             session.pendingApprovals += 1;
             const step = findEntry("callId", event.call_id);
             if (step >= 0) {
@@ -1258,7 +1307,10 @@ Item {
                     session.entries.setProperty(card, "stage", event.decision);
                 }
             }
-            setStatus("thinking", i18n("Working"));
+            if (event.decision === "allow")
+                setStatus("thinking", session.toolActivity, session.toolDetail);
+            else
+                setStatus("thinking", i18n("Processing"), i18n("Handling your decision."));
             break;
         }
         case "done": {
@@ -1286,6 +1338,10 @@ Item {
             break;
         }
         case "notice":
+            if (event.next_model) {
+                session.activityModel = event.next_model;
+                setStatus("thinking", i18n("Switching model"), i18n("Passing your request to %1.", event.next_model));
+            }
             appendEntry("notice", event.message || "");
             break;
         case "error":

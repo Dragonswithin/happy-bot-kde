@@ -31,21 +31,30 @@ from .registry import RISK_CHANGE, Tool, ToolFailure, object_schema
 
 LAYOUTS = ("left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right",
            "maximize", "center", "restore")
+FOCUSED_WINDOW_HINT = ("This is the focused window. If the user named a different window or dialog, "
+                       "pass that name to ui_snapshot to read it without switching focus.")
 
 _FIND_JS = kwin_bridge.WINDOW_FIELDS_JS + kwin_bridge.CURRENT_WINDOW_JS + """
 function find(query) {
-    var all = workspace.windowList().filter(function (w) { return w.normalWindow; });
+    var all = workspace.windowList().filter(selectable);
     // Ids are accepted with or without their surrounding braces.
     var bare = String(query).replace(/[{}]/g, "").toLowerCase();
     var byId = all.filter(function (w) { return String(w.internalId).replace(/[{}]/g, "").toLowerCase() === bare; });
     if (byId.length) { return byId; }
     var text = String(query).toLowerCase();
+    if (args.inspect) {
+        var exactTitle = all.filter(function (w) { return String(w.caption).toLowerCase() === text; });
+        if (exactTitle.length) { return exactTitle; }
+    }
     var exactApp = all.filter(function (w) { return String(w.resourceClass).toLowerCase() === text; });
     if (exactApp.length === 1) { return exactApp; }
     return all.filter(function (w) {
         return String(w.resourceClass).toLowerCase().indexOf(text) >= 0
             || String(w.caption).toLowerCase().indexOf(text) >= 0;
     });
+}
+function selectable(w) {
+    return !w.deleted && (w.normalWindow || (args.inspect && w.dialog));
 }
 // Dialogs are not "normal" windows, so ids are also looked up among all windows.
 function findAny(query) {
@@ -67,8 +76,8 @@ var args = %s;
 var found = (args.window === "" || args.window === "current")
     ? (currentWindow() ? [currentWindow()] : []) : findAny(args.window);
 if (found.length !== 1) {
-    return { matched: found.length, candidates: (found.length ? found : workspace.windowList().filter(
-        function (w) { return w.normalWindow; })).map(describe) };
+    var candidates = !found.length && !args.inspect ? workspace.windowList().filter(selectable) : found;
+    return { matched: found.length, candidates: candidates.map(describe) };
 }
 var w = found[0];
 """
@@ -133,19 +142,23 @@ def _describe(window: dict[str, Any]) -> str:
             f"{window['width']}x{window['height']} at {window['x']},{window['y']} on {window['screen']}")
 
 
-def _run(arguments: dict[str, Any], action_js: str) -> dict[str, Any]:
+def _run(arguments: dict[str, Any], action_js: str, *, inspect=False) -> dict[str, Any]:
     """Find the one window ``arguments['window']`` names and run ``action_js`` on it."""
     target = arguments.get("window", "current")
     if not isinstance(target, str) or not target.strip():
         target = "current"
-    payload = {**arguments, "window": target.strip()}
+    payload = {**arguments, "window": target.strip(), "inspect": inspect}
     try:
         result = kwin_bridge.shared().run(_FIND_JS % json.dumps(payload) + action_js)
     except (kwin_bridge.KWinUnavailable, kwin_bridge.KWinScriptError) as error:
         raise ToolFailure(str(error)) from error
     if "matched" in result:
+        if inspect and not result["matched"]:
+            raise ToolFailure(f"no window matches '{target}'. Check the window title.")
         listing = "\n".join(_describe(window) for window in result["candidates"]) or "(no windows are open)"
         problem = "no window matches" if result["matched"] == 0 else f"{result['matched']} windows match"
+        if inspect:
+            raise ToolFailure(f"{problem} '{target}'. Ask which window to read, using its full title or id:\n{listing}")
         raise ToolFailure(f"{problem} '{target}'. Use an id from this list:\n{listing}")
     if result.get("error"):
         extra = f" Screens: {', '.join(result['screens'])}." if result.get("screens") else ""
@@ -179,9 +192,9 @@ def windows_of_process(pid: int) -> list[dict[str, Any]]:
         return []
 
 
-def describe_window(window: str) -> dict[str, Any]:
+def describe_window(window: str, *, inspect=False) -> dict[str, Any]:
     """KWin's description (id, title, app, pid, geometry, active) of the one window ``window`` names."""
-    return _run({"window": window}, "return { window: describe(w) };")["window"]
+    return _run({"window": window}, "return { window: describe(w) };", inspect=inspect)["window"]
 
 
 def _remember_place(arguments: dict[str, Any], verb: str) -> None:
@@ -237,8 +250,8 @@ def set_window_state(arguments: dict[str, Any]) -> str:
 
 
 def window_tools() -> list[Tool]:
-    window = {"type": "string", "description": "'current' (default) for the window the user is working in, a window "
-              "id from list_windows, or part of the application name or title"}
+    window = {"type": "string", "description": "Pass the requested application or window title, or its ID from "
+              "list_windows. Use 'current' only when the user refers to the active window."}
 
     def tool(name: str, description: str, properties: dict[str, Any], handler, verb: str) -> Tool:
         return Tool(name, description, object_schema({"window": window, **properties},
@@ -249,13 +262,14 @@ def window_tools() -> list[Tool]:
         tool("focus_window", "Bring a window to the front and give it keyboard focus.", {}, focus_window, "Focus"),
         tool("close_window", "Ask a window to close, as if its close button were clicked.", {}, close_window, "Close"),
         tool("arrange_window", "Place a window in a standard position on its screen: a half, a quarter, maximized, "
-             "centered, or restored. To put two windows side by side, call this once for each.",
+             "centered, or restored. For fullscreen use set_window_state. To put two windows side by side, call this once for each.",
              {"layout": {"type": "string", "enum": list(LAYOUTS)},
               "screen": {"type": "string", "description": "Screen name from list_windows; default is the window's own"}},
              arrange_window, "Arrange"),
         tool("move_resize_window", "Set a window's exact position and size in pixels. Omitted values stay as they are.",
              {name: {"type": "integer"} for name in ("x", "y", "width", "height")}, move_resize_window, "Move"),
-        tool("set_window_state", "Minimize or restore a window, toggle fullscreen or keep-above, or send it to a "
+        tool("set_window_state", "Enter or exit fullscreen (fullscreen: true or false), minimize or restore a window, "
+             "set keep-above, or send it to a "
              "virtual desktop (numbered from 1).",
              {"minimized": {"type": "boolean"}, "fullscreen": {"type": "boolean"}, "keep_above": {"type": "boolean"},
               "desktop": {"type": "integer"}}, set_window_state, "Change"),

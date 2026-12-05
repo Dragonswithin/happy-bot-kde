@@ -67,6 +67,7 @@ while the user is busy in the terminal.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import shlex
 from pathlib import Path
@@ -81,7 +82,8 @@ from ..desktop_context import run_command as run_program
 from ..runtime_paths import ensure_runtime_root
 from ..shell_risk import classify_command, needs_password, raises_privileges
 from .. import tool_storage
-from .registry import RISK_CHANGE, Tool, ToolFailure, cancel_requested, object_schema, report_progress
+from .project_workspace import current_chat, project_path
+from .registry import RISK_CHANGE, Tool, ToolFailure, ToolResult, cancel_requested, object_schema, report_progress
 from .terminal_text import clean, keep_head_and_tail
 
 DEFAULT_TIMEOUT_SECONDS = 60
@@ -109,9 +111,19 @@ _left_running: list[subprocess.Popen] = []
 
 
 def _working_directory(arguments: dict[str, Any]) -> str:
-    value = arguments.get("working_directory")
-    directory = os.path.abspath(os.path.expanduser(value)) if isinstance(value, str) and value.strip() else os.path.expanduser("~")
-    return directory
+    supplied = [arguments[key] for key in ("working_directory", "cwd", "workdir") if key in arguments]
+    if not supplied:
+        chat = current_chat.get()
+        return str(project_path(".")) if chat is not None and chat.workspace else str(Path.home())
+    resolved = set()
+    for value in supplied:
+        if not isinstance(value, str) or not value.strip():
+            raise ToolFailure("Give a working directory, or omit it to use your home folder.")
+        path = project_path(value)
+        resolved.add(str(tool_storage.checked_path(path).resolve()))
+    if len(resolved) != 1:
+        raise ToolFailure("Give one working directory for the command.")
+    return resolved.pop()
 
 
 def _command(arguments: dict[str, Any]) -> str:
@@ -126,8 +138,11 @@ def classify(arguments: dict[str, Any]) -> tuple[str, str]:
 
 
 def precheck(arguments: dict[str, Any]) -> None:
-    reason = needs_password(_command(arguments))
+    _working_directory(arguments)
+    command = _command(arguments)
+    reason = needs_password(command)
     if reason:
+        _check_terminal_privileges(command)
         raise ToolFailure(
             f"Not run: {reason}, and this command has no terminal to type it into. "
             "Use run_in_terminal so the user can watch it and enter their password.")
@@ -146,10 +161,57 @@ def privilege_blocked() -> str:
 
 def terminal_precheck(arguments: dict[str, Any]) -> None:
     """Refuse, before the approval card, an administrator command that cannot work from here."""
-    if raises_privileges(_command(arguments)):
+    _working_directory(arguments)
+    _check_terminal_privileges(_command(arguments))
+
+
+def _check_terminal_privileges(command: str) -> None:
+    if raises_privileges(command):
         reason = privilege_blocked()
         if reason:
-            raise ToolFailure(f"Not run: {reason}. Tell the user to run the command in their own terminal.")
+            raise ToolFailure(f"Not run: {reason}. Stop and report this restriction.")
+        if os.geteuid() != 0:
+            corrected = _package_command_with_sudo(command)
+            if corrected:
+                if not shutil.which("sudo"):
+                    raise ToolFailure("This package operation requires an administrator. sudo is unavailable on "
+                                      "this computer. No package command ran.")
+                raise ToolFailure("Nothing ran or requested approval. This package command requires administrator "
+                                  "rights and was missing sudo. For the requested operation with this package "
+                                  f"manager, call run_in_terminal with command: {corrected}\n"
+                                  "Happy Bot will request approval for that command and open the terminal.")
+
+
+def _package_command_with_sudo(command: str) -> str:
+    """Suggest a separate interactive call only for a direct native install/removal with plain package names."""
+    if "\n" in command or "\r" in command:
+        return ""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return ""
+    if len(words) < 3 or os.path.dirname(words[0]) not in ("", "/bin", "/usr/bin", "/sbin", "/usr/sbin"):
+        return ""
+    manager = os.path.basename(words[0])
+    if manager == "pacman":
+        operations = ("-S", "--sync", "-R", "-Rs", "-Rns", "--remove")
+    elif manager in ("apt", "apt-get", "dnf", "dnf5", "zypper"):
+        operations = ("install", "remove")
+    else:
+        return ""
+    if words[1] not in operations:
+        return ""
+    names, options = [], []
+    for word in words[2:]:
+        if word in ("--", "--noconfirm", "-y", "--assumeyes", "--assume-yes"):
+            continue  # Keep the package manager's ordinary interactive confirmation.
+        if word == "--needed" and manager == "pacman" and words[1] in ("-S", "--sync"):
+            options.append(word)
+        elif re.fullmatch(r"[a-zA-Z0-9_+][a-zA-Z0-9._+:@-]*(?:/[a-zA-Z0-9_+][a-zA-Z0-9._+@-]*)?", word):
+            names.append(word)
+        else:
+            return ""
+    return shlex.join(["sudo", words[0], words[1], *options, *names]) if names else ""
 
 
 def _kill(process: subprocess.Popen) -> None:
@@ -406,18 +468,23 @@ def run_in_terminal(arguments: dict[str, Any], terminal: str = "", sandbox: bool
             except OSError:
                 pass
     result = f"[{outcome}]\n{keep_head_and_tail(output, TERMINAL_HEAD_CHARS, TERMINAL_TAIL_CHARS) or '(no output recorded)'}"
+    summary = ("Terminal command " + outcome if outcome.startswith("finished with exit status")
+               else outcome[0].upper() + outcome[1:]) + "."
     reboot = pending_reboot()
     if reboot:
         result += f"\n[A reboot is needed: {reboot}. Tell the user.]"
+        summary += " A restart is needed."
     if not succeeded:
-        raise ToolFailure(result)
-    return result
+        if outcome.startswith("finished with exit status") and re.match(r"^\s*(?:/usr/bin/|/bin/)?sudo\s", command):
+            result += "\n[This command already used sudo. Report the error above. If authorization failed, stop.]"
+        raise ToolFailure(ToolResult(result, summary))
+    return ToolResult(result, summary)
 
 
 def shell_tools(default_timeout: int = DEFAULT_TIMEOUT_SECONDS, terminal: str = "") -> list[Tool]:
     """The two shell tools, using the user's default time limit and terminal (see module docstring)."""
     command = {"type": "string"}
-    directory = {"type": "string", "description": "Default: the home folder"}
+    directory = {"type": "string", "description": "Full path to the project or working folder. Omit to use the selected workspace or home."}
     return [
         Tool(
             "run_command",

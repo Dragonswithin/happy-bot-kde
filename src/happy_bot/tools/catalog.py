@@ -94,6 +94,7 @@ from .summaries import with_read_summaries
 from .system import system_tools
 from .undo import undo_tools
 from .weather import weather_tools
+from .web_research import research_tool
 from .windows import window_tools
 from .workspace import layout_tools, workspace_tools
 from .panels import panel_tools
@@ -128,6 +129,7 @@ def _group_builders(
     agent: dict[str, Any],
     read_settings: ReadSettings | None = None,
     update_settings: UpdateSettings | None = None,
+    read_health: Callable[[], dict[str, Any]] | None = None,
 ) -> dict[str, Callable[[], list[Tool]]]:
     timeout = int(agent.get("command_timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
     terminal = str(agent.get("terminal", ""))
@@ -145,7 +147,7 @@ def _group_builders(
                             *widget_tools(bool(agent.get("local_only"))), *layouts()],
         "gui": lambda: [*gui_tools(), *[tool for tool in screen_tools() if tool.risk != "read"]],
         "apps": lambda: [*app_tools(terminal), *app_visibility_tools(), *defaults_tools(), *software_tools()],
-        "system": lambda: [*system_tools(), *media_tools(), *power_tools(), *appearance_tools(), *device_tools(),
+        "system": lambda: [*system_tools(), *media_tools(), *power_tools(), *appearance_tools(), *device_tools(read_health),
                            *desktop_settings_tools()],
         "files": lambda: [*file_tools(), *document_tools(), *office_tools(read_settings)],
         "shell": lambda: [*shell_tools(timeout, terminal), *developer_tools()],
@@ -165,6 +167,7 @@ def builtin_tools(
     agent: dict[str, Any] | None = None,
     read_settings: ReadSettings | None = None,
     update_settings: UpdateSettings | None = None,
+    read_health: Callable[[], dict[str, Any]] | None = None,
 ) -> list[Tool]:
     """Built-in tools of every group the user has not switched off, in catalogue order.
 
@@ -174,7 +177,7 @@ def builtin_tools(
     agent = agent or {}
     disabled = set(agent.get("disabled_tool_groups", ()))
     tools: list[Tool] = []
-    for group, build in _group_builders(agent, read_settings, update_settings).items():
+    for group, build in _group_builders(agent, read_settings, update_settings, read_health).items():
         if group not in disabled:
             tools.extend(build())
     return with_read_summaries(tools)
@@ -185,19 +188,24 @@ def build_registry(
     settings: dict[str, Any],
     read_settings: ReadSettings | None = None,
     update_settings: UpdateSettings | None = None,
+    read_health: Callable[[], dict[str, Any]] | None = None,
 ) -> tuple[ToolRegistry, list[str]]:
     """Return the registry for a turn and any warnings about tool servers that could not be reached."""
-    bridged, warnings = mcp_tools(manager, settings)
+    builtins = builtin_tools(settings.get("agent"), read_settings, update_settings, read_health)
+    bridged, warnings = mcp_tools(manager, settings, builtins)
     web = settings.get("roles", {}).get("web_search")
     if (settings.get("agent") or {}).get("local_only") and web:
         bridged = [tool for tool in bridged if tool.name != bridged_name(web["server"], web["tool"])]
+    research = research_tool(manager, read_settings or (lambda: settings))
+    if research:
+        bridged.append(research)
     plugin_tools: list[Tool] = []
     if settings.get("agent", {}).get("load_plugins") and not settings["agent"].get("local_only"):
         plugin_tools, plugin_warnings = load_plugins()
         warnings = [*warnings, *plugin_warnings]
     selected: list[Tool] = []
     seen: set[str] = set()
-    for tool in [*builtin_tools(settings.get("agent"), read_settings, update_settings), *bridged, *plugin_tools]:
+    for tool in [*builtins, *bridged, *plugin_tools]:
         if tool.name not in seen:
             seen.add(tool.name)
             selected.append(tool)

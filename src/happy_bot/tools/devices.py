@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from typing import Any
+from typing import Any, Callable
 
 from ..desktop_context import run_command
 from .power import run_checked
@@ -167,9 +167,22 @@ def _bluetooth_devices() -> list[tuple[str, str, bool]]:
 
 
 def bluetooth_devices(arguments: dict[str, Any]) -> str:
-    devices = _bluetooth_devices()
-    return "\n".join(f"{name}{' (connected)' if connected else ''}" for _, name, connected in devices) \
-        or "No Bluetooth devices are known. Put the device in pairing mode and ask to pair it."
+    rows = []
+    for address, name, connected in _bluetooth_devices():
+        details = ["connected" if connected else "disconnected"]
+        try:
+            info = run_checked(["bluetoothctl", "info", address], timeout=3)
+        except ToolFailure:
+            info = ""
+        paired = re.search(r"^\s*Paired:\s*(yes|no)\s*$", info, re.M)
+        if paired:
+            details.insert(0, "paired" if paired[1] == "yes" else "unpaired")
+        battery = re.search(r"^\s*Battery Percentage:\s*(0x[0-9a-fA-F]+|[0-9]+)\b", info, re.M)
+        percentage = int(battery[1], 16 if battery[1].startswith("0x") else 10) if battery else None
+        if percentage is not None and 0 <= percentage <= 100:
+            details.append(f"battery {percentage}%")
+        rows.append(f"{name}: {', '.join(details)}")
+    return "\n".join(rows) or "No Bluetooth devices are known. Put the device in pairing mode and ask to pair it."
 
 
 def bluetooth_action(arguments: dict[str, Any]) -> str:
@@ -202,33 +215,66 @@ def temperatures(arguments: dict[str, Any]) -> str:
     return "\n".join(lines) or "No temperature sensors were found."
 
 
-def device_tools() -> list[Tool]:
+def monitored_temperatures(health: dict[str, Any]) -> str:
+    rows = []
+    for sensor in health["sensors"]:
+        if sensor["unit"] != "°C":
+            continue
+        label = f"{sensor['device']} / {sensor['display_name']}"
+        if sensor["mode"] == "ignore":
+            rows.append(f"{label}: ignored")
+            continue
+        value = sensor["value"]
+        details = [f"current {value:g}°C" if value is not None else "current reading unavailable"]
+        for key, title in (("low", "low"), ("high", "warning"), ("critical", "critical")):
+            limit = sensor[key]
+            if limit is not None:
+                details.append(f"{title} threshold {limit:g}°C")
+        if sensor["high"] is None:
+            details.append("no warning threshold configured")
+        rows.append(f"{label}: {', '.join(details)}")
+    return "\n".join(rows) or "No temperature sensors were found."
+
+
+def device_tools(read_health: Callable[[], dict[str, Any]] | None = None) -> list[Tool]:
+    def read_temperatures(arguments: dict[str, Any]) -> str:
+        health = read_health() if read_health else None
+        if health and health["sampled"]:
+            return monitored_temperatures(health)
+        return temperatures(arguments)
+
     return [
         Tool("list_drives", "Drives and partitions: size, label, removable or internal, where they are mounted.",
              object_schema(), RISK_READ, list_drives, summarize=lambda a: "List drives"),
         Tool("drive_action", "Mount, unmount or safely eject a removable drive (USB stick, external disk).",
              object_schema({"action": {"type": "string", "enum": ["mount", "unmount", "eject"]},
-                            "drive": {"type": "string", "description": "Its /dev path or label from list_drives"}},
+                            "drive": {"type": "string", "description": "The exact /dev path or label from list_drives, "
+                                      "without the size, removable status, or mount information"}},
                            ["action", "drive"]), RISK_CHANGE, drive_action,
              summarize=lambda a: f"{str(a.get('action', '?')).capitalize()} {a.get('drive', '?')}"),
         Tool("printers", "Printers, which is the default, and waiting print jobs.", object_schema(), RISK_READ,
-             printers, summarize=lambda a: "List printers"),
+             printers, summarize=lambda a: "List printers", allow_repeated_calls=True),
         Tool("printer_action", "Make a printer the default, or cancel a print job (or all).",
              object_schema({"action": {"type": "string", "enum": ["set_default", "cancel_job"]},
                             "printer": {"type": "string"}, "job": {"type": "string"}}, ["action"]),
              RISK_CHANGE, printer_action, summarize=lambda a: f"Printer: {a.get('action', '?')}"),
         Tool("vpn_connections", "The VPN connections that are set up and which is connected.", object_schema(),
              RISK_READ, vpn_connections, summarize=lambda a: "List VPN connections"),
-        Tool("set_vpn", "Connect or disconnect a VPN.",
+        Tool("set_vpn", "Connect or disconnect a VPN profile, including a named network tunnel. "
+             "Use vpn_connections to identify configured profiles when the name or type is unclear.",
              object_schema({"name": {"type": "string"}, "connect": {"type": "boolean"}}, ["connect"]),
              RISK_CHANGE, set_vpn, summarize=lambda a: f"{'Connect' if a.get('connect') else 'Disconnect'} VPN {a.get('name', '')}"),
-        Tool("bluetooth_devices", "Bluetooth devices this computer knows and which are connected.", object_schema(),
+        Tool("bluetooth_devices", "List Bluetooth accessories such as paired headphones, earbuds, mice, and "
+             "keyboards, including pairing, connection, and battery level when reported.", object_schema(),
              RISK_READ, bluetooth_devices, summarize=lambda a: "List Bluetooth devices"),
-        Tool("bluetooth_action", "Connect, disconnect or pair a Bluetooth device (headphones, mouse, phone) by name.",
+        Tool("bluetooth_action", "Connect, disconnect or pair a Bluetooth device (headphones, mouse, phone) by name. "
+             "Use bluetooth_devices to resolve unfamiliar names. Network tunnels use set_vpn.",
              object_schema({"action": {"type": "string", "enum": ["connect", "disconnect", "pair"]},
                             "device": {"type": "string", "description": "Part of its name"}}, ["action", "device"]),
              RISK_CHANGE, bluetooth_action,
              summarize=lambda a: f"Bluetooth: {a.get('action', '?')} {a.get('device', '?')}"),
-        Tool("temperatures", "CPU, GPU, disk and other temperatures.", object_schema(), RISK_READ, temperatures,
-             summarize=lambda a: "Check temperatures"),
+        Tool("temperatures", "Read CPU, GPU, SSD, and other sensor temperatures and their configured warning "
+             "and critical thresholds. Use this for temperature alert set points even if the drive is unmounted.",
+             object_schema(), RISK_READ, read_temperatures,
+             summarize=lambda a: "Check temperatures", allow_repeated_calls=True),
     ]

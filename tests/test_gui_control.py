@@ -4,14 +4,20 @@ The accessibility tree and the portal belong to a live desktop session, so
 these tests cover the logic around them with stand-ins: ``Snapshot`` objects
 built by hand for matching and formatting, the key-combination parser, and
 the GUI tools' classifiers with the window and element lookups patched.
-Operating real Qt and GTK applications is verified by hand and recorded in
-docs/ROADMAP.md.
+Native progress, status and password controls are also checked on a private
+Wayland display with its own D-Bus and accessibility registry.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
 import sys
+import time
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -66,6 +72,237 @@ class ElementTests(unittest.TestCase):
         for text in ("e", "12", "Edit", "e12b", "save"):
             self.assertFalse(accessibility.REF_PATTERN.match(text), text)
 
+    def test_read_only_query_finds_visible_roles_and_values_while_action_lookup_stays_label_based(self):
+        snap = snapshot(element("e1", "status bar", "Export stage", value="Writing graphics", actions=()),
+                        element("e2", "progress bar", "", value="51%", actions=()),
+                        element("e3", "text", "Other", value="writing draft", showing=False))
+        with mock.patch.object(gui, "_target", return_value={"id": "w"}), mock.patch.object(gui, "_snapshot", return_value=snap):
+            for query, ref in (("status", "e1"), ("writing", "e1"), ("51%", "e2"), ("progress bar", "e2")):
+                answer = gui.ui_snapshot({"query": query})
+                self.assertIn(ref, answer)
+                self.assertNotIn("e3 text", answer)
+                self.assertFalse(accessibility.find_elements(snap, query))
+            self.assertIn("nothing to list", gui.ui_snapshot({"query": "draft"}))
+
+    def test_progress_text_indeterminate_state_and_invalid_ranges(self):
+        from happy_bot import _atspi
+        node = mock.Mock()
+        node.get_state_set().contains.return_value = False
+        with mock.patch.object(_atspi, "_load") as load:
+            value = load.return_value.Value
+            value.get_text.return_value = "Page 2 of 4"
+            self.assertEqual(_atspi._value(node, False, "progress bar"), "Page 2 of 4")
+            value.get_text.return_value = None
+            node.get_state_set().contains.return_value = True
+            self.assertEqual(_atspi._value(node, False, "progress bar"), "indeterminate")
+            value.get_current_value.assert_not_called()
+            node.get_state_set().contains.return_value = False
+            value.get_minimum_value.return_value = 0
+            value.get_maximum_value.return_value = 100
+            for unsupported in (-1, float("nan"), float("inf")):
+                value.get_current_value.return_value = unsupported
+                self.assertEqual(_atspi._value(node, False, "progress bar"), "")
+            node.get_value_iface.return_value = None
+            with mock.patch.object(_atspi, "_read_text", return_value=("Scanning", 8)):
+                self.assertEqual(_atspi._value(node, False, "progress bar"), "Scanning")
+        with mock.patch.object(_atspi, "_read_text", return_value=("Writing graphics", 16)) as read:
+            self.assertEqual(_atspi._value(node, False, "status bar"), "Writing graphics")
+            self.assertEqual(_atspi._value(node, True, "password text"), "")
+            read.assert_called_once()
+
+
+class WindowTargetTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "requires a JavaScript engine to run KWin's selection script")
+    def test_named_native_dialog_can_be_read_while_another_app_has_focus(self):
+        from happy_bot.tools import observe
+        # KWin marks a native dialog independently of normalWindow. A normal window's similar
+        # title should not outrank the requested dialog's exact caption.
+        preamble = """
+        const make = (id, title, app, dialog) => ({internalId:id, caption:title, resourceClass:app,
+            pid:42, normalWindow:!dialog, dialog, frameGeometry:{width:10,height:10,x:0,y:0}, desktops:[]});
+        const active = make('a', 'Receipts', 'Accounts', false), named = make('b', 'Synchronize', 'Editor', true);
+        const windows = [active, named, make('c', 'Synchronize notes', 'Editor', false)];
+        const workspace = {activeWindow:active, windowList:() => windows};
+        """
+        def evaluate(script):
+            js = preamble + "console.log(JSON.stringify((function(){" + script + "})()))"
+            return json.loads(subprocess.check_output(["node", "-e", js], text=True))
+        bridge = mock.Mock()
+        bridge.run.side_effect = evaluate
+        def read(pid, title, *, window_id, require_title):
+            return Snapshot(pid, title, "Synthetic app", [element("e1", "label", title + " content")], False, window_id)
+        with mock.patch.object(gui.kwin_bridge, "shared", return_value=bridge), \
+                mock.patch.object(accessibility, "take_snapshot", side_effect=read) as capture:
+            self.assertIn('id b  Editor  "Synchronize"', observe.list_windows({}))
+            self.assertIn("Synchronize content", gui.ui_snapshot({"window": "Synchronize"}))
+            capture.assert_called_once_with(42, "Synchronize", window_id="b", require_title=True)
+            self.assertIn("Synchronize content", gui.ui_snapshot({"window": "b"}))
+            self.assertIn("Receipts content", gui.ui_snapshot({}))
+            self.assertIn("focused window", gui.ui_snapshot({"window": "current"}))
+            prior = capture.call_count
+            with self.assertRaisesRegex(ToolFailure, "2 windows match") as ambiguous:
+                gui.ui_snapshot({"window": "Sync"})
+            self.assertIn("Ask which window to read", str(ambiguous.exception))
+            self.assertIn("Synchronize notes", str(ambiguous.exception))
+            self.assertNotIn("Receipts", str(ambiguous.exception))
+            with self.assertRaisesRegex(ToolFailure, "no window matches 'Missing target'") as missing:
+                gui.ui_snapshot({"window": "Missing target"})
+            self.assertNotIn("Receipts", str(missing.exception))
+            self.assertNotIn("Synchronize", str(missing.exception))
+            self.assertEqual(capture.call_count, prior)
+
+    def test_named_accessibility_lookup_refuses_an_unmatched_or_ambiguous_sibling(self):
+        from happy_bot import _atspi
+        app, desktop, atspi = mock.Mock(), mock.Mock(), mock.Mock()
+        first, other = mock.Mock(), mock.Mock()
+        app.get_name.return_value = "Editor"
+        app.get_process_id.return_value = 42
+        first.get_name.return_value, other.get_name.return_value = "Document", "Transfer"
+        first.get_state_set.return_value.contains.return_value = True
+        desktop.get_child_count.return_value = 1
+        desktop.get_child_at_index.return_value = app
+        atspi.get_desktop.return_value = desktop
+        app.get_child_count.return_value = 2
+        app.get_child_at_index.side_effect = [first, other] * 5
+        self.assertEqual(_atspi._find_window(atspi, 42, "Transfer", True)[1], other)
+        self.assertEqual(_atspi._find_window(atspi, 42, "Transfer — Editor", True)[1], other)
+        with self.assertRaises(_atspi.WindowUnavailable):
+            _atspi._find_window(atspi, 42, "Transfer - Yesterday", True)
+        self.assertEqual(_atspi._find_window(atspi, 42, "")[1], first)
+        first.get_name.return_value = "Transfer"
+        with self.assertRaises(_atspi.WindowUnavailable):
+            _atspi._find_window(atspi, 42, "Transfer", True)
+
+    def test_control_refs_must_belong_to_the_selected_window_of_the_process(self):
+        snapshot = Snapshot(42, "Other", "Editor", [element("e1", "entry", "Label")], False, "b")
+        args = {"window": "a", "element": "e1"}
+        with mock.patch.object(gui, "_target", return_value={"id": "a", "pid": 42, "title": "First"}), \
+                mock.patch.object(accessibility, "last_snapshot", return_value=snapshot), \
+                mock.patch.object(accessibility, "get_text", return_value="correct value") as read, \
+                mock.patch.object(accessibility, "set_text") as write:
+            with self.assertRaisesRegex(ToolFailure, "Call ui_snapshot again"):
+                gui.ui_get_text(args)
+            with self.assertRaisesRegex(ToolFailure, "Call ui_snapshot again"):
+                gui.ui_set_text({**args, "text": "change"})
+            read.assert_not_called()
+            write.assert_not_called()
+            snapshot.window_id = "a"
+            self.assertEqual(gui.ui_get_text(args), "correct value")
+
+
+def _show_native_window(toolkit):
+    if toolkit == "gtk":
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+        window = Gtk.Window(title="Export")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        window.add(box)
+        status = Gtk.Statusbar()
+        status.push(status.get_context_id("export"), "Writing graphics")
+        box.add(status)
+        label = Gtk.Label(label="Checking colors")
+        label.get_accessible().set_name("Current stage")
+        box.add(label)
+        box.add(Gtk.Label(label="Output folder"))
+        window.show_all()
+        Gtk.main()
+    else:
+        from PySide6.QtWidgets import QApplication, QLineEdit, QProgressBar, QVBoxLayout, QWidget
+        app = QApplication([])
+        window = QWidget()
+        window.setWindowTitle("Export")
+        layout = QVBoxLayout(window)
+        for name, maximum, current in (("", 30, 15), ("Reading pages", 30, 16), ("Waiting", 0, 0)):
+            bar = QProgressBar()
+            bar.setAccessibleName(name)
+            bar.setRange(10 if maximum else 0, maximum)
+            bar.setValue(current)
+            layout.addWidget(bar)
+        password = QLineEdit()
+        password.setAccessibleName("Access code")
+        password.setEchoMode(QLineEdit.Password)
+        password.setText("synthetic-password")
+        layout.addWidget(password)
+        window.show()
+        sys.exit(app.exec())
+
+
+def _read_native_snapshots(registry):
+    from happy_bot import _atspi
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        directory = runtime / key
+        directory.mkdir(mode=0o700)
+        os.environ[key] = str(directory)
+    os.environ.update(GSETTINGS_BACKEND="memory", KWIN_COMPOSE="Q", QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1")
+    _atspi.ensure_enabled()
+    with ExitStack() as stack:
+        def start(command):
+            process = stack.enter_context(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            stack.callback(process.terminate)
+            return process
+
+        start([registry])
+        start(["kwin_wayland", "--virtual", "--socket", "test-wayland", "--no-lockscreen"])
+        for _ in range(100):
+            if (runtime / "test-wayland").exists():
+                break
+            time.sleep(.05)
+        os.environ.update(WAYLAND_DISPLAY="test-wayland", QT_QPA_PLATFORM="wayland", GDK_BACKEND="wayland")
+        findings = {}
+        for toolkit in ("gtk", "qt"):
+            process = start([sys.executable, __file__, "--show-native", toolkit])
+            for _ in range(100):
+                try:
+                    snap = _atspi.take_snapshot(process.pid, "Export")
+                    if any(e.role in ("progress bar", "status bar") for e in snap.elements):
+                        break
+                except _atspi.WindowUnavailable:
+                    pass
+                time.sleep(.05)
+            else:
+                raise AssertionError(f"{toolkit} window did not publish its controls")
+            findings[toolkit] = [e.line().strip() for e in snap.elements]
+            if toolkit == "qt":
+                field = next(e for e in snap.elements if e.role == "password text")
+                try:
+                    _atspi.get_text(field, 200)
+                except _atspi.AccessibilityUnavailable as error:
+                    findings["password_read"] = str(error)
+        print(json.dumps(findings))
+
+
+class NativeAccessibilityTests(unittest.TestCase):
+    def test_read_status_progress_and_password_from_real_gtk_and_qt_windows(self):
+        registry = next((p for p in (Path("/usr/libexec/at-spi2-registryd"), Path("/usr/lib/at-spi2-registryd"))
+                         if p.exists()), None)
+        if not registry or not shutil.which("kwin_wayland"):
+            self.skipTest("requires KWin and the AT-SPI registry")
+        try:
+            import gi
+            gi.require_version("Gtk", "3.0")
+            gi.require_version("Atspi", "2.0")
+            from PySide6 import QtWidgets  # noqa: F401
+        except (ImportError, ValueError) as error:
+            self.skipTest(str(error))
+        session = Path(__file__).resolve().parents[1] / "scripts/test_session.sh"
+        result = subprocess.run([session, sys.executable, __file__, "--read-native", registry], timeout=40,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        findings = json.loads(result.stdout)
+        gtk = "\n".join(findings["gtk"])
+        self.assertIn('status bar "Writing graphics"', gtk)
+        self.assertIn('label "Current stage" = \'Checking colors\'', gtk)
+        self.assertEqual(gtk.count("Output folder"), 1)
+        qt = "\n".join(findings["qt"])
+        self.assertIn("progress bar = '25%'", qt)
+        self.assertIn('progress bar "Reading pages" = \'30%\'', qt)
+        self.assertIn('progress bar "Waiting" = \'indeterminate\'', qt)
+        self.assertIn('password text "Access code"', qt)
+        self.assertNotIn("synthetic-password", qt)
+        self.assertNotIn("●", qt)
+        self.assertEqual(findings["password_read"], "Password contents are private.")
 
 class AccessibilityWorkerTests(unittest.TestCase):
     def test_worker_loss_invalidates_cached_refs_and_next_request_starts_a_new_worker(self):
@@ -98,7 +335,7 @@ class AccessibilityWorkerTests(unittest.TestCase):
                     mock.patch.object(a, "_reset_worker"), mock.patch.object(a, "_last_restart", float("-inf")), \
                     mock.patch.object(a.subprocess, "run") as systemctl:
                 self.assertEqual(a.take_snapshot(42, "test").pid, 42)
-                self.assertEqual(exchange.call_args_list[-1], mock.call("snapshot", 42, "test"))
+                self.assertEqual(exchange.call_args_list[-1], mock.call("snapshot", 42, "test", "", False))
                 self.assertEqual(systemctl.call_count, int(probe_failed))
                 if probe_failed:
                     self.assertEqual(systemctl.call_args.args[0], ["systemctl", "--user", "restart", "at-spi-dbus-bus.service"])
@@ -223,4 +460,9 @@ class GuiRiskTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["--show-native"]:
+        _show_native_window(sys.argv[2])
+    elif sys.argv[1:2] == ["--read-native"]:
+        _read_native_snapshots(sys.argv[2])
+    else:
+        unittest.main()

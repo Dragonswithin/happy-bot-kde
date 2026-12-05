@@ -79,6 +79,7 @@ class SettingsTest(unittest.TestCase):
 
 
 class FakeDav(BaseHTTPRequestHandler):
+    authorization = "Basic a2VuOmFwcA=="  # ken:app
     events: dict[str, tuple[str, str]] = {}
     calls: list[tuple[str, str]] = []
 
@@ -103,8 +104,8 @@ class FakeDav(BaseHTTPRequestHandler):
 
     def do_PROPFIND(self):  # noqa: N802
         self._body()
-        FakeDav.calls.append(("PROPFIND", self.path))
-        if self.headers.get("Authorization") != "Basic a2VuOmFwcA==":  # ken:app
+        self.calls.append(("PROPFIND", self.path))
+        if self.headers.get("Authorization") != self.authorization:
             return self._reply(401)
         if self.path.startswith("/.well-known/"):
             return self._reply(301, headers={"Location": "/dav/"})
@@ -131,34 +132,34 @@ class FakeDav(BaseHTTPRequestHandler):
 
     def do_REPORT(self):  # noqa: N802
         query = self._body()
-        FakeDav.calls.append(("REPORT", query))
+        self.calls.append(("REPORT", query))
         if self.path.startswith("/dav/book/"):
             return self._multi([f'<d:response><d:href>/dav/book/contacts/sam.vcf</d:href><d:propstat><d:prop>'
                                 f'<card:address-data>{CARD}</card:address-data></d:prop></d:propstat></d:response>'])
         return self._multi([f'<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>{etag}</d:getetag>'
                             f'<c:calendar-data>{text}</c:calendar-data></d:prop></d:propstat></d:response>'
-                            for href, (text, etag) in FakeDav.events.items()])
+                            for href, (text, etag) in self.events.items()])
 
     def do_PUT(self):  # noqa: N802
         text = self._body()
-        current = FakeDav.events.get(self.path)
+        current = self.events.get(self.path)
         if self.headers.get("If-None-Match") == "*" and current:
             return self._reply(412)
         if self.headers.get("If-Match") and (not current or current[1] != self.headers["If-Match"]):
             return self._reply(412)
-        FakeDav.events[self.path] = (text, f'"{len(FakeDav.calls)}"')
-        FakeDav.calls.append(("PUT", self.path))
+        self.events[self.path] = (text, f'"{len(self.calls)}"')
+        self.calls.append(("PUT", self.path))
         self._reply(201)
 
     def do_GET(self):  # noqa: N802
-        text, etag = FakeDav.events[self.path]
+        text, etag = self.events[self.path]
         self._reply(200, text, {"ETag": etag})
 
     def do_DELETE(self):  # noqa: N802
-        current = FakeDav.events.get(self.path)
+        current = self.events.get(self.path)
         if not current or (self.headers.get("If-Match") and current[1] != self.headers["If-Match"]):
             return self._reply(412)
-        del FakeDav.events[self.path]
+        del self.events[self.path]
         self._reply(204)
 
 
@@ -206,15 +207,89 @@ class ToolTest(DavCase):
         self.assertEqual(sorted(self.tools()), ["add_event", "agenda", "change_event", "delete_event", "find_contact"])
         self.assertEqual(pim_tools.pim_tools(lambda: settings_store.default_settings()), [])
 
+    def test_inclusive_all_day_dates_round_trip_through_the_calendar(self):
+        tools = self.tools()
+        for first, last, exclusive in (
+            ("2028-03-05", "2028-03-14", "2028-03-15"),
+            ("2028-02-29", "2028-02-29", "2028-03-01"),
+            ("2028-12-31", "2029-01-01", "2029-01-02"),
+        ):
+            with self.subTest(first=first, last=last):
+                FakeDav.events.clear()
+                result = tools["add_event"].handler({"title": "Trip", "start": first, "last_day": last})
+                source, _ = next(iter(FakeDav.events.values()))
+                self.assertIn("DTEND;VALUE=DATE:" + exclusive.replace("-", ""), source)
+                event, = pim_formats.events(source)
+                self.assertEqual((event["start"].isoformat(), event["end"].isoformat(), event["all_day"]),
+                                 (first, exclusive, True))
+                expected = pim_tools._shown(datetime.date.fromisoformat(first))
+                if last != first:
+                    expected += " through " + pim_tools._shown(datetime.date.fromisoformat(last))
+                self.assertIn(expected + " (all day)", result)
+                self.assertIn(expected + " (all day)", tools["agenda"].handler({"start": last}))
+                for date in (first, last):
+                    self.assertIn(datetime.date.fromisoformat(date).strftime("%-d %b %Y"), result.user_text)
+                self.assertIn("Trip", result.user_text)
+                self.assertNotIn("[id ", result.user_text)
+
+    def test_single_day_and_legacy_boundaries_remain_compatible_when_editing(self):
+        tools = self.tools()
+        result = tools["add_event"].handler({"title": "First", "start": "2028-03-14"})
+        href = re.search(r"\[event id (/[^\]]+)\]", result.model_text).group(1)
+
+        def bounds():
+            event, = pim_formats.events(FakeDav.events[href][0])
+            return event["start"].isoformat(), event["end"].isoformat()
+        self.assertEqual(bounds(), ("2028-03-14", "2028-03-15"))
+        tools["change_event"].handler({"id": href, "last_day": "2028-03-15"})
+        self.assertEqual(bounds(), ("2028-03-14", "2028-03-16"))
+        tools["change_event"].handler({"id": href, "start": "2028-03-31"})
+        self.assertEqual(bounds(), ("2028-03-31", "2028-04-02"))
+        tools["change_event"].handler({"id": href, "end": "2028-04-01"})
+        self.assertEqual(bounds(), ("2028-03-31", "2028-04-01"))
+        tools["add_event"].handler({"title": "Adjacent", "start": "2028-04-01", "end": "2028-04-03"})
+        second = next(source for key, (source, _) in FakeDav.events.items() if key != href)
+        self.assertIn("DTEND;VALUE=DATE:20280403", second)
+
+    def test_unambiguous_model_schema_timed_and_invalid_ends(self):
+        tools = self.tools()
+        for name in ("add_event", "change_event"):
+            fields = tools[name].spec().parameters["properties"]
+            self.assertNotIn("end", fields)
+            self.assertIn("included", fields["last_day"]["description"])
+            self.assertIn("Timed", fields["end_time"]["description"])
+        for key in ("end_time", "end"):
+            result = tools["add_event"].handler({"title": "Lunch", "start": "2028-03-14T12:00", key: "2028-03-14T14:00"})
+            self.assertIn("12:00–14:00", result)
+        before = dict(FakeDav.events)
+        for args in (
+            {"start": "2028-04-01", "last_day": "2028-03-31"},
+            {"start": "2028-04-01T13:00", "last_day": "2028-04-02"},
+            {"start": "2028-04-01", "last_day": "2028-04-02T13:00"},
+            {"start": "2028-04-01", "end_time": "2028-04-02"},
+            {"start": "2028-04-01", "last_day": "2028-04-02", "end": "2028-04-03"},
+        ):
+            with self.subTest(args=args), self.assertRaises(ToolFailure):
+                tools["add_event"].handler({"title": "Invalid", **args})
+        self.assertEqual(FakeDav.events, before)
+
     def test_the_calendar_from_the_bar(self):
         tools = self.tools()
         added = tools["add_event"].handler({"title": "Lunch with Sam", "start": "2026-12-03T12:00", "location": "Cafe"})
         self.assertIn("Lunch with Sam at Cafe", added)
         listed = tools["agenda"].handler({"start": "2026-12-03"})
-        event_id = re.search(r"\[id (/[^\]]+)\]", listed).group(1)
+        event_id = re.search(r"\[event id (/[^\]]+)\]", listed).group(1)
+        self.assertIn(f"[event id {event_id}]", added.model_text)
         self.assertIn("12:00–13:00: Lunch with Sam at Cafe", listed)
-        self.assertIn("13:00–14:00", tools["change_event"].handler({"id": event_id, "start": "2026-12-03T13:00"}))
-        self.assertEqual(tools["delete_event"].handler({"id": event_id}), "Deleted Lunch with Sam.")
+        changed = tools["change_event"].handler({"id": event_id, "start": "2026-12-03T13:00"})
+        self.assertIn("13:00–14:00", changed)
+        self.assertIn(f"[event id {event_id}]", changed.model_text)
+        deleted = tools["delete_event"].handler({"id": event_id})
+        self.assertEqual(deleted, "Deleted Lunch with Sam.")
+        for result, when in ((added, "12:00–13:00"), (changed, "13:00–14:00"), (deleted, "13:00–14:00")):
+            self.assertIn(f"3 Dec 2026 {when}", result.user_text)
+            self.assertIn("Lunch with Sam at Cafe", result.user_text)
+            self.assertNotIn(event_id, result.user_text)
         self.assertEqual(tools["change_event"].risk, RISK_DANGER)
         FakeDav.events["/dav/cal/personal/r.ics"] = (EVENT.replace("DURATION", "RRULE:FREQ=WEEKLY\r\nDURATION"), '"1"')
         with self.assertRaisesRegex(ToolFailure, "repeating event"):
@@ -294,11 +369,190 @@ class MailTest(unittest.TestCase):
 
     def test_mail_is_listed_and_read_without_marking_it_read(self):
         listed = self.tools["list_mail"].handler({})
-        self.assertIn("(unread) Mon, 30 Nov 2026 09:00:00 -0800 from Sam <sam@example.org>: Heater [id 1]", listed)
+        self.assertIn("Match 1 (unread)\nSubject: Heater\nFrom: Sam <sam@example.org>\n"
+                      "Email sent: Mon, 30 Nov 2026 09:00:00 -0800\nHappy Bot lookup for match 1: [id 1]", listed)
         text = self.tools["read_mail"].handler({"id": "1"})
         self.assertIn("The heater\nis broken.", text)
-        self.assertNotIn("x", text.split("\n\n", 1)[1].replace("broken", ""))  # the script is dropped
+        self.assertEqual(text.partition("Message body:\n")[2], "The heater\nis broken.")  # the script is dropped
+        for receipt in (listed.user_text, text.user_text):
+            self.assertIn("Heater", receipt)
+            self.assertIn("sam@example.org", receipt)
+            self.assertNotRegex(receipt, r"(?i)mailbox message id|internal lookup|\[id |read_mail|Message body:")
+        self.assertIn("No files are attached", text.user_text)
         self.assertTrue(all(FakeImap.readonly))
+
+    def test_mail_matches_keep_same_subject_senders_and_internal_ids_together(self):
+        FakeImap.stored.append(ORIGINAL.replace(b"Sam <sam@example.org>", b"Lee <lee@example.org>")
+                               .replace(b"Mon, 30 Nov", b"Sun, 29 Nov").replace(b"is broken", b"is ready"))
+        result = self.tools["list_mail"].handler({})
+        directions, first, second = result.split("\n\n")
+        self.assertIn("mail app", directions)
+        for number, match, name, date, uid, body in [(1, first, "Lee", "29 Nov", "2", "is ready"),
+                                                    (2, second, "Sam", "30 Nov", "1", "is broken")]:
+            with self.subTest(name=name):
+                self.assertIn(f"Match {number} (unread)\nSubject: Heater\nFrom: {name}", match)
+                self.assertIn(date, match)
+                receipt_id = re.search(rf"Happy Bot lookup for match {number}: \[id (\d+)\]", match)[1]
+                self.assertEqual(receipt_id, uid)
+                self.assertIn(body, self.tools["read_mail"].handler({"id": receipt_id}))
+
+    def test_an_unparseable_multipart_message_does_not_claim_no_attachment(self):
+        FakeImap.stored = [b'Content-Type: multipart/mixed; boundary="end"\r\n\r\nPart boundaries missing.']
+        read = self.tools["read_mail"].handler
+        result = read({"id": "1"})
+        self.assertIn("Attachment inventory incomplete", result)
+        self.assertIn("Attachment inventory incomplete", result.user_text)
+        self.assertNotIn("No files are attached", result.user_text)
+        self.assertNotIn("Attachments: none", result)
+        with self.assertRaisesRegex(ToolFailure, "Cannot verify"):
+            read({"id": "1", "attachment": 1})
+
+    def test_missing_attachment_is_reported_even_when_the_sender_claims_one(self):
+        message = email.message.EmailMessage()
+        message.set_content("The updated voucher is attached.")
+        message.add_alternative("<p>The updated voucher is attached.</p>", subtype="html")
+        FakeImap.stored = [message.as_bytes()]
+        read = self.tools["read_mail"].handler
+        with mock.patch.object(mail_client.document_text, "extract") as extract:
+            result = read({"id": "1"})
+            self.assertTrue(result.startswith("Attachments: none. No files are attached to this message."))
+            self.assertIn("Message body:\nThe updated voucher is attached.", result)
+            with self.assertRaisesRegex(ToolFailure, "no attachments"):
+                read({"id": "1", "attachment": 1})
+            extract.assert_not_called()
+        self.assertTrue(all(FakeImap.readonly))
+
+    def test_inventory_distinguishes_unreadable_deferred_and_extracted_files(self):
+        message = email.message.EmailMessage()
+        message.set_content("See the attached files.")
+        message.add_attachment(b"archive", maintype="application", subtype="zip", filename="docs.zip")
+        message.add_attachment(b"", maintype="text", subtype="plain", filename="empty.txt")
+        message.add_attachment(b"confirmed", maintype="text", subtype="plain", filename="notes.txt")
+        message.add_attachment(b"pickup", maintype="text", subtype="plain", filename="transfer.txt")
+        FakeImap.stored = [message.as_bytes()]
+        read = self.tools["read_mail"].handler
+        result = read({"id": "1"})
+        self.assertTrue(result.startswith("Attachments: 4\n"))
+        self.assertIn("docs.zip (application/zip, unsupported file type)", result)
+        self.assertIn("empty.txt (text/plain, no readable file data)", result)
+        self.assertIn("notes.txt (text/plain, text extracted)", result)
+        self.assertIn("transfer.txt (text/plain, not previewed, Happy Bot can read attachment 4)", result)
+        for detail in ("docs.zip — unsupported file type", "empty.txt — no readable file data",
+                       "notes.txt — text extracted", "No local copy was saved"):
+            self.assertIn(detail, result.user_text)
+        self.assertNotIn("Happy Bot can read attachment", result.user_text)
+        self.assertIn("Attachment 3: notes.txt\nconfirmed", result)
+        self.assertNotIn("pickup", result)
+        self.assertIn("unsupported file type", read({"id": "1", "attachment": 1}))
+        self.assertIn("Attachment 4: transfer.txt\npickup", read({"id": "1", "attachment": 4}))
+        self.assertTrue(all(FakeImap.readonly))
+
+    def test_inventory_detects_unnamed_mixed_files_and_labels_inline_resources(self):
+        message = email.message.EmailMessage()
+        message.set_content('<img src="cid:logo">', subtype="html")
+        message.add_related(b"logo", maintype="image", subtype="png", cid="<logo>")
+        message.add_attachment(b"pdf", maintype="application", subtype="pdf")
+        del message.get_payload()[-1]["Content-Disposition"]
+        FakeImap.stored = [message.as_bytes()]
+        read = self.tools["read_mail"].handler
+        with mock.patch.object(mail_client.document_text, "extract", return_value="") as extract:
+            result = read({"id": "1"})
+            self.assertIn("Attachments: 1\nInline files: 1\n", result)
+            self.assertIn("Attachment 1: unnamed file (inline, image/png, no text extracted", result)
+            self.assertIn("Attachment 2: unnamed file (application/pdf, no text extracted", result)
+            self.assertIn("Attachments: 1. Inline files: 1.", result.user_text)
+            self.assertIn("Inline file unnamed file — no text extracted", result.user_text)
+            self.assertNotIn("OCR on attachment", result.user_text)
+            self.assertIn("Happy Bot can try OCR on attachment 2", result)
+            self.assertIn("no readable text", read({"id": "1", "attachment": 2}))
+            self.assertEqual(extract.call_args.args[:2], (b"pdf", ".pdf"))
+            self.assertIs(extract.call_args.kwargs["ocr"], True)
+
+    def test_signature_images_do_not_displace_the_attached_document_preview(self):
+        message = email.message.EmailMessage()
+        message.set_content("Signature images.", subtype="html")
+        for i in range(3):
+            message.add_related(b"logo", maintype="image", subtype="png", cid=f"<logo{i}>")
+        message.add_attachment("Pickup is at Gate 5.", filename="transfer.txt")
+        FakeImap.stored = [message.as_bytes()]
+        result = self.tools["read_mail"].handler({"id": "1"})
+        self.assertIn("Attachments: 1\nInline files: 3", result)
+        self.assertIn("Attachment 4: transfer.txt\nPickup is at Gate 5.", result)
+
+    def test_read_mail_previews_attachment_and_can_continue_reading_it(self):
+        message = email.message.EmailMessage()
+        message.set_content("See booking confirmation.")
+        message.add_attachment(b"Departure April 29. " + b"x" * 2400 + b" Return May 22.",
+                               maintype="text", subtype="plain", filename="booking.txt")
+        FakeImap.stored = [message.as_bytes()]
+        read = self.tools["read_mail"].handler
+        preview = read({"id": "1"})
+        self.assertIn("Attachment 1: booking.txt\nDeparture April 29.", preview)
+        self.assertIn("offset 2400", preview)
+        continued = read({"id": "1", "attachment": 1, "offset": 2400})
+        self.assertIn("Return May 22.", continued)
+        self.assertIn("booking.txt", continued.user_text)
+        self.assertIn("No local copy was saved", continued.user_text)
+        for internal in ("Return May", "Mailbox message ID", "offset"):
+            self.assertNotIn(internal, continued.user_text)
+        with self.assertRaisesRegex(ToolFailure, "attachment number"):
+            read({"id": "1", "attachment": 2})
+        self.assertTrue(all(FakeImap.readonly))
+
+    def test_mail_search_never_drops_query_on_retry(self):
+        search = self.tools["list_mail"].handler
+        with mock.patch.object(mail_client, "messages", return_value=[]) as messages:
+            for key in ("words", "query"):
+                self.assertIn("No matches", search({key: "New Zealand"}))
+                self.assertEqual(messages.call_args.args[1], "New Zealand")
+            messages.reset_mock()
+            with self.assertRaises(ToolFailure):
+                search({"search": "New Zealand"})
+            messages.assert_not_called()
+
+    def test_unread_filter_reports_the_scope_of_matches_and_misses(self):
+        search = self.tools["list_mail"].handler
+        with mock.patch.object(mail_client, "messages", return_value=[]) as messages:
+            ordinary = search({"query": "booking"})
+            self.assertEqual(messages.call_args.args[1:], ("booking", False, 10))
+            self.assertNotIn("unread", ordinary.user_text)
+            restricted = search({"query": "booking", "unread": True})
+            self.assertEqual(messages.call_args.args[1:], ("booking", True, 10))
+            self.assertIn("Only unread messages were searched.", restricted.model_text)
+            self.assertEqual(restricted.user_text, "No unread messages matched the search.")
+            messages.return_value = [{"uid": "7", "subject": "Booking draft", "from": "Travel",
+                                      "date": "2028-03-01", "unread": True}]
+            found = search({"query": "booking", "unread": True})
+            self.assertIn("Only unread messages were searched.", found.model_text)
+            self.assertIn("Found 1 unread message.", found.user_text)
+            messages.reset_mock()
+            with self.assertRaisesRegex(ToolFailure, "true or false"):
+                search({"unread": "false"})
+            messages.assert_not_called()
+
+    def test_gmail_search_and_read_use_the_same_all_mail_folder(self):
+        account = dict(self.settings["pim"]["mail"], imap_host="imap.gmail.com")
+        box = FakeImap()
+        with mock.patch.object(mail_client, "_imap", return_value=box), \
+                mock.patch.object(box, "list", return_value=("OK", [br'(\All) "/" "[Gmail]/All Mail"'])), \
+                mock.patch.object(box, "select", wraps=box.select) as select, \
+                mock.patch.object(box, "uid", wraps=box.uid) as uid:
+            rows = mail_client.messages(account, "2028 trip New Zealand")
+            uid.assert_any_call("SEARCH", "ALL", "X-GM-RAW", b'"2028 trip New Zealand"')
+            self.assertEqual(rows[0]["uid"], "all:1")
+            self.assertEqual(mail_client.read(account, rows[0]["uid"])["subject"], rows[0]["subject"])
+            self.assertEqual(select.call_args_list, [mock.call('"[Gmail]/All Mail"', readonly=True)] * 2)
+
+    def test_imap_search_matches_separate_terms_and_reports_server_refusals(self):
+        account = self.settings["pim"]["mail"]
+        box = FakeImap()
+        with mock.patch.object(mail_client, "_imap", return_value=box), \
+                mock.patch.object(box, "uid", return_value=("OK", [b""])) as uid:
+            self.assertEqual(mail_client.messages(account, "New Zealand", unread=True), [])
+            uid.assert_called_once_with("SEARCH", "UNSEEN", "TEXT", b'"New"', "TEXT", b'"Zealand"')
+            uid.return_value = ("NO", [b"unavailable"])
+            with self.assertRaisesRegex(mail_client.MailError, "complete the search"):
+                mail_client.messages(account, "New Zealand")
 
     def test_read_only_setup_uses_only_imap_and_revokes_write_tools(self):
         server = SimpleNamespace(settings=self.settings, mutate_settings=lambda change: change(self.settings),

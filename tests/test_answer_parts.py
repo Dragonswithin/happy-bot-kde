@@ -16,15 +16,39 @@ MODULE = (Path(__file__).resolve().parent.parent
           / "plasmoid/io.github.dragonswithin.happybot/contents/ui/answerParts.js")
 
 
-def split(markdown: str, home: str = "/home/u") -> list[dict]:
+def evaluate(function: str, *arguments: str):
     source = MODULE.read_text(encoding="utf-8").replace(".pragma library", "")
-    script = source + f"\nprocess.stdout.write(JSON.stringify(split({json.dumps(markdown)}, {json.dumps(home)})));"
+    script = source + f"\nprocess.stdout.write(JSON.stringify({function}(...{json.dumps(arguments)})));"
     completed = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20, check=True)
     return json.loads(completed.stdout)
 
 
+def split(markdown: str, home: str = "/home/u") -> list[dict]:
+    return evaluate("split", markdown, home)
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class AnswerPartsTests(unittest.TestCase):
+    def test_terminal_wrappers_keep_distinct_text_and_only_drop_real_duplicates(self) -> None:
+        original = "The package was removed."
+        for tag in ("answer", "response"):
+            for summary, expected in ((original, original), ("Two dependencies remain.", original + "\n\nTwo dependencies remain.")):
+                raw = f"{original}\n\n<{tag}>\n{summary}\n</{tag}>"
+                self.assertEqual(evaluate("presentation", raw, "Remove the package."),
+                                 {"markdown": expected, "speech": expected})
+        self.assertEqual(evaluate("presentation", "<answer>\nNothing attached.\n</an", "")["markdown"], "Nothing attached.")
+        self.assertEqual(evaluate("presentation", "<answer>\nThe result is", "")["markdown"], "The result is")
+
+    def test_code_examples_inline_literals_and_nonterminal_tags_are_untouched(self) -> None:
+        for raw in ("Use `<answer>` here.", "~~~xml\n\n<answer>\nYes\n</answer>\n~~~",
+                    "Example:\n\n<answer>\nYes\n</answer>\nDifferent paragraph.",
+                    "    <answer>\n    Yes\n    </answer>"):
+            self.assertEqual(evaluate("presentation", raw, "Show XML."), {"markdown": raw, "speech": raw})
+        for raw in ("<response>\n<item>Done.</item>\n</response>", "<answer>Ready.</answer>"):
+            presentation = evaluate("presentation", raw, "Return literal XML.")
+            self.assertEqual(presentation["speech"], raw)
+            self.assertEqual(split(presentation["markdown"]), [{"kind": "code", "language": "xml", "code": raw}])
+
     def test_code_blocks_are_separate_parts_with_their_language(self) -> None:
         parts = split("Run this:\n\n```bash\nsudo pacman -Syu\n```\nThen reboot.")
         self.assertEqual([part["kind"] for part in parts], ["text", "code", "text"])

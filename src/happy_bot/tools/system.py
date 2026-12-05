@@ -382,8 +382,10 @@ def system_tools() -> list[Tool]:
 
     return [
         Tool("get_volume", "Current output volume and whether sound is muted.", object_schema(), RISK_READ, get_volume),
-        change("set_volume", "Set the output volume in percent and/or mute or unmute sound.",
-               object_schema({"percent": {"type": "number", "description": "0 to 150"}, "mute": {"type": "boolean"}}),
+        change("set_volume", "Change the output volume or mute state. Supply only the fields the user asks to change.",
+               object_schema({"percent": {"type": "number", "description": "0 to 150. Omit to keep the volume."},
+                              "mute": {"type": "boolean", "description": "True mutes and false unmutes. "
+                                       "Omit for a volume-only request to preserve the current mute state."}}),
                set_volume, lambda a: f"Set volume {a.get('percent', '')} mute={a.get('mute', '')}".strip()),
         change("media_control", "Control the running media player: play_pause, play, pause, stop, next, previous.",
                object_schema({"action": {"type": "string", "enum": list(MEDIA_ACTIONS)},
@@ -394,7 +396,9 @@ def system_tools() -> list[Tool]:
         change("connect_wifi", "Connect to a Wi-Fi network by name. Give the password only for a network that "
                "has not been used before.", object_schema({"ssid": text, "password": text}, ["ssid"]),
                connect_wifi, lambda a: f"Connect to Wi-Fi {a.get('ssid', '')}"),
-        change("set_radio", "Turn Wi-Fi or Bluetooth on or off.",
+        change("set_radio", "Turn one radio, Wi-Fi or Bluetooth, on or off. Change only radios the user asks "
+               "to switch. If asked to leave a radio on or off, skip it. Use two calls only when both "
+               "radios are explicitly requested to change.",
                object_schema({"radio": {"type": "string", "enum": ["wifi", "bluetooth"]}, "enabled": {"type": "boolean"}},
                              ["radio", "enabled"]), set_radio,
                lambda a: f"Turn {a.get('radio', '')} {'on' if a.get('enabled') else 'off'}"),
@@ -415,8 +419,9 @@ def system_tools() -> list[Tool]:
         change("set_color_scheme", "Switch the Plasma colour scheme, for example BreezeDark for dark mode or "
                "BreezeLight for light mode.", object_schema({"scheme": text}, ["scheme"]), set_color_scheme,
                lambda a: f"Colour scheme {a.get('scheme', '')}"),
-        change("write_kde_setting", "Write one KDE configuration value (kwriteconfig6). Read it first with "
-               "read_kde_setting.", object_schema({"file": text, "group": text, "key": text,
+        change("write_kde_setting", "Write one KDE configuration value outside the KDE settings schemas "
+               "(kwriteconfig6). For a known desktop setting, use change_desktop_setting. Read an outside-schema "
+               "key first with read_kde_setting.", object_schema({"file": text, "group": text, "key": text,
                                                    "value": {"type": ["string", "number", "boolean"]}},
                                                   ["file", "group", "key", "value"]), write_kde_setting,
                lambda a: f"Set {a.get('file', '')} [{a.get('group', '')}] {a.get('key', '')} = {a.get('value', '')}",
@@ -428,10 +433,13 @@ def system_tools() -> list[Tool]:
         change("session_action", "Lock the screen, suspend, log out, restart or shut down the computer.",
                object_schema({"action": {"type": "string", "enum": list(SESSION_ACTIONS)}}, ["action"]), session_action,
                lambda a: f"Session: {a.get('action', '')}", classify_session),
-        change("dbus_call", "Call a DBus method on the session or system bus (via qdbus6), for desktop features no "
-               "other tool covers. 'method' is the full name, for example org.kde.KWin.showDesktop.",
+        change("dbus_call", "Call a D-Bus method on the session or system bus for desktop features no other tool "
+               "covers. Copy the full interface-qualified method exactly when supplied, even when its interface "
+               "repeats the service name.",
                object_schema({"bus": {"type": "string", "enum": ["session", "system"]}, "service": text, "path": text,
-                              "method": text, "arguments": {"type": "array", "items": {}}}, ["service", "path", "method"]),
+                              "method": {"type": "string", "description": "Complete interface and member, "
+                                         "e.g. org.kde.KWin.showDesktop"},
+                              "arguments": {"type": "array", "items": {}}}, ["service", "path", "method"]),
                dbus_call, lambda a: f"DBus {a.get('bus', 'session')}: {a.get('service', '')} {a.get('method', '')}",
                classify_dbus),
     ]

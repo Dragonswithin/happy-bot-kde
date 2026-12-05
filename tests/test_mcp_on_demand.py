@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,9 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: E402,F401  (must come before the package: private runtime dir)
 
 from happy_bot import office_apps, office_craft, office_routes, settings as settings_store  # noqa: E402
-from happy_bot.mcp_client import ToolResult  # noqa: E402
-from happy_bot.tools import mcp_bridge  # noqa: E402
-from happy_bot.tools.registry import RISK_CHANGE, RISK_DANGER, RISK_READ, ToolFailure  # noqa: E402
+from happy_bot.mcp_client import McpError, ToolResult  # noqa: E402
+from happy_bot.tools import catalog, mcp_bridge  # noqa: E402
+from happy_bot.tools.registry import CallContext, call_context, RISK_CHANGE, RISK_DANGER, RISK_READ, ToolFailure  # noqa: E402
 
 SHEET_TOOLS = [{"name": "write_range", "description": "Write values", "inputSchema": {
     "type": "object", "properties": {"range": {"type": "string"}, "values": {"type": "array"}}, "required": ["range"]}},
@@ -78,6 +79,102 @@ class OnDemandTest(unittest.TestCase):
                                    ({"app": "sheets", "tool": "write_range", "arguments": [1]}, "must be an object")):
             with self.subTest(arguments=arguments), self.assertRaisesRegex(ToolFailure, message):
                 use.handler(arguments)
+
+    def test_discover_connections_without_starting_apps_then_use_the_actual_tool(self):
+        manager = FakeManager()
+        tools, _ = mcp_bridge.mcp_tools(manager, settings())
+        by_name = {tool.name: tool for tool in tools}
+        listing = by_name["list_app_tools"]
+        connections = json.loads(listing.handler({}))["connections"]
+        self.assertEqual([item["app"] for item in connections], ["search", "sheets"])
+        self.assertEqual(connections[0]["tool_count"], 1)
+        self.assertIn("on demand", connections[1]["status"])
+        self.assertEqual([item["app"] for item in json.loads(listing.handler({"search": "spreadsheet"}))["connections"]],
+                         ["sheets"])
+        direct = json.loads(listing.handler({"app": "search"}))
+        self.assertEqual(direct["call"], "direct")
+        by_name[direct["tools"][0]["name"]].handler({"query": "term"})
+        self.assertEqual(manager.listed, ["search"])
+        self.assertEqual(manager.calls, [("search", "search", {"query": "term"})])
+
+    def test_discovery_respects_server_health_and_access_filters(self):
+        setup = settings(tools=["write_range"])
+        setup["tool_servers"]["hidden"] = {**setup["tool_servers"]["search"], "enabled": False}
+        setup["tool_servers"]["down"] = dict(setup["tool_servers"]["search"])
+        setup["agent"]["local_only"] = True
+        setup["roles"]["file_search"] = {"server": "sheets", "tool": "write_range"}
+        setup["roles"]["web_search"] = {"server": "sheets", "tool": "write_range"}
+        manager = FakeManager()
+        def list_reachable(name):
+            if name == "down":
+                raise McpError("server unavailable")
+            return FakeManager.list_tools(manager, name)
+
+        with mock.patch.object(manager, "list_tools", side_effect=list_reachable):
+            tools, warnings = mcp_bridge.mcp_tools(manager, setup)
+            listing, call = tools[-2:]
+            connections = json.loads(listing.handler({}))["connections"]
+            self.assertEqual({item["app"] for item in connections}, {"sheets", "search"})
+            self.assertTrue(warnings)
+            self.assertEqual(json.loads(listing.handler({"app": "sheets"}))["tools"], [])
+            with self.assertRaisesRegex(ToolFailure, "no tool"):
+                call.handler({"app": "sheets", "tool": "write_range"})
+        self.assertEqual(manager.calls, [])
+
+    def test_native_accounts_match_the_tools_available_in_this_turn(self):
+        setup = settings_store.validate_settings({"pim": {"mail": {"user": "tester", "imap_host": "imap.example",
+                                                                    "read_only": True},
+                                                         "dav": {"user": "tester", "url": "https://cal.example"}}})
+
+        def registry():
+            return catalog.build_registry(FakeManager(), setup, lambda: setup)[0]
+
+        tools = registry()
+        listing = tools.get("list_app_tools")
+
+        def connections():
+            return {row["app"]: row["tools"] for row in json.loads(listing.handler({}))["connections"]}
+
+        available = connections()
+        self.assertEqual(available["account:mail"], ["list_mail", "read_mail"])
+        self.assertIn("add_event", available["account:calendar"])
+        self.assertIn("account:contacts", available)
+        token = call_context.set(CallContext(lambda _: None, threading.Event(), tools.reads_only()))
+        try:
+            self.assertEqual(connections()["account:calendar"], ["agenda"])
+        finally:
+            call_context.reset(token)
+        setup["agent"]["disabled_tool_groups"] = ["schedule"]
+        self.assertIsNone(registry().get("list_app_tools"))
+
+    def test_guidance_uses_only_the_current_menus_visible_on_demand_apps(self):
+        manager = FakeManager()
+        setup = settings()
+        setup["agent"]["local_only"] = True
+        setup["tool_servers"]["disabled"] = {**setup["tool_servers"]["sheets"], "enabled": False}
+        setup["tool_servers"]["remote"] = {**setup["tool_servers"]["sheets"], "command": "", "url": "https://remote.example/mcp"}
+        registry, _ = catalog.build_registry(manager, setup, lambda: setup)
+        hint = mcp_bridge.app_discovery_hint(registry)
+        self.assertIn("sheets: spreadsheets", hint)
+        self.assertNotIn("disabled", hint)
+        self.assertNotIn("remote", hint)
+        self.assertEqual(manager.listed, ["search"])
+        self.assertEqual(mcp_bridge.app_discovery_hint(registry.reads_only()), "")
+        self.assertEqual(mcp_bridge.app_discovery_hint(registry.without({"list_app_tools"})), "")
+        self.assertEqual(mcp_bridge.app_discovery_hint(None), "")
+
+    def test_discovery_filters_across_operation_names_descriptions_and_argument_names(self):
+        manager = FakeManager()
+        listing = mcp_bridge.on_demand_tools(manager, settings())[0]
+        no_app = json.loads(listing.handler({"search": "unsupported operation"}))
+        self.assertEqual(no_app["connections"], [])
+        self.assertIn("Omit search", no_app["hint"])
+        self.assertEqual(manager.listed, [])
+        found = json.loads(listing.handler({"app": "sheets", "search": "write the values in a range"}))
+        self.assertEqual([item["name"] for item in found["tools"]], ["write_range"])
+        empty = json.loads(listing.handler({"app": "sheets", "search": "unsupported operation"}))
+        self.assertEqual(empty["tools"], [])
+        self.assertIn("Omit search", empty["hint"])
 
     def test_a_long_listing_asks_for_a_narrower_search(self):
         manager = FakeManager()

@@ -30,15 +30,20 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
 import time
+from pathlib import Path
 from typing import Any
 
+from .. import tool_storage
 from ..desktop_context import run_command
 from .power import run_checked
-from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
+from .project_workspace import project_path
+from .registry import AssessedArguments, RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolResult, object_schema
 
 MAX_LINES = 120
 _UNIT = re.compile(r"^[A-Za-z0-9@:._-]{1,120}$")
+_PATCH_COMMAND = {"Staged": "`git diff --cached` for staged changes", "Unstaged": "`git diff` for unstaged changes"}
 
 
 def read_journal(arguments: dict[str, Any]) -> str:
@@ -123,20 +128,140 @@ def stop_process(arguments: dict[str, Any]) -> str:
     return "Asked to stop: " + ", ".join(f"{name} ({pid})" for pid, name in found)
 
 
+def _git_worktree(selected: Path) -> tuple[Path, list[str]]:
+    # rev-parse only resolves paths. Commands that inspect files or consult repository helpers run in isolation.
+    location = run_command(["git", "-C", str(selected), "rev-parse", "--show-toplevel", "--absolute-git-dir",
+                            "--path-format=absolute", "--git-common-dir"], timeout=10)
+    paths = location["stdout"].splitlines()
+    if not location["ok"] or len(paths) != 3:
+        raise ToolFailure(f"{selected} is not a Git repository with a working tree.")
+    root, metadata, common = map(Path, paths)
+    command = ["git", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+               "-c", "core.quotePath=true"]
+    return root, tool_storage.repository_command(command, root, (metadata, common))
+
+
+def _status_sections(status: str) -> tuple[str, str, bool]:
+    branch = {}
+    groups = {name: [] for name in ("Staged", "Unstaged", "Untracked", "Conflicts")}
+    actions = {"A": "added", "M": "modified", "D": "deleted", "R": "renamed", "C": "copied", "T": "type changed"}
+    for line in status.splitlines():
+        if line.startswith("# branch."):
+            key, _, value = line[len("# branch."):].partition(" ")
+            branch[key] = value
+        elif line.startswith("? "):
+            groups["Untracked"].append(line[2:])
+        elif line.startswith("u "):
+            groups["Conflicts"].append(line.split(" ", 10)[10])
+        elif line.startswith(("1 ", "2 ")):
+            # Porcelain v2 uses '.' for a clean column, and quotes unusual path characters.
+            # Only split the fixed fields. The path itself may have leading or embedded spaces.
+            fields = line.split(" ", 9 if line.startswith("2 ") else 8)
+            path, _, original = fields[-1].partition("\t")
+            for group, code in zip(("Staged", "Unstaged"), fields[1]):
+                if code != ".":
+                    name = f"{original} -> {path}" if code in ("R", "C") and original else path
+                    groups[group].append(f"{actions.get(code, code)} {name}")
+
+    head = branch["head"]
+    if head == "(detached)":
+        head = f"detached HEAD at {branch['oid'][:12]}"
+    lines = [f"Branch: {head}"]
+    if "upstream" in branch:
+        upstream = branch["upstream"]
+        if "ab" in branch:
+            ahead, behind = branch["ab"].split()
+            upstream += f" (ahead {ahead[1:]}, behind {behind[1:]})"
+        lines.append(f"Upstream: {upstream}")
+    for group, entries in groups.items():
+        lines.append(f"{group}: {len(entries) or 'none'}")
+        for entry in entries[:12]:
+            lines.append("  " + (entry[:200] + "…" if len(entry) > 200 else entry))
+        if len(entries) > 12:
+            lines.append(f"  … {len(entries) - 12} more")
+    commands = [command for group, command in _PATCH_COMMAND.items() if groups[group]]
+    if commands:
+        lines.append("Status counts paths. The changed lines and values are in the patches.")
+        lines.append("For manual inspection in the project folder, run " + " and ".join(commands) + ".")
+    counts = " · ".join(f"{group}: {len(entries)}" for group, entries in groups.items() if entries)
+    return "\n".join(lines), f"Branch: {head}\n" + (counts or "Working tree clean."), branch["oid"] != "(initial)"
+
+
 def git_summary(arguments: dict[str, Any]) -> str:
-    repo = os.path.abspath(os.path.expanduser(str(arguments.get("repository") or "")))
-    if not os.path.isdir(repo):
-        raise ToolFailure(f"{repo} is not a folder")
-    git = ["git", "-C", repo]
-    branch = run_command(git + ["branch", "--show-current"], timeout=10)
-    if not branch["ok"]:
-        raise ToolFailure(f"{repo} is not a Git repository")
-    status = run_command(git + ["status", "--short"], timeout=20)["stdout"].strip()
+    selected = project_path(str(arguments.get("repository") or "."))
+    if not selected.is_absolute() and not arguments.get("repository"):
+        raise ToolFailure("Choose a project folder or give the path to the Git repository.")
+    if not selected.is_dir():
+        raise ToolFailure(f"{selected} is not a folder")
+    root, git = _git_worktree(selected.absolute())
+    if isinstance(arguments, AssessedArguments):
+        arguments.git_context = (selected.resolve(), root)
+    status = run_command([*git, "status", "--porcelain=v2", "--branch", "--ahead-behind", "--untracked-files=all"],
+                         timeout=20)
+    if not status["ok"]:
+        raise ToolFailure(status["stderr"].strip() or "Git could not read the working tree status.")
+    summary, user_summary, has_commits = _status_sections(status["stdout"])
     since = ["--since=midnight"] if arguments.get("today") else ["-n", "10"]
-    log = run_command(git + ["log", "--date=short", "--pretty=%h %ad %s", *since], timeout=20)["stdout"].strip()
-    stat = run_command(git + ["diff", "--shortstat"], timeout=20)["stdout"].strip()
-    return (f"Branch: {branch['stdout'].strip() or '(detached)'}\nUncommitted: {stat or 'none'}\n"
-            f"{status[:3000] or ''}\nCommits{' today' if arguments.get('today') else ''}:\n{log or 'none'}")
+    history = "none"
+    if has_commits:
+        log = run_command([*git, "log", "--no-patch", "--no-show-signature", "--date=short", "--pretty=%h %ad %s",
+                           *since], timeout=20)
+        history = (log["stdout"].strip() or "none") if log["ok"] else "Could not read the commit log."
+    return ToolResult(f"{summary}\nCommits{' today' if arguments.get('today') else ''}:\n{history}", user_summary)
+
+
+def git_diff(arguments: dict[str, Any]) -> str:
+    selected = project_path(str(arguments.get("repository") or "."))
+    if not selected.is_absolute() or not selected.is_dir():
+        raise ToolFailure("Give the full path to the repository folder.")
+    root, git = _git_worktree(selected)
+    if isinstance(arguments, AssessedArguments):
+        arguments.git_context = (selected.resolve(), root)
+    scope = arguments.get("scope", "unstaged")
+    if scope not in ("staged", "unstaged", "both"):
+        raise ToolFailure("Choose staged, unstaged or both.")
+    file = arguments.get("file")
+    if file is not None:
+        if not isinstance(file, str) or not file or Path(file).is_absolute() or ".." in Path(file).parts:
+            raise ToolFailure("Give a file relative to the repository root.")
+        tool_storage.checked_path(root / file)
+    scopes = ("staged", "unstaged") if scope == "both" else (scope,)
+    headings = {"staged": "Staged changes (HEAD to index)", "unstaged": "Unstaged changes (index to working tree)"}
+    sections = []
+    observations = []
+    for side in scopes:
+        command = [*git, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]
+        if scope == "both":
+            command.append("--unified=0")  # Separate comparisons; omit surrounding unchanged lines.
+        if side == "staged":
+            command.append("--cached")
+        command.append("--")
+        if file is not None:
+            command.append(file)
+        patch = _read_patch(command, 3650 if scope == "both" else 7500)
+        sections.append(f"{headings[side]}:\n" + (patch or f"No {side} changes to tracked files."))
+        observations.append(f"{side.capitalize()}: " + ("changes found" if patch else "no changes"))
+    if scope != "both":
+        other = "Unstaged" if scope == "staged" else "Staged"
+        sections.append(f"Only the {scope} patch was read. Lines prefixed with a space are unchanged context. "
+                        f"In the project folder, run {_PATCH_COMMAND[other]}.")
+    return ToolResult("\n\n".join(sections), f"Compared {file or root.name or root}.\n" + " · ".join(observations))
+
+
+def _read_patch(command: list[str], limit: int) -> str:
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        timer = threading.Timer(20, proc.kill)
+        timer.start()
+        try:
+            raw = proc.stdout.read(limit + 1)
+            if len(raw) > limit:
+                proc.kill()
+                return raw[:limit].decode(errors="replace") + "\n[Diff truncated. Choose a file for a narrower diff.]"
+            if proc.wait() != 0:
+                raise ToolFailure(raw.decode(errors="replace").strip() or "Git could not finish reading the diff.")
+        finally:
+            timer.cancel()
+    return raw.decode(errors="replace").rstrip("\n")
 
 
 def containers(arguments: dict[str, Any]) -> str:
@@ -211,21 +336,28 @@ def developer_tools() -> list[Tool]:
                             "contains": text, "lines": {"type": "integer"}}), RISK_READ, read_journal,
              summarize=lambda a: "Read the system log"),
         Tool("user_services", "The user's background services: which run and which failed.", object_schema(),
-             RISK_READ, user_services, summarize=lambda a: "List background services"),
+             RISK_READ, user_services, summarize=lambda a: "List background services", allow_repeated_calls=True),
         Tool("user_service_action", "Start, stop, restart or show the status of one of the user's services.",
              object_schema({"unit": text, "action": {"type": "string", "enum": ["start", "stop", "restart", "status"]}},
                            ["unit", "action"]), RISK_CHANGE, user_service_action,
              summarize=lambda a: f"{str(a.get('action', '?')).capitalize()} the service {a.get('unit', '?')}"),
         Tool("processes", "The programs using the most CPU or memory.",
              object_schema({"sort": {"type": "string", "enum": ["cpu", "memory"]}, "limit": {"type": "integer"}}),
-             RISK_READ, processes, summarize=lambda a: "Check running programs"),
+             RISK_READ, processes, summarize=lambda a: "Check running programs", allow_repeated_calls=True),
         Tool("stop_process", "Stop a program of the user's by pid or name. Its unsaved work is lost.",
              object_schema({"process": text}, ["process"]), RISK_DANGER, stop_process,
              classify=lambda a: (RISK_DANGER, "the program's unsaved work is lost"),
              summarize=lambda a: f"Stop {a.get('process', '?')}"),
-        Tool("git_summary", "A Git repository's branch, uncommitted changes and recent (or today's) commits.",
-             object_schema({"repository": text, "today": {"type": "boolean"}}, ["repository"]), RISK_READ,
+        Tool("git_summary", "Show the branch, staged, unstaged and untracked paths, and recent or today's commits. "
+             "To answer a question about staged and unstaged lines or values, inspect them with git_diff scope both. "
+             "Give terminal instructions when the user asks how to inspect the changes.",
+             object_schema({"repository": text, "today": {"type": "boolean"}}), RISK_READ,
              git_summary, summarize=lambda a: f"Check the repository {a.get('repository', '?')}"),
+        Tool("git_diff", "Read changed lines and values. When comparing staged and unstaged changes, use scope "
+             "both for the two labeled patches in one call. Use staged for the index alone or unstaged for "
+             "the working tree alone. Optionally narrow to a file.",
+             object_schema({"repository": text, "scope": {"type": "string", "enum": ["unstaged", "staged", "both"]},
+                            "file": {"type": "string", "description": "Path relative to the repository root"}}), RISK_READ, git_diff, summarize=lambda a: "Read repository changes"),
         Tool("containers", "Docker or Podman containers and their state, or the end of one container's log.",
              object_schema({"logs_of": text}), RISK_READ, containers, summarize=lambda a: "Check containers"),
         Tool("network_check", "Check a host: DNS lookup, ping, and optionally whether a TCP port answers.",

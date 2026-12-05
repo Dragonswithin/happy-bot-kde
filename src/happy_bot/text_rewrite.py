@@ -49,7 +49,8 @@ MAX_TEXT_CHARS = 8000
 MAX_INSTRUCTION_CHARS = 300
 REWRITE_SYSTEM = ("You rewrite text the user selected in one of their applications. Reply with the result only: "
                   "no introduction, no quotes around it, no notes about what you changed. Keep the text's language, "
-                  "meaning, names, numbers, line breaks and formatting unless the task says otherwise.")
+                  "meaning, names, numbers, line breaks and formatting unless the task says otherwise. "
+                  "For spelling corrections, change only the misspelled words and keep the original punctuation.")
 EXPLAIN_SYSTEM = ("You explain text the user selected in one of their applications. Reply with the explanation "
                   "only, in a few plain sentences, without repeating or rewriting the text.")
 # style: (task given to the model, whether the result replaces the selection)
@@ -65,8 +66,15 @@ LANGUAGES = {"en": "English", "de": "German", "fr": "French", "es": "Spanish", "
              "nl": "Dutch", "pl": "Polish", "sv": "Swedish", "da": "Danish", "nb": "Norwegian", "fi": "Finnish",
              "cs": "Czech", "ru": "Russian", "uk": "Ukrainian", "tr": "Turkish", "ja": "Japanese", "zh": "Chinese",
              "ko": "Korean", "ar": "Arabic", "hi": "Hindi"}
-_THINKING = re.compile(r"<think>.*?</think>", re.S | re.I)
+_THINK_TAG = re.compile(r"<(/?)think\s*>", re.I)
 _FENCE = re.compile(r"\A```[\w-]*\n(.*)\n```\Z", re.S)
+_SPELLING_REQUEST = re.compile(
+    r"(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:(?:fix|correct|check)\s+)?"
+    r"(?:(?:all|any|my|the|these)\s+)*(?:spel{1,2}ing(?: (?:mistakes?|errors?))?|typos?|spell[- ]?check)"
+    r"(?: here| (?:in|of) (?:this|the|my|that|selected) (?:note|text|selection|message|paragraph|sentence))?"
+    r"(?:[ ,]+(?:and )?(?:keep|preserve) (?:my |the |its |all )?(?:line breaks|formatting|punctuation))?[.!?]*",
+    re.I)
+_WORD = re.compile(r"\w+(?:[-’']\w+)*")
 
 
 class RewriteError(RuntimeError):
@@ -109,15 +117,51 @@ def allowed_models(settings: dict[str, Any], input_tokens: int = 0) -> list[tupl
     return found
 
 
-def clean(reply: str) -> str:
+def clean(reply: str, source: str = "") -> str:
     """The reply without reasoning blocks, a fence around all of it, or quotes around all of it."""
-    text = _THINKING.sub("", reply).strip()
+    tags = list(_THINK_TAG.finditer(reply))
+    # Reasoning can begin in the prompt template, leaving only its closing tag in streamed content.
+    # Leave literal tags from the selection alone when the answer retains them after any reasoning.
+    source_tags = _THINK_TAG.findall(source)
+    if source_tags and [tag[1] for tag in tags[-len(source_tags):]] == source_tags:
+        tags = tags[:-len(source_tags)]
+    start, thinking = 0, False
+    visible = []
+    for tag in tags:
+        if not thinking:
+            if tag[1]:
+                visible.clear()  # An implicit opening tag began before the provider's first chunk.
+            else:
+                visible.append(reply[start:tag.start()])
+        start = tag.end()
+        thinking = not tag[1]
+    if thinking:  # The model stopped inside its reasoning.
+        return ""
+    text = ("".join(visible) + reply[start:]).strip()
     fenced = _FENCE.match(text)
-    if fenced:
+    if fenced and not _FENCE.match(source):
         text = fenced.group(1).strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'“”" or (text[:1], text[-1:]) == ("“", "”"):
+    quote = text[:1], text[-1:]
+    if len(text) >= 2 and quote in {('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’")} and quote != (source[:1], source[-1:]):
         text = text[1:-1].strip()
     return text
+
+
+def _keep_sentence_ending(source: str, result: str) -> str:
+    ending = re.search(r"[.!?…。！？]+$", source)
+    if ending and result[-1].isalnum():
+        return result + ending.group()
+    return result
+
+
+def _spelling_layout(source: str, result: str) -> str:
+    """Put the corrected words back in the selection, retaining its separators when words align."""
+    corrected = _WORD.findall(result)
+    if len(corrected) == len(_WORD.findall(source)):
+        words = iter(corrected)
+        return _WORD.sub(lambda _: next(words), source)
+    # A correction can split or join words. Keep that edit and an omitted sentence ending.
+    return _keep_sentence_ending(source, result)
 
 
 def _translation(reply: str) -> str:
@@ -153,20 +197,28 @@ def rewrite(settings: dict[str, Any], text: str, style: str, instruction: str = 
     for name, model in models:
         try:
             provider = create_provider(model, no_thinking=True)  # a short task: thinking only costs time
-            reply, used_in, used_out = "", 0, 0
+            reply, used_in, used_out, stop = "", 0, 0, ""
             for event in provider.stream(messages, [], threading.Event()):
                 if isinstance(event, TextDelta):
                     reply += event.text
                 elif isinstance(event, TurnEnd):
                     used_in, used_out = event.input_tokens, event.output_tokens
+                    stop = event.stop_reason
         except ProviderError as error:
             problems.append(f"{name}: {error}")
             continue
         spend.record(name, model, used_in, used_out)
-        result = clean(reply)
+        if stop in {"length", "max_output_tokens", "cancelled", "content_filter"}:
+            problems.append(f"{name}: the answer was incomplete")
+            continue
+        result = clean(reply, text if replaces else "")
         if style == "translate" and not instruction:
             result = _translation(result)
         if result:
+            if _SPELLING_REQUEST.fullmatch(" ".join(instruction.split())):
+                result = _spelling_layout(text, result)
+            elif style == "fix" and not instruction:
+                result = _keep_sentence_ending(text, result)
             return {"text": before + result + after if replaces else result, "model": name, "replaces": replaces}
         problems.append(f"{name}: the answer was empty")
     raise RewriteError("No AI could do it (" + "; ".join(problems) + ").")

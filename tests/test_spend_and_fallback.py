@@ -128,20 +128,22 @@ class Conversation:
         self.cancel = threading.Event()
 
 
-class Looping:
-    """A model that calls a tool on every step and never answers."""
+class NoteTaking:
+    """A long task that still has a different note to save on each step."""
 
     def __init__(self) -> None:
         self.step = 0
 
     def stream(self, messages, tools, cancel):
         self.step += 1
-        yield ToolCallReady(ToolCall(str(self.step), "note", {}))
+        number = 1 + sum(call.name == "note" for message in messages for call in message.tool_calls)
+        yield ToolCallReady(ToolCall(f"note-{number}", "note", {"text": f"Item {number}"}))
         yield TurnEnd("tool_calls", 5, 1)
 
 
 def note_registry() -> ToolRegistry:
-    return ToolRegistry([Tool("note", "Note.", object_schema(), RISK_CHANGE, lambda a: "noted",
+    return ToolRegistry([Tool("note", "Save a note.", object_schema({"text": {"type": "string"}}, ["text"]),
+                              RISK_CHANGE, lambda a: "Saved " + a["text"],
                               summarize=lambda a: "Make a note")])
 
 
@@ -217,7 +219,7 @@ class ModelOrderTests(unittest.TestCase):
     def test_a_long_request_is_handed_on_with_the_same_history_and_all_actions(self) -> None:
         conversation, events = Conversation(), []
         quick = {**LOCAL, "hand_over_long": True}
-        chain = [("small", quick, Looping()), ("big", HOSTED, Answering())]
+        chain = [("small", quick, NoteTaking()), ("big", HOSTED, Answering())]
         ask_stream._run_chain(chain, conversation, note_registry(), events.append, None, self.agent)
         self.assertIn("small handed this to big", next(e["message"] for e in events if e["type"] == "notice"))
         done = events[-1]
@@ -228,7 +230,7 @@ class ModelOrderTests(unittest.TestCase):
         for middle_handoff in (False, True):
             with self.subTest(middle_handoff=middle_handoff):
                 events = []
-                first, middle = Looping(), Looping()
+                first, middle = NoteTaking(), NoteTaking()
                 chain = [("first", {**LOCAL, "hand_over_long": True}, first),
                          ("middle", {**LOCAL, "hand_over_long": middle_handoff}, middle),
                          ("last", LOCAL, Answering())]

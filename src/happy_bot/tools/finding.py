@@ -130,11 +130,12 @@ def page_text(markup: str) -> tuple[str, str]:
     return extractor.title.strip(), text
 
 
-def read_web_page(arguments: dict[str, Any]) -> str:
-    url = str(arguments.get("url") or "").strip()
+def fetch_page(url: str, timeout: float = 20) -> tuple[str, str, str]:
+    """Read a public document and return its final URL, title, and text."""
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Happy Bot)"})
     try:
-        with urlopen(request, timeout=20, public=True) as response:
+        with urlopen(request, timeout=timeout, public=True) as response:
+            url = response.geturl()
             kind = response.headers.get_content_type()
             data = response.read(MAX_DOWNLOAD_BYTES + 1)
     except OSError as error:
@@ -153,6 +154,11 @@ def read_web_page(arguments: dict[str, Any]) -> str:
         title, text = url, data.decode("utf-8", "replace")
     else:
         raise ToolFailure(f"the address is a {kind} file, not a page that can be read as text")
+    return url, title, text
+
+
+def read_web_page(arguments: dict[str, Any]) -> str:
+    url, title, text = fetch_page(str(arguments.get("url") or "").strip())
     cut = "" if len(text) <= MAX_PAGE_CHARS else f"\n[cut: {len(text) - MAX_PAGE_CHARS} more characters]"
     return f"{title}\n{url}\n\n{text[:MAX_PAGE_CHARS]}{cut}"
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -124,7 +125,19 @@ def _how_to_open(app: dict[str, str]) -> str:
 
 
 def verify_app_install(arguments: dict[str, Any]) -> str:
-    app = _find(arguments.get("name"))
+    name = arguments.get("name")
+    try:
+        app = _find(name)
+    except ToolFailure:
+        # Some packages ship a command without a desktop entry.
+        if not isinstance(name, str) or not re.fullmatch(r"[\w][\w.+-]*", name.strip()):
+            raise
+        command = name.strip()
+        executable = shutil.which(command) or shutil.which(command.lower())
+        if not executable:
+            raise
+        return (f"Found executable {os.path.abspath(executable)} on PATH. No launcher entry for "
+                f"'{command}' was found. The executable's package ownership was not checked.")
     root = _root_of(app["path"])
     lines = [f"Found {app['name']}: launcher entry {app['path']}."]
     shell = shell_data_dirs()
@@ -194,8 +207,9 @@ def refresh_app_menu(arguments: dict[str, Any]) -> str:
 def app_visibility_tools() -> list[Tool]:
     name = {"type": "string", "description": "The application's name, for example 'Ladybird'"}
     return [
-        Tool("verify_app_install", "After installing an application, check that it is really installed and visible "
-             "in the Plasma application launcher, and how to open it.", object_schema({"name": name}, ["name"]),
+        Tool("verify_app_install", "Check an application's installed status and whether it has a visible Plasma "
+             "launcher entry. Use this to diagnose a missing launcher or find the installed executable path.",
+             object_schema({"name": name}, ["name"]),
              RISK_READ, verify_app_install, summarize=lambda a: f"Checked that {a.get('name', '')} is in the launcher"),
         Tool("refresh_app_menu", "Make newly installed applications appear in the launcher: rebuilds the menu "
              "cache and, if needed, restarts the Plasma panel right after this request.",

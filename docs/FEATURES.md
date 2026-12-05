@@ -402,6 +402,9 @@ Automation and help:
 ## 3. Answers And Knowledge
 
 - ✓ Web answers with links through the configured search tool.
+- For a research or comparison request, Happy Bot can open public pages and PDFs from
+  the configured read-only search source, compare passages, follow up on missing evidence,
+  and show links to the pages it read. Local only turns off web research.
 - ● Fetch and read a web page or PDF by URL, then summarise or answer from it.
   (public addresses only, checked live)
 - ✓ Offline reference through MCP (for example ZIM archives) when there is no
@@ -483,6 +486,8 @@ Automation and help:
 
 - ✓ Read, write, move and trash files; make folders; disk usage; bulk rename
   with preview.
+- Edit one exact passage of a UTF-8 file, with approval and undo. An ambiguous match or a
+  file changed since approval requires a fresh read.
 - ● Copy, compress and extract.
 - ● Convert formats with tools already installed (`ffmpeg`, ImageMagick,
   LibreOffice). (ffmpeg and ImageMagick; LibreOffice is not installed here)
@@ -643,6 +648,9 @@ Automation and help:
 
 ## 13. Power Users And Developers
 
+- Choose a project folder in chat or with `happy-bot ask --workspace . "What changed?"`.
+  The conversation remembers the folder when reopened. File reads and edits, project search,
+  Git inspection, and terminal commands can use it as their working directory.
 - ✓ Run commands, run in a visible terminal and wait, classify shell risk.
 - ✓ Explain a command before running it, or explain one that already ran. (the
   approval card and the model)
@@ -651,6 +659,8 @@ Automation and help:
   need the broker)
 - ● Git status, recent commits and "what did I change today" in a named
   repository.
+- Inspect staged or unstaged Git changes, optionally for one tracked file. Follow a
+  project search match by reading the file from the matching line.
 - ● Open a project in the editor at a file and line.
 - ● Container status and logs.
 - ✓ Run a read-only command over SSH on a saved host. (run_command)
@@ -724,6 +734,8 @@ Automation and help:
   needs no index) and checked web-search suggestions, the
   best one marked, each tested before it is kept. (search_setup.py; the
   KDE-index switch-on and the page driven by hand are not yet verified)
+- Ask which app tool servers and built-in accounts are configured and what each offers. On-demand connections
+  are identified as configured until their tools are requested.
 - ● HTTP and SSE MCP transports. (streamable HTTP, both reply forms)
 - ⏸ An in-app list of suggested MCP servers by need (calendar, email, browser,
   media) that the user approves. (needs a list checked against current

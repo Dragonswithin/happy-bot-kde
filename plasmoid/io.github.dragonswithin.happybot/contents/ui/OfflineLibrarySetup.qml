@@ -81,7 +81,7 @@ ColumnLayout {
     readonly property bool newPickUpdates: info.set_up ? info.auto_update === true : keepUpdated
     property var updateCheck: null
     readonly property var download: info.download || ({ state: "idle" })
-    readonly property bool downloading: download.state === "downloading" || download.state === "verifying"
+    readonly property bool downloading: download.state === "checking_mirrors" || download.state === "downloading" || download.state === "verifying"
     readonly property int pollMs: 2000
 
     spacing: Kirigami.Units.smallSpacing

@@ -156,6 +156,24 @@ def desktop_access():
     return arguments
 
 
+def repository_command(command, directory, git_dirs):
+    """Run Git with only its programs, libraries and the selected worktree and metadata mounted read-only.
+
+    Git can invoke helpers configured by a repository. Keep those inside the same read-only filesystem,
+    without desktop sockets, network or inherited credentials. Linked worktrees have separate metadata.
+    """
+    mounts = sorted({checked_path(path, tree=True).resolve() for path in (directory, *git_dirs)})
+    options = [_bubblewrap(), "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+               "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8", "--dev", "/dev"]
+    for system_dir in ("/usr", "/bin", "/lib", "/lib64"):
+        options.extend(["--ro-bind-try", system_dir, system_dir])
+    for mount in mounts:
+        if not any(parent in mounts for parent in mount.parents):
+            options.extend(["--ro-bind", str(mount), str(mount)])
+    options.extend(_private_mounts(hidden_run=True))
+    return [*options, "--chdir", str(directory), "--", *command]
+
+
 def shell_command(command, directory):
     """Run shell code in a separate mount and PID namespace with private desktop state hidden.
 

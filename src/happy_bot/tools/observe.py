@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime
 import os
 import platform
+import re
 import shutil
 import stat
 from pathlib import Path
@@ -24,6 +25,7 @@ from typing import Any
 
 from .. import desktop_context, kwin_bridge
 from .. import tool_storage
+from .project_workspace import PATH_DESCRIPTION, project_path
 from .registry import RISK_READ, Tool, ToolFailure, object_schema
 
 MAX_READ_CHARS = 20000
@@ -34,7 +36,7 @@ def _path_argument(arguments: dict[str, Any], name: str = "path") -> Path:
     value = arguments.get(name)
     if not isinstance(value, str) or not value.strip():
         raise ToolFailure(f"'{name}' is required and must be a path")
-    return tool_storage.checked_path(Path(os.path.expanduser(value.strip()))).resolve()
+    return tool_storage.checked_path(project_path(value.strip())).resolve()
 
 
 def _int_argument(arguments: dict[str, Any], name: str, default: int, low: int, high: int) -> int:
@@ -44,12 +46,12 @@ def _int_argument(arguments: dict[str, Any], name: str, default: int, low: int, 
     return max(low, min(high, int(value)))
 
 
-def _human_size(size: float) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024 or unit == "TB":
+def _human_size(size: float, *, iec: bool = False) -> str:
+    units = ("B", "KiB", "MiB", "GiB", "TiB") if iec else ("B", "KB", "MB", "GB", "TB")
+    for unit in units:
+        if abs(size) < 1024 or unit == units[-1]:
             return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
         size /= 1024
-    return f"{size:.1f} TB"
 
 
 def current_time(arguments: dict[str, Any]) -> str:
@@ -62,16 +64,22 @@ def active_window(arguments: dict[str, Any]) -> str:
     if not context.get("available"):
         raise ToolFailure(context.get("error") or "no active window information is available")
     window = context["window"]
-    return "\n".join(f"{key}: {value}" for key, value in window.items() if value not in ("", None, False))
+    from .windows import FOCUSED_WINDOW_HINT
+    details = [f"{key}: {value}" for key, value in window.items() if value not in ("", None, False)]
+    return "\n".join([*details, FOCUSED_WINDOW_HINT])
+
+
+def window_listing(lines: list[str]) -> str:
+    if not lines:
+        return "(no application windows are open)"
+    return "\n".join([*lines, "To read a window's displayed message or progress, use ui_snapshot with its id when available."])
 
 
 def list_windows(arguments: dict[str, Any]) -> str:
     try:
-        windows = kwin_bridge.shared().run(kwin_bridge.LIST_WINDOWS_JS)
+        windows = kwin_bridge.shared().run(kwin_bridge.LIST_INSPECTABLE_WINDOWS_JS)
     except (kwin_bridge.KWinUnavailable, kwin_bridge.KWinScriptError) as error:
         raise ToolFailure(str(error)) from error
-    if not windows:
-        return "(no application windows are open)"
     lines = []
     for window in windows:
         flags = [name for name in ("active", "minimized", "fullscreen") if window.get(name)]
@@ -79,7 +87,7 @@ def list_windows(arguments: dict[str, Any]) -> str:
             f"id {window['id']}  {window['app']}  \"{window['title']}\"  "
             f"{window['width']}x{window['height']} at {window['x']},{window['y']} on {window['screen']}"
             f"  desktop {window['desktop']}" + (f"  [{', '.join(flags)}]" if flags else ""))
-    return "\n".join(lines)
+    return window_listing(lines)
 
 
 def clipboard_text(arguments: dict[str, Any]) -> str:
@@ -145,12 +153,26 @@ def list_directory(arguments: dict[str, Any]) -> str:
 def read_text_file(arguments: dict[str, Any]) -> str:
     path = _path_argument(arguments)
     limit = _int_argument(arguments, "max_chars", 8000, 100, MAX_READ_CHARS)
+    start_line = arguments.get("start_line", 1)
+    if type(start_line) is not int or start_line < 1:
+        raise ToolFailure("'start_line' must be a positive line number")
     try:
         with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise ToolFailure("Choose a regular text file.")
             tool_storage.checked_path(os.readlink(f"/proc/self/fd/{handle.fileno()}"))
+            if b"\x00" in handle.peek(4096)[:4096]:
+                raise ToolFailure(f"{path} is a binary file; it cannot be read as text")
+            remaining = start_line - 1
+            while remaining:
+                chunk = handle.readline(65536)
+                if not chunk:
+                    raise ToolFailure(f"There is no line {start_line} in {path}.")
+                if chunk.endswith(b"\n"):
+                    remaining -= 1
             raw = handle.read(limit * 4 + 1)
+            if start_line > 1 and not raw:
+                raise ToolFailure(f"There is no line {start_line} in {path}.")
     except OSError as error:
         raise ToolFailure(f"cannot read {path}: {error.strerror or error}") from error
     if b"\x00" in raw[:4096]:
@@ -163,6 +185,18 @@ def read_text_file(arguments: dict[str, Any]) -> str:
 
 def disk_usage(arguments: dict[str, Any]) -> str:
     path = _path_argument(arguments)
+    scope = arguments.get("scope", "folder")
+    if scope == "filesystem":
+        result = desktop_context.run_command(["df", "-P", "-B1", "--", str(path)])
+        row = re.search(r"^(.+?)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+\d+%\s+(.+)$",
+                        result["stdout"], re.M) if result["ok"] else None
+        if not row:
+            raise ToolFailure(result["stderr"].strip() or f"could not read the filesystem for {path}")
+        source, total, used, free, mount = row.groups()
+        return (f"Filesystem {source} mounted at {mount}: {_human_size(int(free), iec=True)} available, "
+                f"{_human_size(int(used), iec=True)} used, {_human_size(int(total), iec=True)} total.")
+    if scope != "folder":
+        raise ToolFailure("'scope' must be 'folder' or 'filesystem'")
     if not path.is_dir():
         raise ToolFailure(f"{path} is not a folder")
     result = desktop_context.run_command(
@@ -198,13 +232,14 @@ def read_kde_setting(arguments: dict[str, Any]) -> str:
 
 def observe_tools() -> list[Tool]:
     """The built-in read-only tools, in the order they are offered to a model."""
-    path = {"type": "string", "description": "Absolute path, or one starting with ~"}
+    path = {"type": "string", "description": PATH_DESCRIPTION}
     return [
         Tool("current_time", "Current local date, time and time zone.", object_schema(), RISK_READ, current_time),
-        Tool("active_window", "Title, application and process id of the window the user has focused.",
+        Tool("active_window", "Identify which window has keyboard focus. Use ui_snapshot with the title for "
+             "requests about a named window or dialog.",
              object_schema(), RISK_READ, active_window),
-        Tool("list_windows", "Every open application window: id, application, title, size, position, screen, "
-             "virtual desktop and state.", object_schema(), RISK_READ, list_windows),
+        Tool("list_windows", "Find open application windows and their IDs, titles, positions and focus state. "
+             "For a dialog's contents or progress, inspect its ID with ui_snapshot.", object_schema(), RISK_READ, list_windows),
         Tool("clipboard_text", "The text currently on the user's clipboard.", object_schema(), RISK_READ,
              clipboard_text),
         Tool("system_info", "Host name, operating system, desktop, CPU count, memory and free disk space.",
@@ -212,13 +247,19 @@ def observe_tools() -> list[Tool]:
         Tool("list_directory", "List a folder's entries with type, modification time and size.",
              object_schema({"path": path, "limit": {"type": "integer", "description": "Maximum entries (default 100)"}},
                            ["path"]), RISK_READ, list_directory),
-        Tool("read_text_file", "Read the beginning of a text file.",
-             object_schema({"path": path, "max_chars": {"type": "integer", "description": "Default 8000, max 20000"}},
+        Tool("read_text_file", "Read text from a file, optionally starting at a line found by search_project.",
+             object_schema({"path": path, "start_line": {"type": "integer", "minimum": 1},
+                            "max_chars": {"type": "integer", "description": "Default 8000, max 20000"}},
                            ["path"]), RISK_READ, read_text_file),
-        Tool("disk_usage", "Sizes of a folder's immediate children, largest first. Use to find what takes space.",
-             object_schema({"path": path}, ["path"]), RISK_READ, disk_usage),
-        Tool("read_kde_setting", "Read one KDE configuration value, for example file 'kdeglobals', group 'KDE', "
-             "key 'LookAndFeelPackage'.",
-             object_schema({"file": {"type": "string"}, "group": {"type": "string"}, "key": {"type": "string"}},
+        Tool("disk_usage", "Read free space, capacity, or the mounted filesystem backing a path with "
+             "scope='filesystem'. Use scope='folder' for sizes of a folder's immediate children.",
+             object_schema({"path": path, "scope": {"type": "string", "enum": ["filesystem", "folder"]}},
+                           ["path"]), RISK_READ, disk_usage),
+        Tool("read_kde_setting", "Read one KDE configuration value. Copy the file, group, and key exactly, "
+             "including capitalization and plural endings. A reference such as Windows/FocusPolicy in kwinrc "
+             "means file 'kwinrc', group 'Windows', key 'FocusPolicy'.",
+             object_schema({"file": {"type": "string", "description": "Exact KDE configuration filename"},
+                            "group": {"type": "string", "description": "Exact text of the group before the slash"},
+                            "key": {"type": "string", "description": "Exact text of the key after the slash"}},
                            ["file", "group", "key"]), RISK_READ, read_kde_setting),
     ]

@@ -9,11 +9,10 @@ classifies the specific call (docs/ROADMAP.md, Permission Gate):
 - ``change``: creating a new file or folder, appending to a file, writing
   identical content, and moves or copies that overwrite nothing.
 
-Replacing something is always explicit: a call must pass ``overwrite: true``
-to replace an existing file, and that is what makes it ``danger``. Without
-the flag the handler refuses when the target exists. This keeps the
-classifier and the handler in agreement even if a file appears between the
-two, because the handler never replaces anything the call did not ask to.
+Writing distinguishes creation, replacement, append and create-or-replace.
+A replacement needs an existing file. Legacy ``overwrite: true`` keeps
+its create-or-replace behavior. The classifier and handler share the
+destination identity so a change at that path invalidates approval.
 
 There is no permanent-delete tool: ``trash_path`` moves to the desktop trash
 so a mistake can be undone. Paths may start with ``~``.
@@ -36,7 +35,8 @@ from .. import file_replace, file_transfer, undo_journal
 from ..desktop_context import run_command
 from ..shell_risk import SYSTEM_PATHS
 from .. import tool_storage
-from .registry import AssessedArguments, RISK_CHANGE, RISK_DANGER, Tool, ToolFailure, object_schema
+from .project_workspace import PATH_DESCRIPTION, current_chat, project_path
+from .registry import AssessedArguments, RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolResult, object_schema
 
 MAX_WRITE_CHARS = 2_000_000
 
@@ -45,7 +45,7 @@ def _path(arguments: dict[str, Any], name: str) -> Path:
     value = arguments.get(name)
     if not isinstance(value, str) or not value.strip():
         raise ToolFailure(f"'{name}' is required and must be a path")
-    return tool_storage.checked_path(Path(os.path.abspath(os.path.expanduser(value.strip()))))
+    return tool_storage.checked_path(Path(os.path.abspath(project_path(value.strip()))))
 
 
 def _system_reason(path: Path) -> str:
@@ -68,6 +68,44 @@ def _destination_stamp(path):
         return None
 
 
+def write_mode(arguments: dict[str, Any]) -> str:
+    if "mode" in arguments:
+        mode = arguments["mode"]
+        if mode not in ("create", "replace", "append", "upsert"):
+            raise ToolFailure("Choose create, replace, append, or upsert as the write mode.")
+        if (arguments.get("append") and mode != "append"
+                or arguments.get("overwrite") and mode not in ("replace", "upsert")):
+            raise ToolFailure("The write mode conflicts with the supplied append or overwrite flag.")
+        return mode
+    if arguments.get("append"):
+        return "append"
+    return "upsert" if arguments.get("overwrite") else "create"
+
+
+def _missing_replacement(path: Path) -> ToolFailure:
+    reason = f"Cannot replace {path}: it does not exist. No file was created."
+    chat = current_chat.get()
+    if chat is not None and chat.workspace:
+        candidate = project_path(path.name)
+        if candidate != path and tool_storage.checked_path(candidate).is_file():
+            return ToolFailure(f"{reason} The selected project contains {candidate}. "
+                               f"If that is the requested file, pass its relative name {path.name!r}.")
+    return ToolFailure(reason + " Use list_directory or search_project to locate the intended file.")
+
+
+def _check_write(arguments: dict[str, Any]) -> None:
+    if write_mode(arguments) == "replace":
+        path = _path(arguments, "path")
+        if _destination_stamp(path) is None:
+            raise _missing_replacement(path)
+
+
+def _write_summary(arguments: dict[str, Any]) -> str:
+    action = {"create": "Create", "replace": "Replace", "append": "Append to", "upsert": "Write"}[write_mode(arguments)]
+    path = _path(arguments, "path") if arguments.get("path") else "a file"
+    return f"{action} {path}"
+
+
 def classify_write(arguments: dict[str, Any]) -> tuple[str, str]:
     path = _path(arguments, "path")
     stamp = _destination_stamp(path)
@@ -77,7 +115,7 @@ def classify_write(arguments: dict[str, Any]) -> tuple[str, str]:
     reason = _system_reason(path)
     if reason:
         return RISK_DANGER, reason
-    if arguments.get("overwrite") and not arguments.get("append") and stamp is not None:
+    if write_mode(arguments) in ("replace", "upsert") and stamp is not None:
         return RISK_DANGER, f"replaces the contents of the existing file {path}"
     return RISK_CHANGE, ""
 
@@ -91,7 +129,8 @@ def write_text_file(arguments: dict[str, Any]) -> str:
         raise ToolFailure("the content is too large to write in one call")
     if path.is_dir():
         raise ToolFailure(f"{path} is a folder")
-    append = bool(arguments.get("append"))
+    mode = write_mode(arguments)
+    append = mode == "append"
     if isinstance(arguments, AssessedArguments):
         if not arguments.destination_checked:
             raise ToolFailure("The file could not be assessed. Try the request again.")
@@ -99,8 +138,10 @@ def write_text_file(arguments: dict[str, Any]) -> str:
     else:
         expected = _destination_stamp(path)
     existed = expected is not None
-    if existed and not append and not arguments.get("overwrite"):
-        raise ToolFailure(f"{path} already exists. Pass overwrite=true to replace it, or append=true to add to it.")
+    if mode == "replace" and not existed:
+        raise _missing_replacement(path)
+    if mode == "create" and existed:
+        raise ToolFailure(f"{path} already exists. Use mode='replace' to replace it or mode='append' to add to it.")
     if existed and not stat.S_ISREG(expected[2]):
         raise ToolFailure("Choose a regular file to write.")
     backup = ""
@@ -139,16 +180,76 @@ def write_text_file(arguments: dict[str, Any]) -> str:
         undo_journal.record("file_replaced", f"Replaced the contents of {path}", {"path": str(path), "backup": backup})
     else:
         undo_journal.record("file_created", f"Created {path}", {"path": str(path)})
-    return f"{action} {path} ({len(content)} characters)."
+    return ToolResult(f"{action} {path} ({len(content)} characters).", f"{action} {path.name}.")
+
+
+def classify_edit(arguments: dict[str, Any]) -> tuple[str, str]:
+    classify_write(arguments)  # keep the file identity seen when this edit was proposed
+    before = arguments.get("old_text")
+    after = arguments.get("new_text")
+    if isinstance(before, str) and isinstance(after, str):
+        return RISK_DANGER, f"Replace this passage:\n{before[:300]}\nWith:\n{after[:300]}"
+    return RISK_DANGER, "edits an existing file"
+
+
+def edit_text_file(arguments: dict[str, Any]) -> str:
+    """Replace one unambiguous literal using the same assessed write and undo path as a full replacement."""
+    if arguments.get("mode", "replace") != "replace":
+        raise ToolFailure("A passage edit only supports replace. Give old_text and new_text.")
+    path = _path(arguments, "path")
+    before, after = arguments.get("old_text"), arguments.get("new_text")
+    if not isinstance(before, str) or not before or not isinstance(after, str):
+        raise ToolFailure("Give the exact old_text and its new_text.")
+    if isinstance(arguments, AssessedArguments) and not arguments.destination_checked:
+        raise ToolFailure("The file could not be assessed. Try the request again.")
+    expected = arguments.destination_stamp if isinstance(arguments, AssessedArguments) else _destination_stamp(path)
+    if not expected or not stat.S_ISREG(expected[2]):
+        raise ToolFailure("Choose an existing regular text file.")
+    # Read without newline translation so bytes outside the edit survive exactly.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as source:
+        if file_replace.stamp(os.fstat(source.fileno())) != expected:
+            raise ToolFailure("The file changed. Read it again before editing.")
+        raw = source.read(MAX_WRITE_CHARS * 4 + 1)
+    if len(raw) > MAX_WRITE_CHARS * 4 or b"\0" in raw:
+        raise ToolFailure("Choose a UTF-8 text file within the text editing limit.")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ToolFailure("This file is not UTF-8 text.") from error
+    start = text.find(before)
+    if start < 0 or text.find(before, start + 1) >= 0:
+        raise ToolFailure("The old text must match exactly once. Read the file and include more surrounding text.")
+    change = AssessedArguments(path=str(path), overwrite=True, content=text[:start] + after + text[start + len(before):])
+    change.destination_stamp = expected
+    change.destination_checked = True
+    return write_text_file(change)
+
+
+def _directory_identity(path: Path):
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return (path, info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
 
 
 def classify_make_directory(arguments: dict[str, Any]) -> tuple[str, str]:
-    reason = _system_reason(_path(arguments, "path"))
+    path = _path(arguments, "path")
+    if isinstance(arguments, AssessedArguments):
+        arguments.existing_directory = _directory_identity(path)
+        if arguments.existing_directory is not None:
+            return RISK_READ, f"{path} is already a folder."
+    reason = _system_reason(path)
     return (RISK_DANGER, reason) if reason else (RISK_CHANGE, "")
 
 
 def make_directory(arguments: dict[str, Any]) -> str:
     path = _path(arguments, "path")
+    if isinstance(arguments, AssessedArguments) and arguments.existing_directory is not None:
+        # This call was allowed as a read. It must never reach mkdir, even if the name changed hands.
+        if _directory_identity(path) != arguments.existing_directory:
+            raise ToolFailure(f"{path} is no longer the existing folder that was checked. Nothing was created.")
+        return f"{path} already exists."
     if path.is_dir():
         return f"{path} already exists."
     topmost = path
@@ -207,7 +308,8 @@ def _transfer(arguments: dict[str, Any], move: bool) -> str:
                             {"source": str(source), "landing": str(landing), "replaced": replaced})
     else:
         undo_journal.record("copied", f"Copied {source} to {landing}", {"copy": str(landing), "replaced": replaced})
-    return f"{'Moved' if move else 'Copied'} {source} to {landing}."
+    action = "Moved" if move else "Copied"
+    return ToolResult(f"{action} {source} to {landing}.", f"{action} {source.name} to {landing}.")
 
 
 def move_path(arguments: dict[str, Any]) -> str:
@@ -229,7 +331,8 @@ def trash_path(arguments: dict[str, Any]) -> str:
     if not result["ok"]:
         raise ToolFailure(result["stderr"].strip() or f"could not move {path} to the trash")
     undo_journal.record("trashed", f"Moved {path} to the trash", {"path": str(path)})
-    return f"Moved {path} to the trash. It can be restored from there."
+    return ToolResult(f"Moved {path} to the trash. It can be restored from there.",
+                      f"Moved {path.name} to the trash.")
 
 
 def _require_exists(name: str):
@@ -242,19 +345,27 @@ def _require_exists(name: str):
 
 
 def file_tools() -> list[Tool]:
-    path = {"type": "string", "description": "Absolute path, or one starting with ~"}
+    path = {"type": "string", "description": PATH_DESCRIPTION}
     overwrite = {"type": "boolean", "description": "Replace an existing file. Needs the user's approval."}
     transfer = object_schema({"source": path, "destination": {
         "type": "string", "description": "New path, or an existing folder to put it in"}, "overwrite": overwrite},
         ["source", "destination"])
     return [
-        Tool("write_text_file", "Create a text file, replace a file's contents, or append to it. Parent folders "
-             "are created as needed.",
+        Tool("write_text_file", "Create a new text file directly with mode='create'. Its missing parent folders "
+             "are created automatically. To replace an existing file, use mode='replace'. "
+             "A bare filename refers to the selected project.",
              object_schema({"path": path, "content": {"type": "string"},
-                            "append": {"type": "boolean", "description": "Add to the end instead of replacing"},
-                            "overwrite": overwrite},
-                           ["path", "content"]), RISK_CHANGE, write_text_file, classify=classify_write,
-             summarize=lambda a: f"{'Append to' if a.get('append') else 'Write'} {a.get('path', '')}"),
+                            "mode": {"type": "string", "enum": ["create", "replace", "append", "upsert"],
+                                     "description": "Create a new file, replace an existing file only, or append to the end. "
+                                     "Use upsert only when asked to create or replace."}},
+                           ["path", "content", "mode"]), RISK_CHANGE, write_text_file, classify=classify_write,
+             precheck=_check_write, summarize=_write_summary),
+        Tool("edit_text_file", "Edit one passage of an existing UTF-8 text or source file. Read the file first, "
+             "then give an exact, unique match and the replacement. The edit can be undone.",
+             object_schema({"path": path, "old_text": {"type": "string"}, "new_text": {"type": "string"},
+                            "mode": {"type": "string", "enum": ["replace"], "description": "Optional. Replaces only the exact old passage."}},
+                           ["path", "old_text", "new_text"]), RISK_DANGER, edit_text_file, classify=classify_edit,
+             summarize=lambda a: f"Edit the text in {a.get('path', '')}"),
         Tool("make_directory", "Create a folder, with any missing parent folders.",
              object_schema({"path": path}, ["path"]), RISK_CHANGE, make_directory, classify=classify_make_directory,
              summarize=lambda a: f"Create folder {a.get('path', '')}"),

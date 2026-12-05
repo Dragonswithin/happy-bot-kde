@@ -148,7 +148,7 @@ class OpenAIResponsesProvider:
                     continue
                 kind = str(event.get("type") or "")
                 index = int(event.get("output_index") or 0)
-                if kind == "response.output_text.delta":
+                if kind in ("response.output_text.delta", "response.refusal.delta"):
                     yield TextDelta(str(event.get("delta") or ""))
                 elif "reasoning" in kind and kind.endswith(".delta"):
                     yield ThinkingDelta()

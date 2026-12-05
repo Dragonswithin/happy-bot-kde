@@ -288,6 +288,8 @@ class OpenAICompatibleProvider:
                         yield ThinkingDelta()
                     if delta.get("content"):
                         yield TextDelta(str(delta["content"]))
+                    if delta.get("refusal"):
+                        yield TextDelta(str(delta["refusal"]))
                     for fragment in delta.get("tool_calls") or []:
                         slot = _tool_call_slot(pending, fragment)
                         if isinstance(fragment.get("extra_content"), dict):

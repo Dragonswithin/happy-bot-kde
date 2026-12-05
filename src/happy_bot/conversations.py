@@ -42,6 +42,7 @@ class Conversation:
     updated: float = field(default_factory=time.time)
     pinned: bool = False
     model: str = ""
+    workspace: str = ""
     context_usage: dict[str, Any] = field(default_factory=dict)
     turn_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -60,14 +61,16 @@ class Conversation:
             joined = self.events[-1]["text"] + str(event.get("text", ""))
             self.events[-1] = {"type": "text_delta", "text": joined[:MAX_EVENT_TEXT]}
             return
-        if kind == "tool_result":
+        # Explicit user summaries have already been bounded for display. Replay the
+        # same text the user saw. Older technical receipts retain their smaller preview.
+        if kind == "tool_result" and event.get("show_text") is not True:
             event = {**event, "text": str(event.get("text", ""))[:500]}
         self.events.append(dict(event))
 
     def to_record(self) -> dict[str, Any]:
         return {
             "id": self.id, "title": self.title, "created": self.created, "updated": self.updated, "pinned": self.pinned,
-            "model": self.model, "context_usage": self.context_usage,
+            "model": self.model, "workspace": self.workspace, "context_usage": self.context_usage,
             "messages": [message_to_json(message) for message in self.history], "events": self.events,
         }
 
@@ -82,6 +85,7 @@ def conversation_from_record(record: dict[str, Any]) -> Conversation:
         updated=float(record.get("updated") or time.time()),
         pinned=record.get("pinned") is True,
         model=str(record.get("model") or ""),
+        workspace=str(record.get("workspace") or ""),
         context_usage=dict(record["context_usage"]) if isinstance(record.get("context_usage"), dict) else {},
     )
 

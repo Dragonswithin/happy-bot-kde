@@ -28,6 +28,7 @@ Item {
         property var bodies: ({})
         property bool setUp: false  // Wikipedia in /srv/zim in use, monthly checks on, a download stopped
         property bool downloading: false  // the second of three picked archives is on its way
+        property string downloadState: "downloading"
         property string message: ""  // the page's report (DaemonSettings.qml)
         function offers() {
             const edition = (flavour, label, size) => ({book: "wikipedia_en_all_" + flavour, flavour: flavour, label: label,
@@ -53,7 +54,7 @@ Item {
             store.bodies = Object.assign({}, store.bodies, {[path]: body});
             if (path === "/library" && store.downloading)
                 ok({set_up: false, folders: [], books: [], archives: [], missing: [],
-                    download: {state: "downloading", book: "archlinux_en_all_maxi", title: "ArchWiki", index: 2, count: 3,
+                    download: {state: store.downloadState, book: "archlinux_en_all_maxi", title: "ArchWiki", index: 2, count: 3,
                                done_bytes: gib, total_bytes: 2 * gib, message: ""}});
             else if (path === "/library")
                 ok(store.setUp
@@ -94,6 +95,7 @@ Item {
         when: windowShown
 
         function init() {
+            store.downloadState = "downloading";
             store.setUp = false;
             store.downloading = false;
             store.asked = [];
@@ -272,6 +274,18 @@ Item {
                     "Downloading ArchWiki (2 of 3): 1 GB of 2 GB. It carries on if you close this window.");
             verify(!findChild(page, "libraryDownloadResult").visible);
             verify(!findChild(findChild(page, "archiveChoices"), "downloadPicked").enabled);  // one queue at a time
+            mouseClick(findChild(page, "stopLibraryDownload"));
+            verify(store.asked.includes("/library/cancel"));
+        }
+
+        function test_mirror_check_keeps_queue_active_and_can_be_stopped() {
+            store.downloading = true;
+            store.downloadState = "checking_mirrors";
+            const page = shown(settingsPage);
+            compare(findChild(page, "libraryDownloadProgress").text, "Checking download mirror speeds for ArchWiki (2 of 3)…");
+            verify(page.downloading);
+            store.settings = {ui: {robot_mascot: true, robot_style: "orbit"}};
+            store.settings = {ui: {robot_mascot: false}};
             mouseClick(findChild(page, "stopLibraryDownload"));
             verify(store.asked.includes("/library/cancel"));
         }

@@ -13,6 +13,7 @@ from happy_bot import attachments
 from happy_bot.conversation import Message
 from happy_bot.tools import project_search
 from happy_bot.tools.mcp_bridge import web_card
+from happy_bot.tools.registry import AssessedArguments, ToolRegistry
 
 
 class AttachmentTests(unittest.TestCase):
@@ -54,6 +55,34 @@ class AttachmentTests(unittest.TestCase):
         with patch.object(shutil, "which", return_value="/usr/bin/kate"), patch("subprocess.Popen") as launch:
             project_search.open_line(hit["path"], hit["line"])
         self.assertEqual(launch.call_args.args[0], ["/usr/bin/kate", "--line", "2", "--", str(file)])
+
+    @unittest.skipUnless(shutil.which("rg"), "ripgrep needed")
+    def test_empty_project_search_reports_its_folder_and_only_marks_a_real_miss(self):
+        path = self.root / "notes.txt"
+        path.write_text("one exact phrase\n")
+        registry = ToolRegistry([project_search.project_tool()])
+        args = AssessedArguments(folder=str(self.root), text="another phrase")
+        ok, miss = registry.run_result("search_project", args)
+        self.assertTrue(ok)
+        self.assertTrue(args.project_search_empty)
+        self.assertEqual(miss.user_text, f"No matching text in {self.root}.")
+        self.assertIn("checks file contents", miss.model_text)
+        self.assertIn("use list_directory", miss.model_text)
+        self.assertIsNone(project_search.card(miss.model_text))
+
+        # A hidden result cannot establish that the text was absent.
+        def allowed(candidate):
+            if candidate == path:
+                raise project_search.tool_storage.PrivateStorageError("private test file")
+            return candidate
+
+        args["text"] = "one exact phrase"
+        with patch.object(project_search.tool_storage, "checked_path", side_effect=allowed):
+            ok, hidden = registry.run_result("search_project", args)
+        self.assertTrue(ok)
+        self.assertFalse(args.project_search_empty)
+        self.assertEqual(hidden.model_text, "[]")
+        self.assertNotIn(path.name, hidden.user_text)
 
     def test_source_links_from_configured_web_search(self):
         result = json.dumps({"results": [{"title": "Kate", "url": "https://kate-editor.org"},

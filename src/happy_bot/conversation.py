@@ -61,6 +61,9 @@ class Message:
     context: str = ""
     private: bool = False
     images: tuple[str, ...] = ()
+    # Exact spans of a MIME envelope and complete attachment excerpts in this tool result. Account-bound
+    # digests verify that the text still matches after history privacy filtering.
+    mail_parts: tuple[tuple[int, int, str], ...] = ()
 
 
 @dataclass(frozen=True)

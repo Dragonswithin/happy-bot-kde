@@ -34,16 +34,18 @@ ColumnLayout {
     property color accent: Kirigami.Theme.highlightColor
 
     property string text: ""
+    property string userRequest: ""
 
     signal linkActivated(string link)
 
-    readonly property var parts: AnswerParts.split(text, Look.homePath)
+    readonly property var presentation: AnswerParts.presentation(text, userRequest)
+    readonly property var parts: AnswerParts.split(presentation.markdown, Look.homePath)
     readonly property var imageExtensions: ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]
 
     spacing: Kirigami.Units.smallSpacing
 
     function copyAll() {
-        wholeAnswer.text = body.text;
+        wholeAnswer.text = body.presentation.markdown;
         wholeAnswer.selectAll();
         wholeAnswer.copy();
         wholeAnswer.text = "";

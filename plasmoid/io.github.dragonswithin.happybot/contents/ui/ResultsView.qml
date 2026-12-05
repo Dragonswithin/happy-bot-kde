@@ -584,20 +584,50 @@ AssistantSurface {
                 font.weight: Font.DemiBold
             }
 
-            ThemedControls.BusyIndicator {
-                running: view.conversationVisible && view.session.busy
-                visible: running
-                Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                Layout.preferredHeight: Kirigami.Units.iconSizes.small
+            ThemedControls.ToolButton {
+                id: activityButton
+                objectName: "chatActivityButton"
+                visible: view.conversationVisible && view.session.busy
+                onVisibleChanged: if (!visible) checked = false
+                checkable: true
+                text: view.session.statusText
+                Accessible.name: i18n("Activity details: %1", text)
+                Layout.minimumWidth: Look.touchTarget
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 8
+                Layout.preferredHeight: Look.touchTarget
+                contentItem: RowLayout {
+                    ThemedControls.BusyIndicator {
+                        running: activityButton.visible
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    }
+                    PlasmaComponents3.Label {
+                        Layout.fillWidth: true
+                        text: activityButton.text
+                        elide: Text.ElideRight
+                        font: Kirigami.Theme.smallFont
+                    }
+                }
+                AssistantToolTip {
+                    id: activityDetails
+                    objectName: "chatActivityDetails"
+                    nativeLook: view.nativeLook
+                    accent: view.accent
+                    delay: 0
+                    visible: activityButton.checked && activityButton.visible
+                    property double now: Date.now()
+                    Timer {
+                        interval: 1000
+                        running: activityDetails.visible
+                        triggeredOnStart: true
+                        repeat: true
+                        onTriggered: activityDetails.now = Date.now()
+                    }
+                    text: view.session.activityDetail + " · " + i18n("%1 s", Math.max(0,
+                        Math.floor((now - view.session.activitySince) / 1000)))
+                }
             }
-
-            PlasmaComponents3.Label {
-                Layout.fillWidth: true
-                text: view.conversationVisible && view.session.busy ? view.session.statusText : ""
-                elide: Text.ElideRight
-                font: Kirigami.Theme.smallFont
-                opacity: 0.7
-            }
+            Item { Layout.fillWidth: true }
 
             ThemedControls.ToolButton {
                 text: i18n("Stop")

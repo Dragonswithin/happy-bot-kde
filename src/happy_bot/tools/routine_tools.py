@@ -94,14 +94,16 @@ def routine_tools(read_settings: ReadSettings, update_settings: UpdateSettings) 
     return [
         Tool("list_routines", "The user's saved routines: name, when they run on their own, and the request.",
              object_schema(), RISK_READ, list_routines, summarize=lambda a: "List routines"),
-        Tool("save_routine", "Save or change a named routine: a request the user can run by name, optionally on a "
-             "schedule (systemd calendar syntax such as 'Mon..Fri 08:30', 'daily', '*-*-01 09:00'), whenever a "
-             "folder changes, when a drive is plugged in, when a Bluetooth device (such as headphones) connects, on "
+        Tool("save_routine", "Save a named automation, including folder watchers. For 'when this folder changes, "
+             "do X', put the folder path in watch_folder and X in request. A routine can also run by name, on a "
+             "schedule (systemd calendar syntax such as 'Mon..Fri 08:30', 'daily', '*-*-01 09:00'), "
+             "when a drive is plugged in, when a Bluetooth device (such as headphones) connects, on "
              "switching to battery power, when a monitor or dock is connected, or at login. Run on their own, routines cannot do anything that needs approval. Omitted fields "
              "keep their current value.",
              object_schema({"name": {"type": "string"}, "request": {"type": "string"},
                             "schedule": {"type": "string", "description": "'' for none"},
-                            "watch_folder": {"type": "string", "description": "'' for none"},
+                            "watch_folder": {"type": "string", "description": "Absolute folder path. The routine "
+                                             "runs when this folder changes. Use '' to clear the trigger."},
                             "drive_label": {"type": "string", "description": "run when the drive with this label "
                                             "is plugged in; '' for none"},
                             "on_network": {"type": "string", "description": "run on joining this network; '' for none"},

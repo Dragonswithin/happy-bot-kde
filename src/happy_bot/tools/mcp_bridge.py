@@ -15,8 +15,9 @@ absent and the reason is returned in ``warnings`` for the user.
 A server marked ``on_demand`` is not bridged tool by tool, so its tools are not
 sent with every request (and it is not started until used). Instead two fixed
 tools reach every such server (``on_demand_tools``): ``list_app_tools`` lists
-one server's tools with their arguments, and ``use_app_tool`` calls any of
-them by name, with nothing lost. Their descriptions name the on-demand
+the configured app connections or one app's tools with their arguments, and
+``use_app_tool`` calls on-demand tools by name. Directly bridged tools are
+listed under their actual chat tool names. Their descriptions name the on-demand
 servers and what each is for (``description``), and stay the same between
 requests, so a local engine keeps reusing the start of the prompt it read
 before (engine_warmup.py); loading real tool definitions mid-chat would make
@@ -43,13 +44,13 @@ from ..network import server_permitted
 from ..instant_search import extract_hits
 from ..mcp_client import McpError, McpManager, ToolResult
 from ..tool_storage import check_tool_paths
-from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
+from .registry import MAX_RESULT_CHARS, RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, call_context, object_schema
 from .summaries import describe_search
 
 MCP_CALL_TIMEOUT_SECONDS = 90.0
 _UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 _WRITES_FILES = re.compile(r"save|export|convert|write|render", re.IGNORECASE)
-LIST_LIMIT_CHARS = 24_000  # a listing longer than this asks for a narrower search
+LIST_LIMIT_CHARS = MAX_RESULT_CHARS  # a listing longer than this asks for a narrower search
 
 
 def bridged_name(server: str, tool: str) -> str:
@@ -110,12 +111,65 @@ def _on_demand_servers(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
             if entry.get("on_demand") and entry.get("enabled", True) and server_permitted(settings, server)}
 
 
-def on_demand_tools(manager: McpManager, settings: dict[str, Any]) -> list[Tool]:
-    """``list_app_tools`` and ``use_app_tool`` for the on-demand servers; [] when there are none."""
+def _allowed(settings: dict[str, Any], server: str, name: str) -> bool:
+    allowed = settings["tool_servers"][server].get("tools")
+    web = settings.get("roles", {}).get("web_search") or {}
+    block_web = settings.get("agent", {}).get("local_only") and (web.get("server"), web.get("tool")) == (server, name)
+    return not block_web and (allowed is None or name in allowed)
+
+
+# Built-in account operations are also connections, even when the account has no MCP server.
+# Derive availability from the registered tools; never inspect or expose account credentials.
+NATIVE_CONNECTIONS = {
+    "account:mail": ("Email", {"list_mail", "read_mail", "draft_mail", "send_mail"}),
+    "account:calendar": ("Calendar", {"agenda", "add_event", "change_event", "delete_event"}),
+    "account:contacts": ("Address book", {"find_contact"}),
+    "account:home": ("Home Assistant", {"home_devices", "home_state", "home_control"}),
+    "account:photos": ("Photo library", {"search_photos"}),
+    "account:pictures": ("Image generation", {"make_picture"}),
+}
+
+
+def app_discovery_hint(registry) -> str:
+    """Ground the chat instructions in the permitted tool menu for this turn, without opening an app."""
+    if registry is None or registry.get("list_app_tools") is None:
+        return ""
+    use = registry.get("use_app_tool")
+    if use is None:
+        return ""
+    apps = use.parameters["properties"]["app"]["description"]
+    return (f"Connected apps with additional tools: {apps}. "
+            "For a request involving a connected app or its data, call list_app_tools with that app's id "
+            "to find its operations, then call use_app_tool with the returned tool name and arguments. "
+            "If you are unsure which app to use, call list_app_tools with no arguments. "
+            "Check the app's tools before concluding you cannot access an item or asking the user to open it.")
+
+
+def _matches_search(search: str, fields: list[str]) -> bool:
+    if not search:
+        return True
+    text = " ".join(fields).casefold()
+    # People often ask for 'read cells' where an operation is named read_range and its documentation
+    # says 'cell values'. Match content words independently of their ordering and punctuation.
+    stop_words = {"a", "an", "the", "in", "of", "to", "from"}
+    terms = [term for term in re.findall(r"[^\W_]+", search.casefold()) if term not in stop_words]
+    return all((term[:-1] if len(term) > 3 and term.endswith("s") else term) in text for term in terms)
+
+
+def on_demand_tools(manager: McpManager, settings: dict[str, Any],
+                    direct: dict[str, list[Tool]] | None = None) -> list[Tool]:
+    """Discover enabled MCP connections; directly bridged tools have already been read this turn."""
+    direct = direct or {}
     servers = _on_demand_servers(settings)
-    if not servers:
+    apps = sorted({*direct, *servers})
+    if not apps:
         return []
-    named = "; ".join(f"{server}: {entry.get('description') or 'its own tools'}" for server, entry in servers.items())
+    named = "; ".join(f"{server}: {entry['description']}" if entry.get("description") else server
+                      for server, entry in servers.items())
+    # A chat's menu is stable regardless of what the user asks. Keep large app lists bounded;
+    # the full set of exact IDs remains in the selector, and the discovery call lists them all.
+    if len(named) > 600:
+        named = named[:600].rsplit("; ", 1)[0] + "; more in list_app_tools"
 
     def entry_of(arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         server = str(arguments.get("app") or "")
@@ -128,22 +182,64 @@ def on_demand_tools(manager: McpManager, settings: dict[str, Any]) -> list[Tool]
             found = manager.list_tools(server)
         except McpError as error:
             raise ToolFailure(str(error)) from error
-        allowed = servers[server].get("tools")
-        return [item for item in found if allowed is None or item["name"] in allowed]
+        return [item for item in found if _allowed(settings, server, item["name"])]
 
     def list_app_tools(arguments: dict[str, Any]) -> str:
-        server, _entry = entry_of(arguments)
-        word = str(arguments.get("search") or "").lower()
+        server = str(arguments.get("app") or "")
+        word = str(arguments.get("search") or "").strip().casefold()
+        context = call_context.get()
+        current = context.registry if context else None
+
+        def visible_tools(name):
+            tools = direct.get(name, [])
+            if current is None:
+                return tools
+            return [available for tool in tools if (available := current.get(tool.name)) is not None]
+
+        if not server:
+            connections = []
+            for name in apps:
+                native = NATIVE_CONNECTIONS.get(name)
+                description = native[0] if native else settings["tool_servers"][name].get("description") or ""
+                visible = visible_tools(name)
+                if native and not visible:
+                    continue
+                if not _matches_search(word, [name, description, *(tool.name + " " + tool.description for tool in visible)]):
+                    continue
+                item = {"app": name, "description": description}
+                if native:
+                    item.update(status="account configured", tools=[tool.name for tool in visible])
+                elif name in servers:
+                    item["status"] = "configured on demand; list this app to check its tools"
+                else:
+                    item["status"] = "tools discovered"
+                    item["tool_count"] = len(visible)
+                connections.append(item)
+            result = {"connections": connections}
+            if word and not connections:
+                result["hint"] = "Omit search to see all connections, then pass an app ID to search its operations."
+            return json.dumps(result, ensure_ascii=False)
+        if server in direct:
+            found = [{"name": tool.name, "description": tool.description, "inputSchema": tool.parameters}
+                     for tool in visible_tools(server)]
+        elif server in servers:
+            found = listed(server)
+        else:
+            raise ToolFailure(f"No app {server!r}. Call list_app_tools with no arguments to see the available connections.")
         items = [{"name": item["name"], "description": str(item.get("description") or "").strip(),
                   "arguments": (item.get("inputSchema") or {}).get("properties", {}),
                   "required": (item.get("inputSchema") or {}).get("required", [])}
-                 for item in listed(server)
-                 if not word or word in item["name"].lower() or word in str(item.get("description") or "").lower()]
-        text = json.dumps({"app": server, "tools": items}, ensure_ascii=False)
+                 for item in found
+                 if _matches_search(word, [item["name"], str(item.get("description") or ""),
+                                           *(item.get("inputSchema") or {}).get("properties", {})])]
+        text = json.dumps({"app": server, "call": "use_app_tool" if server in servers else "direct", "tools": items},
+                          ensure_ascii=False)
         if len(text) > LIST_LIMIT_CHARS:
             names = ", ".join(item["name"] for item in items)
             return (f"{server} has {len(items)} tools: {names}. The full listing is too long; call list_app_tools "
                     "again with search set to a word from the tool you need.")
+        if word and not items:
+            return json.dumps({"app": server, "tools": [], "hint": "No operation matched the filter. Omit search to list this app's tools."})
         return text
 
     def use_app_tool(arguments: dict[str, Any]) -> str:
@@ -162,16 +258,18 @@ def on_demand_tools(manager: McpManager, settings: dict[str, Any]) -> list[Tool]
         inner = arguments.get("arguments") if isinstance(arguments.get("arguments"), dict) else {}
         return call_risk(servers.get(server, {}), str(arguments.get("tool") or ""), inner)
 
-    app = {"type": "string", "enum": list(servers)}
+    listing = Tool(
+        "list_app_tools", "Discover the operations of connected apps and accounts. For data or actions in an app, pass its ID to list its tools and required arguments. Omit app to list connections." + (f" On demand: {named}." if named else ""),
+        object_schema({"app": {"type": "string", "description": "App id; omit to list connections"}, "search": {"type": "string", "description":
+                       "Filter connections or the selected app's tools by a word."}}),
+        RISK_READ, list_app_tools,
+        summarize=lambda a: f"List tools for {a['app']}" if a.get("app") else "List connected apps")
+    if not servers:
+        return [listing]
     return [
-        Tool("list_app_tools", f"List the tools of an app that offers more on request ({named}), with their "
-             "arguments. Then call one with use_app_tool.",
-             object_schema({"app": app, "search": {"type": "string", "description": "Only tools whose name or "
-                                                   "description contains this word"}}, ["app"]),
-             RISK_READ, list_app_tools, summarize=lambda a: f"List {a.get('app', '')}'s tools"),
-        Tool("use_app_tool", f"Call one tool of an app that offers more on request ({', '.join(servers)}); "
-             "list_app_tools shows each tool's name and arguments.",
-             object_schema({"app": app, "tool": {"type": "string"},
+        listing,
+        Tool("use_app_tool", "Run an operation in a connected app. Discover its exact name and inputs with list_app_tools first.",
+             object_schema({"app": {"type": "string", "enum": list(servers), "description": named}, "tool": {"type": "string"},
                             "arguments": {"type": "object", "description": "The tool's own arguments"}},
                            ["app", "tool"]),
              RISK_DANGER, use_app_tool, classify=classify,
@@ -179,12 +277,14 @@ def on_demand_tools(manager: McpManager, settings: dict[str, Any]) -> list[Tool]
     ]
 
 
-def mcp_tools(manager: McpManager, settings: dict[str, Any]) -> tuple[list[Tool], list[str]]:
+def mcp_tools(manager: McpManager, settings: dict[str, Any],
+              builtins: list[Tool] | None = None) -> tuple[list[Tool], list[str]]:
     """Return ``(tools, warnings)`` for every enabled tool server."""
     role_tools = {(role["server"], role["tool"]): name for name, role in settings.get("roles", {}).items()}
     query_arguments = {(role["server"], role["tool"]): role.get("query_argument") for role in settings.get("roles", {}).values()}
     tools: list[Tool] = []
     warnings: list[str] = []
+    direct: dict[str, list[Tool]] = {}
     for server, entry in sorted(settings.get("tool_servers", {}).items()):
         if not entry.get("enabled", True) or not server_permitted(settings, server) or entry.get("on_demand"):
             continue
@@ -193,10 +293,10 @@ def mcp_tools(manager: McpManager, settings: dict[str, Any]) -> tuple[list[Tool]
         except McpError as error:
             warnings.append(str(error))
             continue
-        allowed = entry.get("tools")
+        direct[server] = []
         for item in listed:
             name = item["name"]
-            if allowed is not None and name not in allowed:
+            if not _allowed(settings, server, name):
                 continue
             role = role_tools.get((server, name))
             description = str(item.get("description") or name).strip()
@@ -205,7 +305,7 @@ def mcp_tools(manager: McpManager, settings: dict[str, Any]) -> tuple[list[Tool]
             elif role == "web_search":
                 description = "Preferred tool for current information from the web. " + description
             schema = item.get("inputSchema")
-            tools.append(Tool(
+            direct[server].append(Tool(
                 name=bridged_name(server, name),
                 description=description[:1000],
                 parameters=schema if isinstance(schema, dict) and schema.get("type") == "object" else object_schema(),
@@ -217,4 +317,9 @@ def mcp_tools(manager: McpManager, settings: dict[str, Any]) -> tuple[list[Tool]
                 source=server,
                 summarize=describe_search(role, server, name, query_arguments.get((server, name))),
             ))
-    return [*tools, *on_demand_tools(manager, settings)], warnings
+        tools.extend(direct[server])
+    for name, (_description, names) in NATIVE_CONNECTIONS.items():
+        members = [tool for tool in (builtins or []) if tool.name in names]
+        if members:
+            direct[name] = members
+    return [*tools, *on_demand_tools(manager, settings, direct)], warnings

@@ -28,8 +28,9 @@ import isolation  # noqa: E402,F401  (must come before the package: private runt
 
 from happy_bot import (office_apps, office_craft, office_files, office_routes, office_slides,  # noqa: E402
                        undo_journal)
-from happy_bot.tools import office_tools  # noqa: E402
-from happy_bot.tools.registry import ToolFailure  # noqa: E402
+from happy_bot.conversations import Conversation  # noqa: E402
+from happy_bot.tools import office_tools, project_workspace  # noqa: E402
+from happy_bot.tools.registry import ToolFailure, ToolRegistry  # noqa: E402
 
 ROWS = [["Month", "High", "Low"], ["Jan", 12, 3], ["Feb", 14.5, 4], ["Mar", 17, None]]
 # The first bytes of a picture, enough for its size: a 1600 x 900 PNG, a 600 x 900 JPEG and a 40 x 20 GIF.
@@ -246,13 +247,48 @@ class ToolTest(FolderCase):
         with mock.patch.object(office_tools.shutil, "which", return_value="/usr/bin/xdg-open"):
             first = office_tools.create_spreadsheet({"title": "Temps: 2026", "rows": ROWS, "chart": {"type": "line"}}, self.settings())
             second = office_tools.create_spreadsheet({"title": "Temps: 2026", "rows": ROWS}, self.settings())
-        self.assertIn(f"Created {self.folder / 'Temps  2026.xlsx'}.", first)
-        self.assertIn("No office suite is chosen yet", first)
+        self.assertEqual(first, f"Created {self.folder / 'Temps  2026.xlsx'}. "
+                                "Asked the desktop to open it with the default app.")
         self.assertIn(f"Created {self.folder / 'Temps  2026 2.xlsx'}.", second)
         self.assertEqual(self.opened[0], ["xdg-open", str(self.folder / "Temps  2026.xlsx")])
         self.assertEqual(undo_journal.pending()[0]["kind"], "file_created")
         with self.assertRaisesRegex(ToolFailure, "chart is"):
             office_tools.create_spreadsheet({"title": "x", "rows": ROWS, "chart": {"type": "radar"}}, self.settings())
+
+    def test_registered_office_tools_choose_project_documents_or_explicit_folder(self):
+        project = self.folder / "project"
+        project.mkdir()
+        destination = self.folder / "elsewhere"
+        registry = ToolRegistry([project_workspace.selection_tool(), *office_tools.office_tools(self.settings())])
+        chat = Conversation("office-project")
+        token = project_workspace.current_chat.set(chat)
+        self.addCleanup(project_workspace.current_chat.reset, token)
+        writers = (("create_document", ".docx", {"text": "# Expedition"}),
+                   ("create_spreadsheet", ".xlsx", {"rows": ROWS}),
+                   ("create_presentation", ".pptx", {"slides": [{"title": "Expedition"}]}))
+
+        def verify_files(expected, **output):
+            for tool, suffix, content in writers:
+                args = {"title": "Expedition", "open": False, **content, **output}
+                ok, result = registry.run(tool, args)
+                self.assertTrue(ok, result)
+                path = expected / ("Expedition" + suffix)
+                self.assertIn(f"Created {path}.", result)
+                self.assertTrue(zipfile.is_zipfile(path))
+
+        verify_files(self.folder)  # configured Documents in a chat without a project
+        ok, result = registry.run("select_workspace", {"folder": str(project)})
+        self.assertTrue(ok, result)
+        verify_files(project)
+        verify_files(project / "reports", folder="reports")
+        verify_files(destination, folder=str(destination))
+        # A project-relative alias cannot expose a private folder to the file writer.
+        (project / "hidden").symlink_to(destination, target_is_directory=True)
+        with mock.patch("happy_bot.tool_storage.private_paths", return_value={destination}):
+            ok, result = registry.run("create_document", {"title": "Secret", "text": "x", "open": False, "folder": "hidden"})
+            self.assertFalse(ok)
+            self.assertIn("private", result)
+            self.assertFalse((destination / "Secret.docx").exists())
 
     def test_the_craft_suite_makes_the_file_and_a_failure_falls_back(self):
         with mock.patch.object(office_craft, "available", return_value=True), \
@@ -260,7 +296,7 @@ class ToolTest(FolderCase):
                 mock.patch.object(office_apps, "open_command", return_value=["/usr/bin/deckcraft", "x"]):
             result = office_tools.create_presentation({"title": "Deck", "slides": [{"title": "A"}]}, self.settings("craft"))
         craft.assert_called_once()
-        self.assertIn("Opened it in DeckCraft.", result)
+        self.assertIn("Asked DeckCraft to open it.", result)
         with mock.patch.object(office_craft, "available", return_value=True), \
                 mock.patch.object(office_craft, "document", side_effect=office_craft.CraftError("boom")), \
                 mock.patch.object(office_apps, "open_command", return_value=["/usr/bin/wordcraft", "x"]):
@@ -272,6 +308,22 @@ class ToolTest(FolderCase):
         (self.folder / "notes.txt").write_text("x")
         with self.assertRaisesRegex(ToolFailure, "not an office file"):
             office_tools.open_office_file({"path": str(self.folder / "notes.txt")}, self.settings())
+
+    def test_unavailable_suite_falls_back_to_desktop_and_reports_launch_failures(self):
+        path = self.folder / "Notes.xlsx"
+        with mock.patch.object(office_apps, "open_command", return_value=[]):
+            with mock.patch.object(office_tools.shutil, "which", return_value=None):
+                receipt = office_tools.create_spreadsheet({"title": "Notes", "rows": ROWS}, self.settings("libreoffice"))
+                self.assertTrue(zipfile.is_zipfile(path))
+                self.assertIn(f"Created {path}. Could not request opening the file.", receipt)
+                self.assertEqual(self.opened, [])
+            with mock.patch.object(office_tools.shutil, "which", return_value="/usr/bin/xdg-open"):
+                receipt = office_tools.open_office_file({"path": str(path)}, self.settings("libreoffice"))
+                self.assertIn("Asked the desktop to open it with the default app.", receipt)
+                self.assertEqual(self.opened, [["xdg-open", str(path)]])
+                with mock.patch.object(office_tools.subprocess, "Popen", side_effect=OSError("launch failed")):
+                    receipt = office_tools.open_office_file({"path": str(path)}, self.settings("libreoffice"))
+                    self.assertIn("Could not start the file opener: launch failed.", receipt)
 
 
 class RouteTest(unittest.TestCase):

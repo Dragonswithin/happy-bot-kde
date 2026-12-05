@@ -7,11 +7,14 @@ import subprocess
 import threading
 
 from .. import tool_storage
-from .registry import RISK_READ, Tool, ToolFailure, object_schema
+from .project_workspace import project_path
+from .registry import AssessedArguments, RISK_READ, Tool, ToolFailure, ToolResult, object_schema
 
 
 def search(arguments):
-    root = Path(str(arguments.get("folder", ""))).expanduser()
+    if isinstance(arguments, AssessedArguments):
+        arguments.project_search_empty = False
+    root = project_path(str(arguments.get("folder") or "."))
     tool_storage.checked_path(root)
     needle = arguments.get("text")
     if not root.is_absolute() or not root.is_dir() or not isinstance(needle, str) or not needle.strip():
@@ -21,6 +24,7 @@ def search(arguments):
         raise ToolFailure("Install ripgrep to search inside a project.")
     args = [binary, "--no-config", "--json", "--fixed-strings", "--smart-case", "--max-filesize", "2M", "--", needle, "."]
     matches = []
+    no_matches = False
     with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         timer = threading.Timer(10, proc.kill)
         timer.start()
@@ -40,8 +44,11 @@ def search(arguments):
                                     "text": data["lines"].get("text", "").strip()[:160]})
                 if len(matches) == 15:
                     break
-            if len(matches) < 15 and proc.wait() not in (0, 1):
-                raise ToolFailure("Project search did not finish. Try a smaller folder.")
+            if len(matches) < 15:
+                status = proc.wait()
+                if status not in (0, 1):
+                    raise ToolFailure("Project search did not finish. Try a smaller folder.")
+                no_matches = status == 1 and not matches
         finally:
             timer.cancel()
             if proc.poll() is None:
@@ -52,7 +59,15 @@ def search(arguments):
         if len(value) <= 7800:
             return value
         matches.pop()
-    return "[]"
+    if no_matches and isinstance(arguments, AssessedArguments):
+        arguments.project_search_empty = True
+    summary = f"No matching text in {root}." if no_matches else f"No displayable matches in {root}."
+    model_text = (
+        f"{summary} This search checks file contents. It does not establish whether a filename exists. "
+        "If looking for a file by name, use list_directory on the relevant folder before reporting it missing."
+        if no_matches else "[]"
+    )
+    return ToolResult(model_text, summary)
 
 
 def card(result):
@@ -77,6 +92,6 @@ def open_line(path, line):
 
 def project_tool():
     return Tool("search_project", "Find literal text or code inside the user's chosen project directory. Returns filenames, "
-                "line numbers and excerpts. Ask for the folder if it is unclear.",
-                object_schema({"folder": {"type": "string"}, "text": {"type": "string"}}, ["folder", "text"]),
+                "line numbers and excerpts. Omit folder to use the selected workspace.",
+                object_schema({"folder": {"type": "string"}, "text": {"type": "string"}}, ["text"]),
                 RISK_READ, search, card=card, summarize=lambda args: f"Search inside {args.get('folder', 'the project')}")

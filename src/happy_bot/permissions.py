@@ -169,9 +169,10 @@ class PermissionGate:
             "arguments": json.dumps(arguments, ensure_ascii=False)[:AUDIT_ARGUMENT_CHARS],
         })
 
-    def check(self, call_id: str, tool: str, arguments: dict[str, Any], risk: str, summary: str, detail: str) -> tuple[bool, str]:
+    def check(self, call_id: str, tool: str, arguments: dict[str, Any], risk: str, summary: str, detail: str,
+              *, force: bool = False) -> tuple[bool, str]:
         """Return ``(may_run, message_for_the_model_if_not)``; blocks while the user decides."""
-        if not needs_approval(self.policy, risk) or (risk != RISK_DANGER and self.broker.is_granted(tool)):
+        if not force and (not needs_approval(self.policy, risk) or (risk != RISK_DANGER and self.broker.is_granted(tool))):
             self._audit(tool, arguments, risk, "ran without asking")
             return True, ""
         approval_id = self.broker.open()

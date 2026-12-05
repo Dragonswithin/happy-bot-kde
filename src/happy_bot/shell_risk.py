@@ -90,7 +90,8 @@ INTERPRETER_FLAGS = {"python": "-c", "python3": "-c", "perl": "-e", "ruby": "-e"
 PACKAGE_REMOVERS = {
     "pacman": ("-R", "-Rs", "-Rns", "-Rn", "-Rsc", "-Rdd", "--remove"), "yay": ("-R", "-Rs", "-Rns", "--remove"),
     "paru": ("-R", "-Rs", "-Rns", "--remove"), "apt": ("remove", "purge", "autoremove"),
-    "apt-get": ("remove", "purge", "autoremove"), "dnf": ("remove", "erase", "autoremove"), "zypper": ("remove", "rm"),
+    "apt-get": ("remove", "purge", "autoremove"), "dnf": ("remove", "erase", "autoremove"),
+    "dnf5": ("remove", "erase", "autoremove"), "zypper": ("remove", "rm"),
     "flatpak": ("uninstall", "remove"), "snap": ("remove",), "pip": ("uninstall",), "pip3": ("uninstall",),
     "npm": ("uninstall", "rm", "remove"), "cargo": ("uninstall",), "pipx": ("uninstall",),
 }
@@ -376,6 +377,7 @@ def _installs_software(program: str, arguments: list[str]) -> str:
     verbs = {"apt": ("install", "upgrade", "full-upgrade", "dist-upgrade", "reinstall"),
              "apt-get": ("install", "upgrade", "dist-upgrade", "reinstall"),
              "dnf": ("install", "upgrade", "update", "reinstall", "distro-sync"),
+             "dnf5": ("install", "upgrade", "update", "reinstall", "distro-sync"),
              "zypper": ("install", "in", "update", "up", "dist-upgrade", "dup"),
              "snap": ("install", "refresh"), "flatpak": ("install", "update", "upgrade")}
     words = [argument for argument in arguments if not argument.startswith("-")]
@@ -436,7 +438,7 @@ def needs_password(command: str) -> str:
             return f"{program} asks for your password to install"
         if program == "shelly" and _shelly_changes(arguments):
             return "shelly asks for your password to change system software"
-        if program in ("pacman", "apt", "apt-get", "dnf", "zypper") and (
+        if program in ("pacman", "apt", "apt-get", "dnf", "dnf5", "zypper") and (
                 _installs_software(program, arguments) or any(a.startswith("-R") or a in ("remove", "purge") for a in arguments)):
             return f"{program} must run as root"
     return ""

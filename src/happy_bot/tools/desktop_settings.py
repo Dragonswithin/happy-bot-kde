@@ -187,8 +187,9 @@ def desktop_settings_tools() -> list[Tool]:
              "settings descriptions, and the matching System Settings pages. Use before change_desktop_setting.",
              object_schema({"words": {"type": "string"}}, ["words"]), RISK_READ, find_desktop_setting,
              summarize=lambda a: f"Look for the setting: {a.get('words', '')}"),
-        Tool("change_desktop_setting", "Change one KDE setting found with find_desktop_setting; the value is checked, "
-             "applied the way KDE applies it, and read back.",
+        Tool("change_desktop_setting", "Preferred for changing KDE settings described by KDE, including "
+             "single-click opening in kdeglobals. Takes the file, group, key, and value directly when known. "
+             "The value is checked, applied the way KDE applies it, and read back.",
              object_schema({"file": {"type": "string"}, "group": {"type": "string"}, "key": {"type": "string"},
                             "value": {"type": ["string", "number", "boolean"]}}, ["file", "group", "key", "value"]),
              RISK_CHANGE, change_desktop_setting,

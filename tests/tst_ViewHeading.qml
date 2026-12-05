@@ -143,6 +143,35 @@ Item {
             return null;
         }
 
+        function test_chat_activity_details() {
+            session.ui = Object.assign({}, session.ui, {robot_style: "sprig"});
+            view.useRobotMascot = true;
+            session.appendEntry("user", "Check volume");
+            session.busy = true;
+            session.applyEvent({type:"start", conversation_id:"activity", model:"Local"});
+            const activity = findChild(view, "chatActivityButton");
+            const details = findChild(view, "chatActivityDetails");
+            tryCompare(activity, "visible", true);
+            compare(activity.text, "Waiting");
+            mouseClick(activity);
+            tryCompare(details, "visible", true);
+            compare(details.nativeLook, false);
+            verify(details.text.includes("Local"));
+            session.applyEvent({type:"thinking"});
+            compare(activity.text, "Deciding");
+            session.applyEvent({type:"tool_call", name:"get_volume", id:"v"});
+            compare(activity.text, "Checking volume");
+            view.useRobotMascot = false;
+            compare(details.nativeLook, true);
+            session.applyEvent({type:"tool_result", id:"v", name:"get_volume", ok:true});
+            compare(activity.text, "Processing");
+            session.applyEvent({type:"text_delta", text:"42%"});
+            compare(activity.text, "Answering");
+            mouseClick(activity);
+            tryCompare(details, "visible", false);
+            session.busy = false;
+        }
+
         function test_action_icon_follows_theme_into_the_page() {
             const originalUi = session.ui;
             const originalMascot = view.useRobotMascot;

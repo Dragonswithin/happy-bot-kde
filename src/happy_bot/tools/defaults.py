@@ -128,7 +128,8 @@ def defaults_tools() -> list[Tool]:
                                                 "application": {"type": "string"}}, ["kind", "application"]),
              RISK_CHANGE, set_default_application,
              summarize=lambda a: f"Make {a.get('application', '?')} the default for {a.get('kind', '?')}"),
-        Tool("list_autostart", "Applications that start when the user logs in.", object_schema(), RISK_READ,
+        Tool("list_autostart", "List app startup entries for desktop login, including enabled and disabled "
+             "autostart entries. Use this to answer which apps are set to run at sign-in.", object_schema(), RISK_READ,
              list_autostart, summarize=lambda a: "List startup applications"),
         Tool("add_autostart", "Start an application automatically at login.",
              object_schema({"application": {"type": "string"}}, ["application"]), RISK_CHANGE, add_autostart,

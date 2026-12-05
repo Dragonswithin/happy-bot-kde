@@ -71,6 +71,8 @@ For a live check after installing, run `happy-bot doctor` and open the
 widget in its own window. To see load errors in the terminal, use
 `QT_FORCE_STDERR_LOGGING=1 plasmawindowed io.github.dragonswithin.happybot`.
 
+For local-model end-to-end tests, use `scripts/test_assistant.py quick`. The suite uses disposable data, verifies the resulting state, and can compare every installed local chat model. [Running the full assistant suite](docs/ASSISTANT-TESTS.md)
+
 ## Trying a change locally
 
 To try this checkout with empty settings, start a second daemon and use

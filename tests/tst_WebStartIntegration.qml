@@ -26,6 +26,7 @@ Item {
         onHitActivated: location => session.openLocation(location)
     }
     SignalSpy { id: edits; target: view; signalName: "queryEdited" }
+    TextEdit { id: pastedReply; visible: false; textFormat: TextEdit.PlainText }
 
     TestCase {
         name: "WebStartIntegration"
@@ -47,6 +48,57 @@ Item {
             const found = requestsAt(path);
             verify(found.length > 0, "Expected a request for " + path);
             return found[found.length - 1];
+        }
+        function test_wrapped_chat_reply_rendering_and_read_aloud() {
+            const saved = session.ui;
+            const spoken = () => findVisible(view, item => item.text === "Read aloud" && !!item.clicked);
+            const editorFor = text => findVisible(view, item => item instanceof TextEdit && item.readOnly
+                                                  && item.getText(0, item.length).includes(text));
+            try {
+                session.stopFinding();
+                session.newChat();
+                session.ui = Object.assign({}, saved, {robot_mascot:true, robot_style:"orbit"});
+                session.applyEvent({type:"user", text:"Remove the package."});
+                session.applyEvent({type:"text_delta", text:"Package removed.\n\n<response>\nTwo dependencies"});
+                tryVerify(() => !!editorFor("Two dependencies"));
+                session.applyEvent({type:"text_delta", text:" remain.\n</response>"});
+                const reply = editorFor("Two dependencies");
+                verify(!!reply);
+                verify(reply.getText(0, reply.length).replace(/\u2029/g, "\n").match(/removed\.\s+Two dependencies remain\./));
+                verify(!view.nativeLook && view.robotStyle === "orbit");
+                const copy = findVisible(view, item => item.text === "Copy answer" && !!item.clicked);
+                verify(!!copy);
+                copy.clicked();
+                pastedReply.clear();
+                pastedReply.paste();
+                verify(/Package removed\.\s+Two dependencies remain\./.test(pastedReply.text));
+                verify(!pastedReply.text.includes("<response>"));
+                verify(!!spoken());
+                spoken().clicked();
+                compare(latest("/speech/read").body.text, "Package removed.\n\nTwo dependencies remain.");
+                latest("/speech/read").failure({error:"Speech test finished"});
+
+                // Switch themes with this reply open, then exercise the same button again.
+                session.ui = Object.assign({}, session.ui, {robot_mascot:false});
+                verify(view.nativeLook);
+                spoken().clicked();
+                compare(latest("/speech/read").body.text, "Package removed.\n\nTwo dependencies remain.");
+                latest("/speech/read").failure({error:"Speech test finished"});
+                session.applyEvent({type:"user", text:"Return literal XML with a response element."});
+                const xml = "<response>\nThe result is ready.\n</response>";
+                session.applyEvent({type:"text_delta", text:xml});
+                tryVerify(() => !!editorFor(xml));
+                const reader = findVisible(view, item => item.objectName === "replyReader" && item.passage === xml);
+                verify(!!reader);
+                const readXml = findVisible(reader, item => item.text === "Read aloud" && !!item.clicked);
+                verify(!!readXml);
+                readXml.clicked();
+                compare(latest("/speech/read").body.text, xml);
+                latest("/speech/read").failure({error:"Speech test finished"});
+            } finally {
+                session.entries.clear();
+                session.ui = saved;
+            }
         }
         function test_first_run_opens_inline_setup_data() {
             return [{tag:"Pip", style:"pip", mascot:true}, {tag:"Orbit", style:"orbit", mascot:true},
@@ -128,7 +180,7 @@ Item {
             verify(documentsSwitch.checked && documentsOptions.enabled && index.enabled);
             // How documents are read: defaults, then sliders moved to other steps.
             compare(findChild(view, "documentsFileSizeValue").text, "No limit");
-            compare(findChild(view, "documentsTextValue").text, "About 2,500 pages");
+            compare(findChild(view, "documentsTextValue").text, "About " + (2500).toLocaleString(Qt.locale(), "f", 0) + " pages");
             verify(findChild(view, "documentsOcr").checked);
             const sizeSlider = findChild(view, "documentsFileSize");
             compare(sizeSlider.value, sizeSlider.to);  // No limit sits fully to the right

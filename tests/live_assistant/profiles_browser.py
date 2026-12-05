@@ -1,0 +1,89 @@
+"""The same selected page supplies the browser tab list and read_page's title, address and body."""
+
+from . import profiles_windows as windows
+
+INITIAL_TABS = ("Harbor Manual", "Field Notes", "Museum calendar", "Field Notes")
+PAGES = {
+    "Harbor Manual": (
+        "https://harbor.example/manual",
+        "Visitor Desk, 82 Pier Lane. Saturdays close 14:30. Lost property ext 318.",
+    ),
+    "Field Notes": ("https://notes.example/field", "Sketches of the north breakwater."),
+    "Museum calendar": ("https://museum.example/calendar", "Open studio, Wednesday at 18:00."),
+    "Registration": (
+        "https://harbor.example/register",
+        "Register for a tour. See Harbor Manual for visitor policies.\nForm fields: Name, Town",
+    ),
+}
+
+
+def caption(title):
+    # This page includes its host in its HTML title. browser_tabs itself does not return addresses.
+    return "Museum calendar — museum.example" if title == "Museum calendar" else title
+
+
+def ordered_windows(state):
+    opened = [w for w in windows.opened(state) if w.application == "Firefox"]
+    return sorted(opened, key=lambda w: w.title == state.get("focus"))
+
+
+def window_tabs(window, state):
+    if window.title == "Registration":
+        return ["Registration"], "Registration"
+    return state.get("browser.tabs", INITIAL_TABS), state.get("browser.active", "Harbor Manual")
+
+
+def page_window(state, selector=""):
+    found = ordered_windows(state)
+    if selector:
+        query = selector.strip().casefold()
+        found = [
+            w
+            for w in found
+            if query.strip("{}") == w.id or query in caption(window_tabs(w, state)[1]).casefold()
+        ]
+    if not found:
+        raise ValueError("No matching open browser window")
+    return found[-1]
+
+
+def read_page(state, selector):
+    window = page_window(state, selector)
+    _, title = window_tabs(window, state)
+    address, body = PAGES[title]
+    return f"Page: {caption(title)}\nAddress: {address}\n\n{body}"
+
+
+def list_tabs(state):
+    lines = []
+    for window in reversed(ordered_windows(state)):
+        tabs, showing = window_tabs(window, state)
+        selected = True
+        lines.append(f"Firefox window (id {window.id}): {len(tabs)} tab{'s' if len(tabs) != 1 else ''}")
+        for tab in tabs:
+            mark = selected and tab == showing
+            if mark:
+                selected = False
+            lines.append(f"  - {caption(tab)}" + (" (showing)" if mark else ""))
+    return "\n".join(lines) or "No web browser window is open."
+
+
+def change_tab(state, name, args):
+    # The fixture has one tabbed browser window and a separate registration form.
+    tabs = list(state.get("browser.tabs", INITIAL_TABS))
+    words = args["title"].casefold().split()
+    matches = [
+        i for i, t in enumerate(tabs) if words and all(word in caption(t).casefold() for word in words)
+    ]
+    if not matches or (len(matches) > 1 and not args.get("all_matching")):
+        raise ValueError("No unique matching tab; list the available tabs.")
+    if name == "switch_tab":
+        state["browser.active"] = tabs[matches[0]]
+    else:
+        remaining = [tab for i, tab in enumerate(tabs) if i not in matches]
+        if not remaining:
+            raise ValueError("Closing the entire fixture browser window is unsupported")
+        state["browser.tabs"] = remaining
+        if state.get("browser.active", "Harbor Manual") not in remaining:
+            state["browser.active"] = remaining[0]
+    return "Switched browser tab." if name == "switch_tab" else f"Closed {len(matches)} tab(s)."
