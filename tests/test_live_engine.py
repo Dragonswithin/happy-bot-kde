@@ -169,7 +169,7 @@ class PrivateRunnerTests(unittest.TestCase):
 
     def test_simulated_desktop_requests_are_stamped_with_the_desktops_own_clock(self):
         from happy_bot import ask_stream
-        from live_assistant import profiles
+        from live_assistant import profiles, profiles_grading
         clock = engine_worker._desktop_clock()
         # The application asks for the local time as datetime.now().astimezone(); the stand-in keeps the
         # desktop's zone whatever zone the host is in.
@@ -177,7 +177,7 @@ class PrivateRunnerTests(unittest.TestCase):
                                                 clock.now().astimezone())
         self.assertEqual(stamped[0].text, "What is today's local date?\n\n"
                          "[Local date and time of this request: Thursday, 11 April 2030, 10:24 CDT]")
-        self.assertEqual(stamped[0].text.split("\n\n")[1], profiles.request_stamp())
+        self.assertEqual(stamped[0].text.split("\n\n")[1], profiles_grading.request_stamp())
         cases = {case.id: case for case in catalog.cases()}
         # The stamp is something the model read, so the date, the time and the zone need no tool call. The
         # real date and another zone are wrong on this desktop.

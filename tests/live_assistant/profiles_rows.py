@@ -13,8 +13,9 @@ ValueError, which World.call passes on as the tool's own. A tool that needs word
 refuses as production does (NO_WORDS) instead of listing every row. The words are the production
 handlers'; tests/test_live_catalog_nothing_found.py checks each against the handler's source.
 
-World.read (profiles.py) calls read_rows() for the tools in ROWS and FILTERED, and uses select() and
-lines() for the reads it builds from World.state.
+World.read (profiles.py) calls read_rows() for the tools in ROWS and FILTERED, and uses select(),
+lines() and normalized() for the reads it builds from World.state. The grader (profiles_grading.py)
+compares with normalized() too.
 """
 
 import json
@@ -87,6 +88,11 @@ def lines(rows):
     if not rows:
         raise ValueError("No matching fixture records")  # A read with nothing to show says so before it gets here.
     return "\n".join(f"{key}: {value}" for key, value in rows)
+
+
+def normalized(value):
+    """Text in lower case with single spaces, for comparing what was asked with what is held."""
+    return " ".join(str(value).strip().casefold().split())
 
 
 def said(a, key):
