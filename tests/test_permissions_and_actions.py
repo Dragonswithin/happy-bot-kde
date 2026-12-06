@@ -363,6 +363,36 @@ class FileToolTests(unittest.TestCase):
         self.assertEqual(registry.assess("make_directory", fresh)[0], RISK_CHANGE)
         self.assertTrue(registry.run("make_directory", fresh)[0])
 
+    def test_moving_into_a_trash_folder_is_refused_before_any_approval(self) -> None:
+        # Trashing asks the user first (trash_path). A plain move into the trash folder did not, and left
+        # an item the trash could not restore.
+        from unittest import mock
+        from happy_bot.tools.registry import ToolRegistry
+        move = next(tool for tool in files.file_tools() if tool.name == "move_path")
+        registry = ToolRegistry([move])
+        home_trash = self.root / "data" / "Trash" / "files"
+        home_trash.mkdir(parents=True)
+        volume_trash = self.root / "drive" / ".Trash-1000" / "files"
+        volume_trash.mkdir(parents=True)
+        shared_trash = self.root / "drive2" / ".Trash" / "1000" / "files"
+        shared_trash.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "data")}):
+            for target in (home_trash, home_trash / "old.txt", volume_trash, shared_trash / "renamed.txt"):
+                with self.subTest(target=str(target)):
+                    arguments = {"source": self.p("old.txt"), "destination": str(target)}
+                    with self.assertRaisesRegex(ToolFailure, "inside the trash.*Use trash_path"):
+                        move.precheck(arguments)
+                    ran, text = registry.run("move_path", arguments)
+                    self.assertFalse(ran)
+                    self.assertIn("Use trash_path", text)
+            self.assertEqual((self.root / "old.txt").read_text(), "old")
+            # A folder that only has "trash" in its name, and a copy into the trash, are not deletions.
+            (self.root / "Trash notes").mkdir()
+            files.move_path({"source": self.p("old.txt"), "destination": self.p("Trash notes")})
+            self.assertTrue((self.root / "Trash notes" / "old.txt").exists())
+            files.copy_path({"source": str(self.root / "Trash notes" / "old.txt"), "destination": str(home_trash)})
+            self.assertTrue((home_trash / "old.txt").exists())
+
     def test_move_and_copy_never_replace_without_the_flag(self) -> None:
         (self.root / "other.txt").write_text("other", encoding="utf-8")
         into_folder = {"source": self.p("old.txt"), "destination": self.p("folder")}

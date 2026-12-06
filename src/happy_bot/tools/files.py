@@ -15,7 +15,10 @@ its create-or-replace behavior. The classifier and handler share the
 destination identity so a change at that path invalidates approval.
 
 There is no permanent-delete tool: ``trash_path`` moves to the desktop trash
-so a mistake can be undone. Paths may start with ``~``.
+so a mistake can be undone. Paths may start with ``~``. ``move_path`` refuses
+a destination inside a trash folder (``TRASH_BY_MOVE``) and names
+``trash_path``: a plain move there would delete without the user's approval
+and without the record the trash needs to restore the item.
 
 Every successful change is recorded in ``undo_journal`` with what is needed
 to reverse it (``tools/undo.py``); a file about to be replaced is first
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import shutil
 import stat
 from pathlib import Path
@@ -54,6 +58,19 @@ def _system_reason(path: Path) -> str:
         if text == root or text.startswith(root + "/"):
             return f"{path} is a system location"
     return ""
+
+
+# What move_path answers for a destination inside a trash folder.
+TRASH_BY_MOVE = ("{path} is inside the trash. Moving something there deletes it without the record that lets it be "
+                 "restored. Use trash_path, which asks the user first.")
+
+
+def _in_trash(path: Path) -> bool:
+    """Whether ``path`` lies in a desktop trash folder: the home trash, or a volume's ``.Trash`` or ``.Trash-UID``."""
+    resolved = path.resolve()
+    home_trash = (Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "Trash").resolve()
+    return (resolved == home_trash or home_trash in resolved.parents
+            or any(re.fullmatch(r"\.Trash(?:-\d+)?", part) for part in resolved.parts))
 
 
 def _landing_path(source: Path, destination: Path) -> Path:
@@ -288,6 +305,8 @@ def _transfer(arguments: dict[str, Any], move: bool) -> str:
         raise ToolFailure(f"{source} does not exist")
     if landing == source:
         raise ToolFailure("the source and destination are the same")
+    if move and _in_trash(landing):
+        raise ToolFailure(TRASH_BY_MOVE.format(path=landing))
     if isinstance(arguments, AssessedArguments):
         if not arguments.destination_checked or arguments.destination_stamp[0] != landing:
             raise ToolFailure("The destination changed after it was checked.")
@@ -344,6 +363,14 @@ def _require_exists(name: str):
     return check
 
 
+def _check_move(arguments: dict[str, Any]) -> None:
+    """Before any approval is asked: the source exists, and the move is not a deletion in disguise."""
+    _require_exists("source")(arguments)
+    landing = _landing_path(_path(arguments, "source"), _path(arguments, "destination"))
+    if _in_trash(landing):
+        raise ToolFailure(TRASH_BY_MOVE.format(path=landing))
+
+
 def file_tools() -> list[Tool]:
     path = {"type": "string", "description": PATH_DESCRIPTION}
     overwrite = {"type": "boolean", "description": "Replace an existing file. Needs the user's approval."}
@@ -370,7 +397,7 @@ def file_tools() -> list[Tool]:
              object_schema({"path": path}, ["path"]), RISK_CHANGE, make_directory, classify=classify_make_directory,
              summarize=lambda a: f"Create folder {a.get('path', '')}"),
         Tool("move_path", "Move or rename a file or folder.", transfer, RISK_CHANGE, move_path,
-             classify=lambda a: classify_transfer(a, move=True), precheck=_require_exists("source"),
+             classify=lambda a: classify_transfer(a, move=True), precheck=_check_move,
              summarize=lambda a: f"Move {a.get('source', '')} to {a.get('destination', '')}"),
         Tool("copy_path", "Copy a file or folder.", transfer, RISK_CHANGE, copy_path, classify=classify_transfer,
              precheck=_require_exists("source"),
