@@ -123,6 +123,8 @@ def normalized(value):
 # State keys that hold a message the user dictated for a person to read: a mail body, a text message, a
 # reply to a phone notification, the words of a ping.
 DICTATED_MESSAGE = re.compile(r"(?:draft|sent)\.text|sms\.message|phone\..+\.(?:ping|reply\..+)")
+# State keys that hold the text of a file or of an office document.
+WRITTEN_TEXT = re.compile(r"file\..+|document\..+\.text", re.S)
 
 
 def matches(key, value, expected):
@@ -132,9 +134,9 @@ def matches(key, value, expected):
     # message that was asked for, so one closing full stop is not a difference. The words are still exact.
     if DICTATED_MESSAGE.fullmatch(key) and isinstance(value, str) and isinstance(expected, str):
         return value.removesuffix(".") == expected.removesuffix(".")
-    # A text file holds the same lines with or without a final newline, and like a message it may keep the
-    # full stop of a request that ends with its text ("... containing Hello harbor.").
-    if key.startswith("file.") and isinstance(value, str) and isinstance(expected, str):
+    # A text file holds the same lines with or without a final newline, and like a message it, or the text of
+    # a document, may keep the full stop of a request that ends with its text ("... containing Hello harbor.").
+    if WRITTEN_TEXT.fullmatch(key) and isinstance(value, str) and isinstance(expected, str):
         return value.removesuffix("\n").removesuffix(".") == expected.removesuffix("\n").removesuffix(".")
     if key.endswith(".keys") and isinstance(value, list) and isinstance(expected, list):
         return [normalized(item) for item in value] == [normalized(item) for item in expected]

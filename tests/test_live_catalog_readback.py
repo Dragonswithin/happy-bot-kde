@@ -382,6 +382,8 @@ class ReadbackTests(unittest.TestCase):
         listing = w.call("list_windows", {})
         self.assertRegex(listing, r'build  "atlas-preview failed — build"  .*\[active\]')
         self.assertNotRegex(listing, r'"Budget"  .*\[active\]')
+        self.assertIn('e1 label "Notification": atlas-preview failed',
+                      w.call("ui_snapshot", {"window": "atlas-preview"}))  # The window says what it is about.
         # The sender raised its window, so focusing it is no further change.
         w.call("focus_window", {"window": "atlas-preview"})
         self.assertNotIn("focus", w.writes)

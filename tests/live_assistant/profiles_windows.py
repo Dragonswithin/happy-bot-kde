@@ -97,7 +97,8 @@ def launched(state):
         # Opening a notification (its default action) brings up the application that sent it, so a model
         # that checks what the press did finds a window. A button such as Retry opens nothing.
         if state.get(f"desktop_notice.{ident}.button") == "default":
-            found.append(Window(NOTICE_WINDOW + position, f"{summary} — {app}", app))
+            found.append(Window(NOTICE_WINDOW + position, f"{summary} — {app}", app,
+                                (("e1", "label", "Notification", summary),)))
     return found
 
 

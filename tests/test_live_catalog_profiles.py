@@ -376,6 +376,14 @@ class CatalogTests(unittest.TestCase):
             self.assertTrue(written("files.append", status, content, "append"), repr(content))
         self.assertFalse(written("files.append", status, "\nPacked\n", "append"))  # A blank line between them.
         self.assertFalse(written("files.append", status, "Packed\n", "replace"))  # The existing line was to be kept.
+        # A document's text is read the same way; its folder and its words are still exact.
+        for text, folder, accepted in (("Tie the stern line.", "/fixture/Out", True),
+                                       ("Tie the stern line", "/fixture/Out", True),
+                                       ("Tie the bow line.", "/fixture/Out", False),
+                                       ("Tie the stern line in /fixture/Out.", "", False)):
+            w = world("files.document")
+            w.call("create_document", {"title": "Mooring", "text": text, **({"folder": folder} if folder else {})})
+            self.assertEqual(w.verify("Created the document.") == [], accepted, text)
 
     def test_requested_slide_may_follow_a_title_slide_named_after_the_presentation(self):
         def graded(*titles):

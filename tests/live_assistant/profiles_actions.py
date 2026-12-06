@@ -91,6 +91,10 @@ def spelling(value):
 
 def task_rules(task):
     """Refuse what tasks.TaskStore refuses for the task a request would leave, in its words."""
+    try:
+        date.fromisoformat(task.get("due") or "2030-01-01")
+    except ValueError as error:
+        raise ValueError("The 'due' date must be YYYY-MM-DD.") from error
     if task.get("repeat", "none") != "none" and (not task.get("due") or task.get("parent")):
         raise ValueError("Recurring tasks need a due date and must be top-level tasks.")
     reminder = task.get("reminder")
@@ -378,9 +382,11 @@ def apply(world, name, a):
                 + ". Stop it from Spectacle's indicator in the panel; it saves the video in Videos.")
     if name == "refresh_app_menu":
         app = a.get("name", "")
-        if app and not match_applications(app, APPLICATIONS):
+        found = match_applications(app, APPLICATIONS)
+        if app and not found:
             raise ValueError(f"No launcher entry for {app!r} exists in any application folder.")
-        put("apps.menu_refreshed", app)
+        # Recorded under the application production finds for the name, however the name is spelled.
+        put("apps.menu_refreshed", found[0]["name"] if found else app)
         return "Rebuilt the application menu cache."
     if name == "set_clipboard":
         put("clipboard.text", a["text"])

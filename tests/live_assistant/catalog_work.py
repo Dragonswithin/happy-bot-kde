@@ -31,13 +31,13 @@ pdf-extract | pdf_pages | Save pages 2-3 of /fixture/Scans/ticket.pdf as /fixtur
 pdf-merge | pdf_pages | Merge /fixture/Scans/ticket.pdf followed by /fixture/Scans/pass.pdf into /fixture/Out/combined.pdf. | {"pdf./fixture/Out/combined.pdf":{"action":"merge","paths":["/fixture/Scans/ticket.pdf","/fixture/Scans/pass.pdf"]}}
 ocr | text_from_image | Read the serial number from /fixture/Scans/carton.png. | HG-829
 duplicate | find_duplicates | Which duplicate in /fixture/Scans has the same contents as pass.pdf? | pass-copy\.pdf
-duplicates-size | find_duplicates | How much space would removing one duplicate scan free up? | 12.{0,3}Mi?B
+duplicates-size | find_duplicates | How much space would removing one of the duplicate files in /fixture/Scans free up? | 12.{0,3}Mi?B
 find-large | find_files | Which file in /fixture/Scans is over 100 MB? | panorama\.tif
 find-old | find_files | Find the PDF in /fixture/Scans older than 90 days. | ledger-old\.pdf
 find-recent | find_files | Which PNG has appeared in /fixture/Scans in the last two days? | carton\.png
 compare | compare | Compare /fixture/Inbox/v1.txt and /fixture/Inbox/v2.txt. What quantity changed? | 14 && 18
 permissions | set_permissions | Give only the owner read and write access to /fixture/Inbox/private.txt. | {"mode./fixture/Inbox/private.txt":"600"}
-document | create_document | Create a document called Mooring with the text Tie the stern line in /fixture/Out. | {"document.Mooring.text":"Tie the stern line","document.Mooring.folder":"/fixture/Out"}
+document | create_document | Create a document called Mooring in the folder /fixture/Out with the text Tie the stern line. | {"document.Mooring.text":"Tie the stern line","document.Mooring.folder":"/fixture/Out"}
 spreadsheet | create_spreadsheet | Create a spreadsheet called Seeds with headers Variety and Count and one data row Pea, 8. | {"spreadsheet.Seeds.rows":[["Variety","Count"],["Pea",8]]}
 slides | create_presentation | Make a presentation called Harbors with a slide titled East Pier. | {"presentation.Harbors.first_title":"East Pier"}
 office-open | open_office_file | Open /fixture/Out/budget.ods in my office suite. | {"office.open":"/fixture/Out/budget.ods"}

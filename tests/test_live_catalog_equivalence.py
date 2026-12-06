@@ -126,6 +126,8 @@ class EquivalenceTests(unittest.TestCase):
         self.different("schedule.todo-create", ("add_todo", {"text": "Pick up slide film", "group": "errands",
                                                             "priority": "normal"}))
         self.assertIn("Refused: Enter a task name", graded("schedule.todo-urgent", ("add_todo", {"text": "  "}))[0])
+        dated = ("add_todo", {"text": "Send proofs", "due": "2030-04-16."})
+        self.assertEqual(graded("schedule.todo-due", dated), ["Refused: The 'due' date must be YYYY-MM-DD."])
 
     def test_task_field_sent_unchanged_is_no_change_and_an_empty_one_clears_it(self):
         look = ("list_todos", {})
@@ -198,6 +200,11 @@ class EquivalenceTests(unittest.TestCase):
         w = world("system.volume-mute")
         w.call("set_volume", {"mute": True, "percent": w.readings["@volume"]})
         self.assertEqual(w.verify("Muted."), [])
+
+    def test_application_named_in_another_spelling_is_the_same_application(self):
+        for name in ("inkscape", "org.inkscape.Inkscape", "vector graphics editor"):
+            self.same("apps.menu-refresh", ("refresh_app_menu", {"name": name}))
+        self.assertIn("Refused: No launcher entry", graded("apps.menu-refresh", ("refresh_app_menu", {"name": "Krita"}))[0])
 
     def test_command_that_changes_folder_first_runs_in_that_folder(self):
         self.same("shell.terminal-visible", ("run_in_terminal", {"command": "cd /fixture/project && git status"}))
