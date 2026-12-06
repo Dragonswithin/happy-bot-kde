@@ -354,7 +354,10 @@ def exercise(data):
         for prompt in case.turns(variant):
             events = ask(prompt, cid, model=model, **_initial_context(case, cid))
             cid = next((e["conversation_id"] for e in events if e["type"] == "start"), "")
-            answer = transcript.final_answer(events) if events and events[-1].get("stop") == "answered" else ""
+            stop = events[-1].get("stop") if events else ""
+            # A turn that used up its steps ends with the model's own report of what was done. The report is
+            # kept as evidence; the check still fails, since the matrix allows no more steps than these.
+            answer = transcript.final_answer(events) if stop in ("answered", "step_limit") else ""
             error = next((e.get("message") for e in events if e["type"] == "error"), "")
             if any(event.get("origin") == "application" or event.get("source_check") == "corrected" for event in events):
                 problem = "Happy Bot supplied a chat action or answer in place of the model."
@@ -362,7 +365,10 @@ def exercise(data):
             if error:
                 problem = error
                 break
-            if not events or events[-1].get("stop") != "answered":
+            if stop == "step_limit":
+                problem = "The model used up its steps before finishing the request."
+                break
+            if stop != "answered":
                 problem = "Conversation ended without a completed answer."
                 break
         evidence = _evidence(records, profile=case.profile)

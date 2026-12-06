@@ -240,7 +240,9 @@ class ModelOrderTests(unittest.TestCase):
                 ask_stream._run_chain(chain, Conversation(), note_registry(), events.append, None,
                                       {**self.agent, "max_steps": 7})
                 self.assertEqual(first.step, 4)
-                self.assertEqual(middle.step, 4 if middle_handoff else 7)
+                # A model that hands over stops at its hand-over steps. One that ends the turn at the step
+                # limit is asked once more, without tools, for its closing report.
+                self.assertEqual(middle.step, 4 if middle_handoff else 7 + 1)
                 self.assertEqual(events[-1]["model"], "last" if middle_handoff else "middle")
 
 

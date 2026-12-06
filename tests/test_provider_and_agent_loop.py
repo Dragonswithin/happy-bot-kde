@@ -410,11 +410,45 @@ class AgentLoopTests(unittest.TestCase):
         self.assert_history_valid()
 
     def test_step_limit_stops_a_model_that_never_answers(self) -> None:
+        # A caller that hands the turn to another model wants no summing-up from this one.
         provider = ScriptedProvider(*[[call(str(index), "echo", text="x")] for index in range(10)])
-        self.run_loop(provider, max_steps=3)
+        self.run_loop(provider, max_steps=3, closing_reply=False)
         self.assertEqual(done_core(self.events[-1]), {"type": "done", "stop": "step_limit", "actions": []})
         self.assertEqual(len(provider.seen), 3)
         self.assert_history_valid()
+
+    def test_a_turn_that_uses_up_its_steps_ends_with_a_report_from_the_model(self) -> None:
+        from happy_bot.agent_loop import STEP_LIMIT_HINT
+        steps = [[call(str(index), "echo", text="x")] for index in range(3)]
+        provider = ScriptedProvider(*steps, [TextDelta("I ran echo three times. "), TextDelta("The rest is not done.")])
+        self.run_loop(provider, max_steps=3)
+        # One request beyond the steps, told that no more tools can run.
+        self.assertEqual(len(provider.seen), 4)
+        self.assertIn(STEP_LIMIT_HINT, provider.seen[3][0].text)
+        self.assertNotIn(STEP_LIMIT_HINT, provider.seen[2][0].text)
+        said = "".join(event["text"] for event in self.events if event["type"] == "text_delta")
+        self.assertEqual(said, "I ran echo three times. The rest is not done.")
+        # The turn still ends as a step limit, so the interface says it stopped, and the report is kept.
+        self.assertEqual(self.events[-1]["stop"], "step_limit")
+        self.assertEqual(self.events[-1]["usage"]["requests"], 4)
+        self.assertEqual((self.history[-1].role, self.history[-1].text), ("assistant", said))
+        self.assert_history_valid()
+
+    def test_the_closing_request_cannot_start_another_step(self) -> None:
+        # A model that answers the closing request with a tool call gets nothing run and says nothing.
+        provider = ScriptedProvider(*[[call(str(index), "echo", text="x")] for index in range(4)])
+        self.run_loop(provider, max_steps=3)
+        self.assertEqual(len(provider.seen), 4)
+        self.assertEqual([event["id"] for event in self.events if event["type"] == "tool_call"], ["0", "1", "2"])
+        self.assertEqual(self.events[-1]["stop"], "step_limit")
+        self.assertEqual(self.history[-1].role, "tool")
+        self.assert_history_valid()
+        # A provider failure on the closing request still ends the turn as a step limit.
+        self.setUp()
+        provider = ScriptedProvider(*[[call(str(index), "echo", text="x")] for index in range(3)], ProviderError("down"))
+        self.run_loop(provider, max_steps=3)
+        self.assertEqual([event["type"] for event in self.events if event["type"] in ("error", "done")], ["done"])
+        self.assertEqual(self.events[-1]["stop"], "step_limit")
 
     def test_repeated_read_is_skipped_but_changed_arguments_and_other_batch_calls_run(self):
         first = {"colors": ["red", "blue"], "unit": "cm"}
@@ -524,7 +558,7 @@ class AgentLoopTests(unittest.TestCase):
         self.registry = ToolRegistry([replace(self.registry.get("echo"), private=True)])
         repeats = RepeatedCalls()
         self.run_loop(ScriptedProvider([call("1", "echo")], [call("2", "echo")]), max_steps=2,
-                      repeated_calls=repeats)
+                      repeated_calls=repeats, closing_reply=False)
         self.assertEqual(self.events[-1]["stop"], "step_limit")
         self.assertEqual(len(self.ran), 2)
         self.run_loop(ScriptedProvider([call("3", "echo")], [TextDelta("Here is the earlier result.")]),

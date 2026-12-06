@@ -5,7 +5,10 @@ conversation history, a ``ModelProvider`` and a ``ToolRegistry``, ``run_turn``
 sends the conversation to the model, relays streamed text, runs each tool the
 model asks for, appends the results, and asks again, until the model answers
 without tool calls, ``MAX_STEPS`` model requests have been made, the turn is
-cancelled, or the provider fails.
+cancelled, or the provider fails. A turn that uses up its steps makes one more
+request without tools (``STEP_LIMIT_HINT``), so the model tells the user what
+was done and what is left; the turn still ends as ``step_limit``. A caller
+that hands the unfinished turn to another model passes ``closing_reply=False``.
 
 Progress is reported through ``emit`` as JSON-serialisable events, in order:
 
@@ -95,6 +98,10 @@ PROGRESS_INTERVAL_SECONDS = 1.0
 EVENT_RESULT_CHARS = 2000
 ALREADY_DONE = ("Not run: this exact step already succeeded earlier in this request; its result is above. "
                 "Do not repeat finished steps. Continue with what is left, or answer the user.")
+# Added to the instructions of the one request a turn makes after its steps are used up.
+STEP_LIMIT_HINT = ("This request has used all the steps it is allowed, so no more tools can run. Tell the user in a "
+                   "few sentences what was done and what you found, from the tool results above, and say plainly "
+                   "what is not finished.")
 Emit = Callable[[dict[str, Any]], None]
 
 
@@ -265,6 +272,7 @@ def run_turn(
     report_context: bool = False,
     succeeded: set[tuple[str, str]] | None = None,
     repeated_calls: RepeatedCalls | None = None,
+    closing_reply: bool = True,
 ) -> None:
     """Run the turn whose user message is the last entry of ``history`` (see module docstring)."""
     specs = registry.specs()
@@ -470,4 +478,29 @@ def run_turn(
         if dispatch(calls):
             return
 
+    if closing_reply and not cancel.is_set():
+        # The steps are used up. Ending here would leave the user with nothing, so the model is asked once
+        # more, with no tools to call, for a report of what was done and what is left.
+        text_parts = []
+        try:
+            outgoing = prepare(history) if prepare else history
+            if outgoing and outgoing[0].role == "system":
+                outgoing = [replace(outgoing[0], text=outgoing[0].text + "\n\n" + STEP_LIMIT_HINT), *outgoing[1:]]
+            else:
+                outgoing = [Message("system", STEP_LIMIT_HINT), *outgoing]
+            for event in provider.stream(trim_history(outgoing, history_window([], context_window)), [], cancel):
+                if isinstance(event, TextDelta):
+                    text_parts.append(event.text)
+                    emit({"type": "text_delta", "text": event.text})
+                elif isinstance(event, TurnEnd):
+                    usage["requests"] += 1
+                    usage["input_tokens"] += event.input_tokens
+                    usage["output_tokens"] += event.output_tokens
+        except ProviderError:
+            pass  # The turn ends as a step limit either way; the report could not be had.
+        if cancel.is_set():
+            finish("cancelled")
+            return
+        if "".join(text_parts).strip():
+            history.append(Message("assistant", "".join(text_parts)))
     finish("step_limit")

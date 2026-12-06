@@ -665,7 +665,8 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
 
     run_turn(provider, conversation.history, registry, guarded, conversation.cancel, model["context_window"],
              max_steps=HAND_OVER_STEPS if hand_over else agent["max_steps"], gate=gate, redact=not local,
-             prepare=prepare, report_context=True, succeeded=succeeded, repeated_calls=repeated_calls)
+             prepare=prepare, report_context=True, succeeded=succeeded, repeated_calls=repeated_calls,
+             closing_reply=not hand_over)  # a model that hands over does not sum up a turn another one continues
     return held[0] if held else None
 
 
