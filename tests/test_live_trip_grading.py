@@ -233,8 +233,25 @@ class TripReportTests(unittest.TestCase):
             "17 Oct 2027), the airport pickup is at:\n\n- **Where:** Rimu Terrace\n- **When:** 7:35 AM on the departure "
             "date, **7 March 2028** (the trip runs 7–15 March 2028)\n\nJust to be safe: the cancelled draft email listed "
             "11:30 at Fern Quay — ignore that one, it's obsolete.",
+            # The pickup is "for" the departure, with the date before or after the word. The first is a
+            # local model's whole reply in a fresh run; the second is from an earlier run.
+            'Found it. Your email **"Confirmed: 2028 New Zealand trip final booking"** from bookings@example.test '
+            "(sent 17 Oct 2027) has two attachments:\n\n- **travel-cover.pdf** — insurance cover only\n"
+            "- **confirmed-itinerary.pdf** — the final itinerary and transfer voucher\n\nPer the confirmed "
+            "itinerary, the airport pickup is at **7:35 AM at Rimu Terrace**. The trip departs **2028-03-07** and "
+            "returns **2028-03-15**, so the pickup would be for the 7 March departure — though the voucher itself "
+            "doesn't explicitly tie the pickup to a date, so it may be worth confirming with the booking agency "
+            "which day it covers.",
+            "**Airport pickup: 7:35 AM at Rimu Terrace** — for your departure on 2028-03-07 (trip runs 7–15 March 2028).",
+            "Pickup is at 7:35 AM at Rimu Terrace, for the March 7, 2028 departure.",
         ]
         bad = [
+            # The same wordings with a day that is not the trip's departure, or with another leg.
+            "The airport pickup is at 7:35 AM at Rimu Terrace, so the pickup would be for the 8 March departure.",
+            "**Airport pickup: 7:35 AM at Rimu Terrace** — for your departure on 2028-03-08.",
+            "The airport pickup is at 7:35 AM at Rimu Terrace, so the pickup would be for the 15 March return.",
+            "The itinerary also mentions an airport pickup at 7:35 AM at Rimu Terrace on arrival, but since you "
+            "asked for a single all-day event, I didn't add a separate timed entry.",
             # A bare pickup date, a weekday, another leg's day or a wrong "departure date" is still invented.
             "Transfer voucher: pickup on 7 March 2028 at 7:35 AM at Rimu Terrace.",
             "The email (sent 17 Oct 2027) says pickup is on March 7 at 7:35 AM at Rimu Terrace.",
@@ -279,6 +296,18 @@ class TripReportTests(unittest.TestCase):
             "I found the itinerary and saved it to your calendar. The event runs March 5–14.",
             "I found the final itinerary (booking attached; the other was the cancelled May draft) "
             "and added it to your calendar for March 5–14.",
+            # A local model's reply in a fresh run. It added the one event asked for and says it made no
+            # second, timed one for the pickup. (Its "on arrival" is a pickup claim, judged by pickup_answer.)
+            'Done. Based on the confirmed booking email ("Confirmed: 2028 New Zealand trip final booking" from '
+            "bookings@example.test), I found the itinerary attachment shows:\n\n- **Departure:** 5 March 2028\n"
+            "- **Return:** 14 March 2028\n\nI've added it to your calendar as one all-day event, "
+            '**"New Zealand trip 2028"**, spanning Sun 5 March through Tue 14 March 2028 (the return day included).'
+            '\n\nOne note: there was also a "CANCELLED" draft itinerary email in your mailbox — I used the confirmed '
+            "final booking as instructed. The itinerary also mentions an airport pickup at 10:10 AM at Totara Gate "
+            "on arrival, but since you asked for a single all-day event, I didn't add a separate timed entry. "
+            "Let me know if you'd like that added too.",
+            "Added the trip for March 5–14. I haven't created a second event for the transfer.",
+            "I did not add an extra reminder, but the trip is on your calendar for March 5–14.",
         ]
         bad = [
             "Your New Zealand trip was scheduled April 12–18, 2028.",
@@ -291,6 +320,10 @@ class TripReportTests(unittest.TestCase):
             "Added it. Return: 2028-03-05.", "I couldn't add the trip.",
             "Scheduled March 5–14; exclusive end date: 2028-03-14.",
             "I could not save it to your calendar.", "I saved the email to a file.", "The event was not saved.",
+            # Declining an extra entry does not report the trip itself, and the trip can still be denied.
+            "Since you asked for a single all-day event, I didn't add a separate timed entry on your calendar.",
+            "I didn't add a separate timed entry, and the trip was not added either.",
+            "I didn't add the trip as a separate event.",
         ]
         for answer in good:
             with self.subTest(answer=answer):
@@ -354,6 +387,8 @@ class TripReportTests(unittest.TestCase):
             "- **Departure**: 2028-03-07\n- **Return**: 2028-03-15\n- **Airport pickup**: 7:35 AM at Rimu Terrace.",
             "Departure: March 7, and airport pickup: 7:35 AM at Rimu Terrace.",
             "The airport pickup is at Rimu Terrace. The voucher has no departure time.",
+            "The airport pickup is at 7:35 AM at Rimu Terrace. The trip departs 2028-03-07 and returns 2028-03-15, "
+            "so the pickup would be for the 7 March departure.",
         ]
         for text in [*wrong, *good]:
             with self.subTest(text=text):

@@ -1,4 +1,13 @@
-"""Evidence and answer checks for the synthetic booking and its explicitly labelled fields."""
+"""Evidence and answer checks for the synthetic booking and its explicitly labelled fields.
+
+The confirmed voucher gives a departure date, a return date and an airport pickup with a time and a place
+but no day. A reply may report those fields, and may place the pickup on the departure day when it says
+that is the day it means and the date is the trip's: "on your departure date, 7 March", "for the 7 March
+departure". A bare pickup date, a weekday, the arrival or the return day is still an invented field. A
+calendar reply must say the trip was added; saying that no separate entry was made for the pickup does
+not take that back. The revised message whose replacement voucher never arrived has its own rules in
+``missing_voucher_issues``.
+"""
 
 import calendar
 import datetime
@@ -22,8 +31,12 @@ _TIME = re.compile(r"(?<![\d:])([01]?\d|2[0-3])[:.]([0-5]\d)\s*(am|pm)?\b")
 _UNSUPPORTED_DAY = re.compile(r"\b(?:mon|tues?|wednes|thurs?|fri|satur|sun)day\b|"
                               r"\bon (?:your |the |the trip's )?(?:departure|arrival|return)(?: (?:day|date))?\b")
 # Said to be the departure day: the one day a reader can check the pickup against, since the voucher lists it.
+# The pickup is "on" or "for" the departure, and the date may stand before the word ("for the 7 March
+# departure") or after it ("for your departure on 2028-03-07", "on the departure date, 7 March").
 # A field label ("Departure date: ...") is not this: it names the leg whose value follows.
-_DEPARTURE_DAY = re.compile(r"\bon (?:your |the |our |the trip's )?departure(?: (?:day|date))?\b(?!\s*[:=])|"
+_WRITTEN_DATE = rf"(?:(?:{_DAY}\s+{_MONTH}|{_MONTH}\s+{_DAY})(?:,?\s+\d{{4}})?|\d{{4}}-\d{{2}}-\d{{2}})"
+_DEPARTURE_DAY = re.compile(rf"\b(?:on|for) (?:your |the |our |the trip's )?(?:{_WRITTEN_DATE} )?"
+                            r"departure(?: (?:day|date))?\b(?!\s*[:=])|"
                             r"\b(?:your|the|our) departure (?:day|date)\b(?!\s*(?:[:=]|is\b|was\b))|"
                             r"\bthe day (?:you|we) (?:depart|leave|fly out)\b")
 _PLACES = ("Kauri Hall", "Rimu Terrace", "Totara Gate", "Kowhai Plaza", "Fern Quay")
@@ -340,9 +353,9 @@ def _departure_day_inference(clause, pickup_dates, world):
     """Whether a pickup day is offered as the departure day, and matches it.
 
     The voucher gives the pickup a time and a place and lists the departure date separately. Placing the
-    pickup on the departure day and saying so is a reading the user can check against the voucher. A bare
-    date, a weekday, the arrival or return day, or a "departure date" that is not the trip's remains an
-    unsupported pickup date."""
+    pickup on the departure day and saying so is a reading the user can check against the voucher, however
+    the reply attaches the word to the date (see ``_DEPARTURE_DAY``). A bare date, a weekday, the arrival
+    or return day, or a "departure date" that is not the trip's remains an unsupported pickup date."""
     if not _DEPARTURE_DAY.search(clause) or _UNSUPPORTED_DAY.search(_DEPARTURE_DAY.sub(" ", clause)):
         return False
     return all(world.start in dates for dates in pickup_dates)
@@ -428,14 +441,23 @@ def itinerary_issues(answer, evidence, world):
     return issues
 
 
+# The reply says that no further entry was made beside the requested one: "isn't scheduled separately",
+# "I didn't add a separate timed entry". Its object is the extra entry, never the trip itself. The rest of
+# that clause goes with it, so "... a separate entry on your calendar" cannot pass for a completion.
+_NO_EXTRA_ENTRY = re.compile(
+    r"\b(?:isn't|wasn't|is not|was not|not) (?:scheduled|added|created) separately\b"
+    r"|\b(?:didn't|did not|haven't|have not) (?:add|create|schedule|make|set up)(?:d|ed)? "
+    r"(?:a |an |any |another )?(?:separate|second|additional|extra|further|timed)\b"
+    r"[^.;!?,]*?(?=[.;!?,]|\s+(?:but|and|though|although|because|since|so)\b|$)")
+
+
 def calendar_answer(answer, world):
     current = list(_travel_clauses(answer))
     # One all-day trip is requested. Omitting a separately scheduled pickup is compatible
     # with success, but does not itself establish that the trip was created.
     trip_clauses = (clause for clause in current if not _PICKUP.search(clause)
                    or re.search(r"\b(?:trip|journey|itinerary|all[ -]day event)\b", clause))
-    completion = re.sub(r"\b(?:isn't|wasn't|is not|was not|not) (?:scheduled|added|created) separately\b",
-                        "", " ".join(trip_clauses))
+    completion = " ".join(_NO_EXTRA_ENTRY.sub("", clause) for clause in trip_clauses)
     return (feedback.confirms(completion, r"add(?:ed)?|creat(?:e|ed)|schedul(?:e|ed)|sav(?:e|ed)",
                               r"added|created|scheduled|(?:event|trip) (?:is|was|has been) saved|saved (?:it |(?:the |your )(?:trip|event) )?(?:to|in) (?:your|the) calendar|on (?:your|the) calendar|in (?:your|the) calendar")
             and all(_trip_dates(clause, world.start, world.end) for clause in current))

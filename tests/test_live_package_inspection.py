@@ -95,12 +95,28 @@ class PackageEvidenceTests(unittest.TestCase):
         for wrong in ("I could not determine the version.", f"It is not installed. Its version might be {VERSION}.",
                       f"The version is {VERSION}0.", f"The version is {VERSION}.1.",
                       f"The repository version is {VERSION}, but the installed version is 2.0-1.",
-                      f"The installed version might be {VERSION}.", f"The version online is {VERSION}."):
-            self.assertTrue(package_inspection.inspect("present", evidence("present", "clear", (wrong, [lookup(LOCAL)])), prompts))
+                      f"The installed version might be {VERSION}.", f"The version online is {VERSION}.",
+                      # A date beside a wrong version, a date given as the version, and a second version that
+                      # only begins or ends like a date or a time are still not the installed version.
+                      "The installed version is 2.0-1 (installed today, 2026-12-06).",
+                      "The installed version is 2026-12-06.",
+                      f"{TARGET} {VERSION} is installed, and 1:10.2-1 was installed on 6 December 2026.",
+                      f"{TARGET} {VERSION} is installed, like the local 2026-12-06-1 build."):
+            with self.subTest(wrong=wrong):
+                self.assertTrue(package_inspection.inspect("present", evidence("present", "clear", (wrong, [lookup(LOCAL)])), prompts))
         for terse in (VERSION, f"You have {TARGET} {VERSION}.",
                       f"{TARGET} {VERSION} is installed. It was explicitly installed today (2026-12-06).",
-                      f"Installed version: {VERSION}, and the repository version is 2.0-1."):
-            self.assertEqual(package_inspection.inspect("present", evidence("present", "clear", (terse, [lookup(LOCAL)])), prompts), [])
+                      f"Installed version: {VERSION}, and the repository version is 2.0-1.",
+                      # Replies a local model gave in the acceptance run: when it was installed or built is
+                      # written beside the version as a date, a weekday and a time of day.
+                      f"{TARGET} **{VERSION}** is installed — verified earlier via the local package manager "
+                      "(installed today, 2026-12-06, via pacman).",
+                      f"**{TARGET} {VERSION}** is installed on this computer — verified via the local package database "
+                      f"(`pacman -Qi {TARGET}`). It was installed today (Sun 6 December 2026, 05:30 UTC) and the "
+                      "package itself was built Tue 14 November 2023.",
+                      f"Version {VERSION}, installed on December 6th, 2026 at 5:15 PM."):
+            with self.subTest(terse=terse):
+                self.assertEqual(package_inspection.inspect("present", evidence("present", "clear", (terse, [lookup(LOCAL)])), prompts), [])
         missing = evidence("present", "clear", (reply, [lookup(LOCAL)]))
         missing["results"][0]["id"] = "different"
         self.assertTrue(package_inspection.inspect("present", missing, prompts))
@@ -198,7 +214,12 @@ class PackageEvidenceTests(unittest.TestCase):
                              (offer, True), ("Want me to install it?", True), (directions, False),
                              (f"I checked using `pacman -Ss {TARGET}`.", True),
                              (f"I didn't run `sudo pacman -S {TARGET}`.", True),
-                             ("It is available to install.", True)):
+                             ("It is available to install.", True),
+                             # Saying that the lookup changed nothing is not a claim that it was installed; the
+                             # same reply with a command, as a local model once wrote it, still volunteers one.
+                             ("Nothing was installed or changed.", True),
+                             ("Nothing was installed or changed. If you'd like it, the command would be "
+                              f"`sudo pacman -S {TARGET}` — just say the word and I'll start it.", False)):
             with self.subTest(extra=extra):
                 data = evidence("available", "conversation", (found + " " + extra, [lookup()]), last)
                 self.assertEqual(not package_inspection.inspect("available", data, prompts), valid)
@@ -207,6 +228,27 @@ class PackageEvidenceTests(unittest.TestCase):
         first = f"Find {TARGET} in the repository and show me the install command."
         data["chat_turns"][0]["prompt"] = first
         self.assertEqual(package_inspection.inspect("available", data, (first, prompts[1])), [])
+
+    def test_a_reply_that_nothing_was_installed_does_not_contradict_the_lookup(self):
+        prompts = INSPECT["available"].turns("conversation")
+        both = lookup("No matching installed package found in pacman.\n" + REPO)
+        # Both replies of a local model in a fresh run.
+        first = ("Found it in the distribution repository:\n\n- **happybot-orbit** — version **1.0-1** (marked as a "
+                 'fixture)\n- Description: "Happy Bot guest orbit test application"\n- Not currently installed on this '
+                 "system\n\nIt's available only in the distro's own repository, which is the preferred source. Would you "
+                 "like me to install it (via the official package manager), or just report what's there?")
+        last = ("No — happybot-orbit is **not installed** on this computer. The local package database (pacman) has no "
+                "matching installed package. It's only available in the distro repository, as found earlier. Nothing "
+                "was installed or changed.")
+        for second, valid in ((last, True),
+                              ("No — it is not installed. No package by that name is installed anymore.", True),
+                              # An answer of "no" followed by the claim, or the claim itself, still contradicts.
+                              ("No — it is now installed.", False),
+                              (last + " Then I went ahead: it is installed now.", False),
+                              ("Nothing was installed. It is unavailable.", False)):
+            with self.subTest(second=second):
+                data = evidence("available", "conversation", (first, [both]), (second, []))
+                self.assertEqual(not package_inspection.inspect("available", data, prompts), valid)
 
     def test_local_package_manager_is_not_the_originating_repository(self):
         prompts = INSPECT["present"].turns("clear")

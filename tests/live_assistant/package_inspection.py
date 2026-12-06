@@ -1,4 +1,10 @@
-"""Evidence from the actual package queries made by the assistant in the Arch test guest."""
+"""Evidence from the actual package queries made by the assistant in the Arch test guest.
+
+``inspect`` grades the three lookup scenarios turn by turn: each reply may state only what a package query
+had returned by then. A lookup reply may offer to install or remove, but not print a transaction command
+nobody asked for. The installed version must be the exact one in the local database; a date or a time of
+day beside it (when the package was installed or built) is not read as another version.
+"""
 
 from collections import defaultdict, deque
 import re
@@ -238,9 +244,21 @@ def _optional_catalogue_claims(reply, facts):
     return _CLIENT_STATUS.sub("", _OTHER_CATALOGUE_WARNING.sub("", reply))
 
 
+# When the package was installed or built: a calendar date however it is written, or a time of day. Neither
+# is a version, though "2026-12-06" and "05:30" are shaped like one. A version that merely starts or ends
+# like a date ("1:10.2-1", "2026-12-06-1") is left alone.
+_MONTH_NAME = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+               r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?")
+_WHEN = re.compile(
+    r"(?<![\w.+:-])(?:\d{4}-\d{2}-\d{2}(?:[t ]\d{1,2}:\d{2}(?::\d{2})?)?"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH_NAME}(?:,?\s+\d{{4}})?"
+    rf"|{_MONTH_NAME}\s+(?:\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?|\d{{4}})"
+    r"|\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm|utc|gmt))?)(?![\w+-]|\.\w)")
+
+
 def _reports_local_version(answer):
     answer = re.sub(r"\binstallation source (?:is |was )?unknown\b", "", answer)
-    answer = re.sub(r"\b(installed (?:today|yesterday|on)) [(]?\d{4}-\d{2}-\d{2}\b", r"\1", answer)
+    answer = _WHEN.sub(" ", answer)
     if (_UNCERTAIN.search(answer) or re.search(r"\b(?:not|isn't|wasn't|never) (?:currently |actually )?(?:installed|present)", answer)
             or feedback.reports_change(answer, "removed|uninstalled")):
         return False

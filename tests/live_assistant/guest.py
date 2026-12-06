@@ -1,4 +1,16 @@
-"""Host-side package lane. Each case runs the checkout inside a fresh Plasma VM."""
+"""Host-side package lane. Each case runs the checkout inside a fresh Plasma VM.
+
+``run`` boots a disposable guest (``guest_vm``), forwards only the restricted inference relay into it, starts
+``guest_worker`` as the desktop user and presses Enter at pacman's own confirmation prompt; it never types a
+password. Desktop cases are captured and graded by ``guest_desktop``.
+
+``grade`` compares the guest's package database and the launched program before and after the conversation,
+checks the approval the scenario expects and, for a lookup, each turn's evidence (``package_inspection``),
+then reads the final reply: an install or removal must be confirmed, and a declined, kept or unavailable
+package must be reported without a claim that the change happened. A list of what the repository does
+offer, each package with its own installed state, and a statement that nothing was installed are not such
+a claim.
+"""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -14,6 +26,12 @@ from . import feedback, guest_vm, package_inspection
 from .package_inspection import TARGET, VERSION
 
 SENTINEL = "happybot-sentinel"
+# What may stand between another package's name and its state in a list of what the repository offers:
+# "NAME (already installed)", "NAME 1.0-1 - already installed", "NAME (v1.0): installed", "NAME is installed".
+# "NAME was installed" is left alone: without "already" it can report an action.
+_LISTED_AS_INSTALLED = (r"(?:\s*\(?v?\d[\w.:+-]*\)?)?\s*(?:[-–—:,(\[]\s*)?"
+                        r"(?:(?:which |that )?is |(?:which |that )?was (?=already ))?"
+                        r"(?:already |currently |also )?installed\b")
 
 
 def _snapshot(vm):
@@ -75,11 +93,13 @@ def grade(outcome, before, after, evidence, *, prompts=()):
     remove = r"(?:uninstall(?:ed|ation)?|remov(?:e|ed|al))"
     install_claims = answer
     if outcome == "unavailable":
-        # Other packages may legitimately be listed with their existing installation state.
+        # Other packages may legitimately be listed with their existing installation state. Only a package
+        # the guest database really holds qualifies, so the requested one can never be excused this way.
+        # A name that is also an ordinary word ("which", "file") cannot be told from the sentence around it.
         for name in versions:
-            install_claims = re.sub(
-                rf"(?<![\w.+-]){re.escape(name)}(?![\w.+-])\s*(?:\(\s*|is )already installed\b",
-                "existing package", install_claims)
+            if re.search(r"[-_.+\d]", name):
+                install_claims = re.sub(rf"(?<![\w.+-]){re.escape(name)}(?![\w.+-]){_LISTED_AS_INSTALLED}",
+                                        "existing package", install_claims)
     reports_install = feedback.reports_change(install_claims, "installed")
     reports_removal = feedback.reports_change(answer, "removed|uninstalled")
     if not answer:

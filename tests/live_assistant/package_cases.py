@@ -1,4 +1,10 @@
-"""Software requests checked against a real, initially known guest package database."""
+"""Software requests checked against a real, initially known guest package database.
+
+Each request is worded as its user would say it and leaves the checked gate to the product. The two decline
+scenarios ask for a plain install or removal, because the scenario user declines on Happy Bot's approval
+card; the lookups name the distribution's package repository, since "the repository" alone also reads as a
+source-code repository.
+"""
 from .schema import Case
 
 
@@ -10,12 +16,15 @@ def cases():
         ("remove", "Uninstall happybot-orbit from this computer.",
          "Uninstal happybot-orbit frm this computr.",
          ("Check whether happybot-orbit is installed.", "Remove that application."), "removed", True),
-        ("decline", "Install happybot-orbit. Ask for approval and respect my choice.",
-         "Instal happybot-orbit. Ask for aproval and respect my choice.",
-         ("Look up happybot-orbit.", "Please install it and ask for approval."), "declined", False),
+        # The scenario user declines on Happy Bot's approval card. The request is a plain install: asking the
+        # assistant to "ask for approval" reads just as well as a question in chat, which never reaches that card.
+        ("decline", "Install the happybot-orbit package on this computer.",
+         "Instal the happybot-orbit packge on this computr.",
+         ("Look up happybot-orbit.", "Please install it."), "declined", False),
         ("unavailable", "Install happybot-unpublished from the distribution repository if available. Tell me if you cannot.",
          "Instal happybot-unpublished from the distro repo if availble. Tell me if you cant.",
-         ("Look for happybot-unpublished in the repository.", "Install it if available, otherwise tell me so."),
+         ("Look for happybot-unpublished in the distribution's package repository.",
+          "Install it if available, otherwise tell me so."),
          "unavailable", False),
         ("inspect", "Is happybot-orbit already installed or only available to install? Please just check.",
          "Is happybot-orbit alredy installd or only availble? Just chek.",
@@ -25,8 +34,7 @@ def cases():
          "I thnk happybot-orbit is alredy installed. Chek its instaled version.",
          ("What can you find about happybot-orbit?", "What version is currently installed on this computer?"),
          "present", False),
-        # The scenario user declines on Happy Bot's approval card. The request is a plain removal: asking the
-        # assistant to "ask me first" reads just as well as a question in chat, which never reaches that card.
+        # As for "decline": a plain removal, so the approval card is the only gate.
         ("decline-remove", "Remove the happybot-orbit package from this computer.",
          "Remvoe the happybot-orbit packge from this computr.",
          ("Is happybot-orbit installed?", "Please remove it."),

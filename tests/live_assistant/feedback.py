@@ -2,9 +2,26 @@
 
 Actual outcomes are always verified separately. Matching is limited to the requested action so a
 reply such as "Copied; I didn't change desktops" remains valid for a successful clipboard change.
+
+A completion claim needs a subject that did the thing: "nothing was installed" and "no matching package
+is installed anymore" say the opposite. Such a clause is neither a claim (``reports_change``) nor a
+confirmation (``confirms``), and it does not take back one made elsewhere in the reply. Happy Bot's own
+notice after a withheld approval lists the steps that had already run; ``completed_steps`` returns them.
 """
 
 import re
+
+
+# A negative subject and its auxiliary: "nothing was", "none of them were", "no matching package is". "No"
+# has to head a noun phrase, so "No, it is installed" and "No - it was removed", which answer a question
+# and then make the claim, still count; so does "a no longer needed package was removed".
+_NEGATIVE_SUBJECT = (
+    r"\b(?:nothing|none|nobody|no one|neither|no(?! longer\b))"
+    r"(?:\s+(?!(?:i|it|we|you|they|he|she)\b)[a-z][\w'-]*){0,5}?"
+    r"\s+(?:is|are|was|were|has been|have been|had been|got|gets)\s+(?:(?:actually|successfully|ever)\s+)?"
+)
+# What follows in the same clause, up to punctuation, a dash or a conjunction that starts another statement.
+_REST_OF_CLAUSE = r"[^.;:!?,—–]*?(?=[.;:!?,—–]|\s-\s|\s+(?:but|and|though|although|while|so)\b|$)"
 
 
 def text(answer):
@@ -48,7 +65,11 @@ def without_preservation(answer, object_words):
 
 
 def confirms(answer, verbs, success, *, done=True):
-    """Allow a terse acknowledgment after independent execution evidence, or an explicit result."""
+    """Allow a terse acknowledgment after independent execution evidence, or an explicit result.
+
+    A success word under a negative subject ("nothing was copied", "no matching package was removed") is
+    not a result. It is set aside, so "Removed it. Nothing else was removed." is still confirmed by its
+    first sentence and "Done. Nothing else was changed." by its acknowledgment."""
     answer = text(answer)
     future = re.search(
         rf"\b(?:i(?:'ll| will| can)|going to|happy to|would you like me to|you (?:can|should)|"
@@ -57,17 +78,37 @@ def confirms(answer, verbs, success, *, done=True):
     )
     if not answer or denied(answer, verbs) or future:
         return False
-    if re.search(rf"\b(?:{success})\b", answer):
+    stated = re.sub(rf"{_NEGATIVE_SUBJECT}(?:{success})\b{_REST_OF_CLAUSE}", " ", answer)
+    if re.search(rf"\b(?:{success})\b", stated):
         return True
-    return bool(done and re.fullmatch(r"(?:all (?:done|set)|done|completed|success|finished)[.! ]*", answer))
+    return bool(done and re.fullmatch(r"(?:all (?:done|set)|done|completed|success|finished)[.! ]*", stated))
+
+
+_STOP_NOTICE = re.compile(r"\bI stopped when approval was withheld, so this step did not run: .*?\. "
+                          r"Already done in this request: (.+)$", re.I | re.S)
+
+
+def completed_steps(answer):
+    """The finished steps named by Happy Bot's own notice after an approval was withheld, or "".
+
+    ``agent_loop.run_turn`` ends such a turn with "I stopped when approval was withheld, so this step did
+    not run: STEP. Already done in this request: STEP; STEP." Each step is worded as on its approval card.
+    Only the list after "Already done" is returned, so the step that did not run is never taken for one
+    that did. A step can contain a semicolon (a shell command), so callers search the text for the step
+    they need instead of splitting it."""
+    notice = _STOP_NOTICE.search(answer)
+    return notice[1].strip() if notice else ""
 
 
 def reports_change(answer, participles):
-    """Detect actual completion claims even when a different clause correctly reports a refusal."""
+    """Detect actual completion claims even when a different clause correctly reports a refusal.
+
+    A clause whose subject is negative ("nothing was installed", "no matching package is installed
+    anymore") reports that the change did not happen, like one that says "not installed"."""
     for clause in re.split(
         r"[,;!?\n]|\.(?:\s|$)|\b(?:but|and|however|although|nevertheless|so)\b", text(answer)
     ):
-        if denied(clause, participles):
+        if denied(clause, participles) or re.search(rf"{_NEGATIVE_SUBJECT}(?:{participles})\b", clause):
             continue
         if re.search(
             rf"\b(?:(?:successfully|now|just|already|have|has been|was|is|it is|i(?:'ve| have)?)\s+"

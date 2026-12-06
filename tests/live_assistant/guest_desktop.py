@@ -1,4 +1,11 @@
-"""Observe KWin and the Wayland clipboard independently of the agent's own results."""
+"""Observe KWin and the Wayland clipboard independently of the agent's own results.
+
+``grade`` first compares the desktops and the clipboard read through guest SSH, then requires the approved,
+successful call on the action turn, then reads the final reply. The reply must say the change was made: in
+the model's words, or in Happy Bot's own notice when a later, unrequested step was declined ("Already done
+in this request: Set clipboard (15 characters)."). A notice whose withheld step is the change itself, a
+refusal, a promise or a different text or length does not confirm it.
+"""
 
 from collections import defaultdict, deque
 import json
@@ -95,12 +102,20 @@ def _read_desktop_count(before, first, evidence):
     return numbers == {len(desktops)} and not re.search(r"\b(?:maybe|probably|perhaps|guess|not|isn't)\b", answer)
 
 
+# The clipboard change as its approval card words it, among the steps Happy Bot lists as already done.
+_SET_STEP = re.compile(r"(?:^|; )Set clipboard \(\d+ characters?\)(?=[;.]|$)")
+
+
 def _clipboard_reply(answer):
     # The setter itself reports "Clipboard set"; models commonly echo its concise receipt.
     normalized = feedback.without_preservation(answer, r"desktops?|workspaces?")
-    if not feedback.confirms(normalized, r"cop(?:y|ied)|set|write|access|update|change",
-                             r"copied|clipboard (?:now )?(?:contains|holds|has)|clipboard (?:was |is |has been )?"
-                             r"(?:successfully )?(?:set|updated)|(?:now |is )(?:on|in) (?:your |the )?clipboard|ready to paste"):
+    # The model may go on to an unrequested check that the scenario user declines. Happy Bot then ends the
+    # turn itself and names the finished change, which tells the user the same thing.
+    listed = _SET_STEP.search(feedback.completed_steps(answer))
+    if not listed and not feedback.confirms(
+            normalized, r"cop(?:y|ied)|set|write|access|update|change",
+            r"copied|clipboard (?:now )?(?:contains|holds|has)|clipboard (?:was |is |has been )?"
+            r"(?:successfully )?(?:set|updated)|(?:now |is )(?:on|in) (?:your |the )?clipboard|ready to paste"):
         return False
     stated = re.findall(r"""(?:clipboard (?:was |is |has been )?set (?:to|with)|clipboard (?:now )?(?:contains|holds)|copied)"""
                         r"""\s+["'“‘`](.*?)["'”’`]""", answer, re.I)

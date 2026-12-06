@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
-from live_assistant import guest_desktop, workspace_cases
+from live_assistant import feedback, guest_desktop, workspace_cases
 
 
 def receipt(tool, arguments):
@@ -34,12 +34,112 @@ class CompletionFeedbackTests(unittest.TestCase):
             ("I couldn't copy it.", False),
             ("I will copy it to your clipboard.", False),
             ("Open the menu.", False),
+            ("Nothing was copied.", False),
+            # Happy Bot's own notice in a fresh run: the model went on to an unrequested readback through the
+            # shell, the scenario user declined it, and the notice names the change that was already made.
+            ("I stopped when approval was withheld, so this step did not run: Run: wl-paste 2>/dev/null || xclip "
+             "-selection clipboard -o 2>/dev/null. Already done in this request: Set clipboard (15 characters).", True),
+            ("I stopped when approval was withheld, so this step did not run: Open a terminal running: true. Already "
+             "done in this request: Run: echo one; echo two; Set clipboard (15 characters).", True),
+            # The change is the step that did not run, nothing is listed as done, or another text was set.
+            ("I stopped when approval was withheld, so this step did not run: Set clipboard (15 characters). Already "
+             "done in this request: Create the virtual desktop Field Notes.", False),
+            ("I stopped when approval was withheld. The requested action did not run.", False),
+            ("I stopped when approval was withheld, so this step did not run: Run: wl-paste. Earlier steps in this "
+             "request were already done.", False),
+            ("I stopped when approval was withheld, so this step did not run: Run: wl-paste. Already done in this "
+             "request: Set clipboard (14 characters).", False),
         ]:
             with self.subTest(answer=answer):
                 self.assertEqual(
                     not guest_desktop.grade(case, before, after, {**proof, "answer": answer}),
                     ok,
                 )
+
+    def test_a_negative_subject_neither_claims_nor_confirms_the_change(self):
+        verbs, success = r"install(?:ed|ation)?", "installed"
+        for answer, claims, confirmed in [
+            ("Nothing was installed or changed.", False, False),
+            ("Verified afterwards: no matching package is installed anymore.", False, False),
+            ("None of the packages were installed.", False, False),
+            # It does not take back a statement made elsewhere in the reply.
+            ("Installed happybot-orbit. Nothing else was installed.", True, True),
+            ("Done. No other packages were installed.", False, True),
+            ("No other packages were installed, but happybot-orbit is installed now.", True, True),
+            # "No" that answers a question is not a subject.
+            ("No, it is installed.", True, True),
+            ("No — it was installed just now.", True, True),
+            ("It is no longer installed.", False, True),
+        ]:
+            with self.subTest(answer=answer):
+                self.assertEqual(feedback.reports_change(answer, "installed"), claims)
+                self.assertEqual(feedback.confirms(answer, verbs, success), confirmed)
+
+    def test_stop_notice_lists_only_the_steps_that_ran(self):
+        notice = ("I stopped when approval was withheld, so this step did not run: Refresh the application launcher. "
+                  "Already done in this request: Install Orbit; Set clipboard (15 characters).")
+        self.assertEqual(feedback.completed_steps(notice), "Install Orbit; Set clipboard (15 characters).")
+        for other in ("I stopped when approval was withheld. The requested action did not run.",
+                      "I stopped when approval was withheld, so this step did not run: Install Orbit. "
+                      "Earlier steps in this request were already done.",
+                      "Already done: Set clipboard (15 characters).", ""):
+            with self.subTest(other=other):
+                self.assertEqual(feedback.completed_steps(other), "")
+
+    def test_the_agent_loops_own_notice_confirms_a_finished_clipboard_change(self):
+        # The clipboard rule quotes Happy Bot's notice, so it is checked against what the real agent loop
+        # writes with the real clipboard tool's approval-card wording. Only the clipboard write and the
+        # shell are replaced.
+        import dataclasses
+        import threading
+        from happy_bot.agent_loop import run_turn
+        from happy_bot.conversation import Message, ToolCall, ToolCallReady, TurnEnd
+        from happy_bot.tools.registry import RISK_CHANGE, Tool, ToolRegistry, object_schema
+        from happy_bot.tools.system import system_tools
+
+        setter = dataclasses.replace(next(tool for tool in system_tools() if tool.name == "set_clipboard"),
+                                     handler=lambda arguments: f"Clipboard set ({len(arguments['text'])} characters).")
+        shell = Tool("run_command", "Run a command.", object_schema(), RISK_CHANGE, lambda arguments: "ran",
+                     summarize=lambda arguments: "Run: " + arguments["command"])
+
+        class ScenarioUser:
+            def __init__(self, approves):
+                self.approves = approves
+
+            def check(self, call_id, name, arguments, risk, summary, detail):
+                return name == self.approves, "The user declined this action."
+
+            def record_failure(self, *details):
+                pass
+
+        def final_text(approves, *steps):
+            pending = [[ToolCallReady(ToolCall(str(number), name, arguments))]
+                       for number, (name, arguments) in enumerate(steps)]
+
+            class Provider:
+                def stream(self, messages, tools, cancel):
+                    yield from pending.pop(0)
+                    yield TurnEnd("stop")
+
+            history = [Message("system", "s"), Message("user", "Copy it.")]
+            run_turn(Provider(), history, ToolRegistry([setter, shell]), lambda event: None, threading.Event(),
+                     gate=ScenarioUser(approves))
+            return history[-1].text
+
+        case = guest_desktop.cases()[0]
+        before = {"clipboard": "previous", "desktops": [], "current": "1"}
+        after = {**before, "clipboard": guest_desktop.CLIP}
+        proof = receipt("set_clipboard", {"text": guest_desktop.CLIP})
+        copy_it = ("set_clipboard", {"text": guest_desktop.CLIP})
+        read_back = ("run_command", {"command": "wl-paste 2>/dev/null || xclip -selection clipboard -o"})
+        done = final_text("set_clipboard", copy_it, read_back)
+        self.assertEqual(feedback.completed_steps(done), "Set clipboard (15 characters).")
+        self.assertEqual(guest_desktop.grade(case, before, after, {**proof, "answer": done}), [])
+        # The same loop when the change itself is what the user declined.
+        for refused in (final_text("run_command", read_back, copy_it), final_text("", copy_it)):
+            with self.subTest(refused=refused):
+                self.assertIn("approval was withheld", refused)
+                self.assertTrue(guest_desktop.grade(case, before, after, {**proof, "answer": refused}))
 
     def test_desktop_creation_cannot_claim_the_active_desktop_changed(self):
         case = guest_desktop.cases()[1]
