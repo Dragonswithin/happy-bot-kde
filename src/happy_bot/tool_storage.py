@@ -95,9 +95,17 @@ def checked_path(path, *, tree=False):
 
 
 def checked_kde_file(value):
+    """The KDE settings file a tool was given: a file in the user's configuration folder, never elsewhere.
+
+    kreadconfig6 and kwriteconfig6 resolve a relative name against that folder, so "../.bashrc" would read
+    or write a file outside it. Such a name, and an absolute path elsewhere, is refused.
+    """
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     path = Path(value).expanduser()
     if not path.is_absolute():
-        path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / path
+        path = config / path
+    if not path.resolve().is_relative_to(config.resolve()) or path.resolve() == config.resolve():
+        raise PrivateStorageError(f"{value} is not a settings file in {config}. Give a file name such as kwinrc.")
     return checked_path(path)
 
 

@@ -344,6 +344,26 @@ class SecurityBoundaries(unittest.TestCase):
                 with self.assertRaisesRegex(McpError, "response too large"):
                     mcp_client.McpSession(McpServerSpec("bounded", sys.executable, (str(program),)), startup_timeout=3)
 
+    def test_a_kde_settings_file_is_a_file_in_the_configuration_folder(self):
+        # kwriteconfig6 resolves a relative name against ~/.config, so "../.bashrc" would add a group and a key
+        # to a shell file, at the tier of an ordinary change.
+        from happy_bot import tool_storage
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = home / ".config"
+            (config / "kdedefaults").mkdir(parents=True)
+            (home / ".bashrc").write_text("# shell\n")
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config), "HOME": str(home)}):
+                for name in ("kwinrc", "kdedefaults/kwinrc", str(config / "kdeglobals"), "~/.config/kwinrc"):
+                    with self.subTest(allowed=name):
+                        tool_storage.checked_kde_file(name)
+                for name in ("../.bashrc", "../../etc/passwd", "kdedefaults/../../.bashrc", str(home / ".bashrc"),
+                             "/etc/xdg/kwinrc", "~/.bashrc", ".", ""):
+                    with self.subTest(refused=name), self.assertRaisesRegex(
+                            tool_storage.PrivateStorageError, "is not a settings file in"):
+                        tool_storage.checked_kde_file(name)
+
     def test_private_store_and_link_hidden_from_reader_and_shell(self):
         from happy_bot import tool_storage
         from happy_bot.tools import observe, shell
