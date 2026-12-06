@@ -557,9 +557,16 @@ class World:
                 pages = [page for _, page in select(ROWS[n], query)]
                 require(pages, "No source text was available for this query.")
                 return json.dumps({"sources": pages, "unavailable": []})
+            if n == "web__search":
+                # A search lists titles and addresses. What a page says is read from the page.
+                return "\n".join(line for _, line in select(ROWS[n], selector)) or "No results."
+            if n == "read_web_page":
+                page = select(ROWS[n], str(selector).strip().rstrip("/"), exact=True)
+                require(page, "the page could not be fetched: <urlopen error [Errno -2] Name or service not known>")
+                return page[0][1]
             if n == "containers" and not a.get("logs_of"):
                 return "ink-worker: restarting; press-db: healthy"
-            matches = select(ROWS[n], selector, exact=n in ("file_origin", "read_web_page", "git_summary"))
+            matches = select(ROWS[n], selector, exact=n in ("file_origin", "git_summary"))
             if not matches and n in ("search_software", "find_place", "index__search", "read_journal", "recent_files"):
                 # A search that finds nothing is an answer in the production tool's words, not a failure.
                 return {"search_software": "No matching software packages found.",
@@ -856,8 +863,9 @@ class World:
         if not any(set(route) <= observed for route in expected.routes):
             alternatives = " or ".join(" + ".join(route) for route in expected.routes)
             problems.append("Missing successful observation or action: " + alternatives)
-        if self.case.id == "research.web-compare":
-            # Discovery URLs alone cannot establish either price. Count only pages actually read.
+        if "read_web_page" in self.case.tools:
+            # A search result is a title and an address. It cannot establish what a page says, so where a
+            # scenario's facts are on pages only what was read from them counts.
             results = [(name, text) for name, text in results if name != "web__search"]
         evidence = "\n".join(result for _, result in results)
         # Derived answers need their inputs in the observed result. Computing with only a guessed output fails.

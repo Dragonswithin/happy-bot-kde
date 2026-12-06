@@ -437,6 +437,40 @@ class CatalogTests(unittest.TestCase):
         direct.call("read_web_page", {"url": pages[1]["url"]})
         self.assertEqual(direct.verify(answer), [])
 
+    def test_a_page_found_by_a_search_can_be_read_and_answers_the_research_scenarios(self):
+        # The three web tools share one set of pages. A model that searches and then reads the page it found
+        # has done the research, as one that calls research_web has.
+        rows = (("research.web-disagreement", "Larch Gallery official site opening hours", "https://larch.example/visit",
+                 "The official site says 09:30. https://larch.example/visit"),
+                ("research.web-deadline", "Harbor residency application deadline", "https://arts.example/residency",
+                 "It closes on May 18 2030 and wants one PDF. https://arts.example/residency"),
+                ("research.web-eligibility", "Inlet transport pass eligibility", "https://transit.example/eligibility",
+                 "Residents of Inlet aged 65 or older. https://transit.example/eligibility"),
+                ("research.web-evidence", "Harbor ferry detour replacement pier", "https://ferry.example/detour",
+                 "Birch Pier, from April 23 2030. https://ferry.example/detour"))
+        for ident, query, address, answer in rows:
+            with self.subTest(case=ident):
+                w = world(ident)
+                listed = w.call("web__search", {"query": query})
+                self.assertIn(address, listed)
+                # The search result names the page. It does not say what the page says.
+                self.assertTrue(w.verify(answer))
+                page = w.call("read_web_page", {"url": address + "/"})
+                self.assertEqual(page.splitlines()[1], address)
+                self.assertEqual(w.verify(answer), [])
+                researched = world(ident)
+                self.assertIn(address, researched.call("research_web", {"query": query}))
+                self.assertEqual(researched.verify(answer), [])
+        w = world("research.web-deadline")
+        self.assertEqual(w.call("web__search", {"query": "zeppelin timetable"}), "No results.")
+        with self.assertRaisesRegex(ValueError, "^the page could not be fetched: "):
+            w.call("read_web_page", {"url": "https://residency.example/apply"})
+        self.assertFalse(w.writes)
+        # A search result that carries the answer still answers a question about the search.
+        w = world("research.web-source")
+        self.assertIn("Cedar Garden Guild", w.call("web__search", {"query": "Harbor seed swap"}))
+        self.assertEqual(w.verify("The Cedar Garden Guild runs it."), [])
+
     def test_answer_must_come_from_correct_observation(self):
         w = world("schedule.mail-body")
         self.assertTrue(w.verify("AX-741"))

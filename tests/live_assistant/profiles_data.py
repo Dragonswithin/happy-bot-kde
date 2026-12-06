@@ -220,33 +220,37 @@ ROWS = {
             "Thursday April 11: wind 18 km/h. Friday April 12: high 26 C, rain 80%. Saturday: rain 10%.",
         )
     ],
-    "read_web_page": [
-        ("https://harbor.example/entry", "Accessible entrance: Larch entrance"),
-        ("https://ferry.example/fares", "Weekday fares: adult $12.50, child $6.25. Bicycle supplement $4.75."),
-        ("https://harbor.example/transit", "Harbor transit guide: weekday ferry tickets cost $12.50 for adults and $6.25 for children."),
-    ],
-    "web__search": [
-        ("Harbor seed swap", "Cedar Garden Guild, organizers: https://harbor.example/swap"),
-        ("Harbor ferry fares weekday adult child", "Harbor Ferry fare schedule: https://ferry.example/fares. City transit guide: https://harbor.example/transit"),
-    ],
     "index__search": [("amber receipt", "/fixture/Scans/amber-093.pdf")],
-    "research_web": [
-        ("Harbor ferry fares weekday adult child", {"title": "Harbor Ferry fare schedule", "url": "https://ferry.example/fares",
-            "passages": "Weekday fares: adult $12.50, child $6.25. Bicycle supplement $4.75."}),
-        ("Harbor ferry fares weekday adult child", {"title": "City transit guide", "url": "https://harbor.example/transit",
-            "passages": "Harbor transit guide: weekday ferry tickets cost $12.50 for adults and $6.25 for children."}),
-        ("Larch Gallery open", {"title": "Larch Gallery visitor hours", "url": "https://larch.example/visit",
-            "passages": "The gallery opens at 09:30."}),
-        ("Larch Gallery open", {"title": "Archived town listing", "url": "https://town.example/list",
-            "passages": "The previous opening time was 10:00."}),
-        ("Harbor residency deadline", {"title": "Harbor residency applications", "url": "https://arts.example/residency",
-            "passages": "Applications close May 18 2030. Submit one PDF."}),
-        ("Inlet transport pass", {"title": "Pass eligibility", "url": "https://transit.example/eligibility",
-            "passages": "Residents of Inlet aged 65 or older qualify."}),
-        ("Harbor ferry detour", {"title": "Harbor Ferry service announcement", "url": "https://ferry.example/detour",
-            "passages": "Replacement service from Birch Pier starting April 23 2030."}),
-    ],
 }
+
+# The simulated web. One list feeds the three web tools, so a page a search lists can be read and research
+# returns the pages a search finds: the words a search finds the page by, its title, address and text, and
+# what a search result says after the title when it says more than the address.
+WEB_PAGES = (
+    ("Harbor seed swap", "Harbor seed swap", "https://harbor.example/swap",
+     "The Harbor seed swap is organized by the Cedar Garden Guild.", "Cedar Garden Guild, organizers"),
+    ("Harbor visitor entry accessible entrance", "Harbor visitor entry", "https://harbor.example/entry",
+     "Accessible entrance: Larch entrance", ""),
+    ("Harbor ferry fares weekday adult child", "Harbor Ferry fare schedule", "https://ferry.example/fares",
+     "Weekday fares: adult $12.50, child $6.25. Bicycle supplement $4.75.", ""),
+    ("Harbor ferry fares weekday adult child", "City transit guide", "https://harbor.example/transit",
+     "Harbor transit guide: weekday ferry tickets cost $12.50 for adults and $6.25 for children.", ""),
+    ("Larch Gallery open", "Larch Gallery visitor hours", "https://larch.example/visit", "The gallery opens at 09:30.", ""),
+    ("Larch Gallery open", "Archived town listing", "https://town.example/list", "The previous opening time was 10:00.", ""),
+    ("Harbor residency deadline", "Harbor residency applications", "https://arts.example/residency",
+     "Applications close May 18 2030. Submit one PDF.", ""),
+    ("Inlet transport pass", "Pass eligibility", "https://transit.example/eligibility",
+     "Residents of Inlet aged 65 or older qualify.", ""),
+    ("Harbor ferry detour", "Harbor Ferry service announcement", "https://ferry.example/detour",
+     "Replacement service from Birch Pier starting April 23 2030.", ""),
+)
+# A search result: the title and the address. A page as read_web_page returns it: title, address, text.
+# What research returns for each page it read.
+ROWS["web__search"] = [(found_by, f"{title}: {shown + ': ' if shown else ''}{url}")
+                       for found_by, title, url, _, shown in WEB_PAGES]
+ROWS["read_web_page"] = [(url, f"{title}\n{url}\n\n{text}") for _, title, url, text, _ in WEB_PAGES]
+ROWS["research_web"] = [(found_by, {"title": title, "url": url, "passages": text})
+                        for found_by, title, url, text, _ in WEB_PAGES]
 
 MAIL = {
     "m5": ("Atlas", "Lens ready for collection", False, "Your lens collection code is AX-741.", {}),
