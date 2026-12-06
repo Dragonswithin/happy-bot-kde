@@ -36,6 +36,28 @@ The guest repository contains two tiny native pacman packages. The sentinel star
 
 The host takes an inventory of the guest's whole package database before and after a turn and runs each installed fixture's executable as the unprivileged desktop user. An independent GIO probe looks up its desktop application ID, launches the registered entry and checks a fresh launch receipt. A successful terminal action, expected package version, executable output and preservation of other packages are required for a pass. Negative cases also grade the final chat response. The guest uses pacman. Other distributions' package managers and Shelly need their own fixtures.
 
+## The acceptance gate
+
+The gate is the small set of real requests that decides acceptance ([ROADMAP.md](ROADMAP.md), "How acceptance is judged"): the roadmap's acceptance scenarios and everyday ones, each asked five times in its own fresh guest, passing at four of five. `tests/live_assistant/gate.py` runs them and `gate_cases.py` and `gate_desktop_cases.py` define them. A run is judged by what changed on the machine. Wording is never graded: a question passes when the reply holds the one fact that was seeded, a unique token.
+
+Prove the scenarios before any model sees them. This needs no model and no GPU:
+
+```sh
+python scripts/assistant_guest.py gate-check            # every scenario
+python scripts/assistant_guest.py gate-check gate.files.trash gate.settings.dark-mode
+```
+
+For each scenario it boots three guests and plays, through the same daemon and dialog a model would use: the right tool calls, which must pass; nothing, which must fail; and one plausible wrong action, which must fail. A scenario the right action cannot pass, or a wrong one can, is a broken test and must not reach a model. The command exits non-zero unless every play behaves. `--jobs N` sets how many guests run at once (default 4).
+
+How a run goes:
+
+- **A set-up machine.** The control session waits until Plasma has finished starting (Klipper and the notification server on the session bus, the splash screen gone), then gives the guest what an installed and set-up desktop has and a fresh image lacks: the `happy-bot` launcher, the user's grant for keyboard input (KDE's portal permission store), an audio output, and no automatic screen lock. File search is set up through the daemon's own set-up route with KDE's index, as first-run setup does.
+- **Product defaults.** The daemon runs with the shipped settings: approval policy "danger" and the product's step allowance. Nothing is simulated. A request is sent as the panel bar sends it.
+- **The scenario's user.** Every approval card is allowed and recorded with its decision; in a scenario whose user declines, every card is refused, a card must have been shown and nothing may change. A question with buttons gets the scenario's answer. If the first turn ends and the requested change is not there, the user says "Yes, go ahead." once, and the row records that it was needed. A request that must ask first fails when it changes anything before a card, a question or the end of a turn.
+- **The verdict.** `gate_probe.py` reads the desktop before and after from the control session: the user's files (names, sizes, content digests; not caches, Happy Bot's own state or the desktop's bookkeeping), the clipboard, colour scheme, wallpaper, volume, virtual desktops, windows with their geometry, and the package database. Each scenario checks the change it asked for and lists what may change. Every other difference is the problem "Something else changed". Problems are short fixed sentences, so repeated runs can be counted by reason.
+
+Adding a request: write a `Scenario` with its starting state, its check, what it may change, and the reference and wrong plays; add a reading that passes and one that fails to `tests/test_live_gate.py`; run `gate-check` for it.
+
 ## Isolation and checkout
 
 Every boot uses restricted QEMU user networking, with only a random loopback port forwarded to guest SSH. Preparation forwards one port from guest loopback to the official Arch mirror for signed distro packages. Before any model acts, the guest package manager is pointed exclusively at the synthetic package repository. During a test the sole reverse forward ends at the suite's model-specific inference relay. Model discovery, engine credentials and the host SSH key stay on the host. The VM receives no host filesystem mount, desktop bus, browser session, clipboard, SSH agent, device passthrough or real account credentials. The emulated keyboard is available only to the local VM controller. QEMU documents its network controls in the [system invocation reference](https://www.qemu.org/docs/master/system/invocation.html).

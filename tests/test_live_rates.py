@@ -65,6 +65,19 @@ class RepeatTests(unittest.TestCase):
         self.assertEqual([call.kwargs for call in worker.call_args_list], [{"steps": 40}, {}])
 
 
+    def test_the_gate_asks_each_request_five_times_with_a_bar_of_four(self):
+        from live_assistant import gate
+        jobs = runner.schedule(gate.cases(), {}, "gate", repeats=runner.GATE_RUNS)
+        self.assertEqual((runner.GATE_RUNS, runner.GATE_BAR), (5, 4))
+        self.assertEqual(len(jobs), 5 * len(gate.cases()))
+        self.assertEqual({job[1] for job in jobs}, {f"run{n}" for n in range(1, 6)})
+        options = runner.get_parser().parse_args(["gate", "--case", gate.cases()[0].id])
+        self.assertEqual((options.action, options.case), ("gate", [gate.cases()[0].id]))
+        with patch("live_assistant.gate.run", return_value={"status": "passed"}) as worker:
+            runner.execute(gate.cases()[0], "run1", "@routed", 5, {"m": {}}, steps=40)
+        self.assertEqual(worker.call_args.kwargs, {"steps": 40})
+
+
 class KindTests(unittest.TestCase):
     def test_every_problem_the_grader_and_the_worker_report_has_a_kind(self):
         reported = []

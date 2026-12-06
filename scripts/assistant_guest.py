@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Prepare and inspect the private VM used by the assistant acceptance tests."""
+"""Prepare and inspect the private VM used by the assistant acceptance tests.
+
+``bootstrap-qemu``, ``prepare``, ``status`` and ``smoke`` build and verify the disposable guest
+(``tests/live_assistant/guest_vm.py``). ``gate-check [ID...]`` plays the acceptance gate's scenarios in
+fresh guests without a model (``tests/live_assistant/gate.py`` ``self_check``) and exits non-zero unless
+every reference action passes and every do-nothing and wrong action fails.
+"""
 from __future__ import annotations
 
 import argparse
@@ -82,12 +88,18 @@ def cloud_image(cache):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("bootstrap-qemu", "prepare", "status", "smoke"))
+    parser.add_argument("command", choices=("bootstrap-qemu", "prepare", "status", "smoke", "gate-check"))
+    parser.add_argument("ids", nargs="*", metavar="ID", help="With gate-check: the gate scenarios to play; all when none is named.")
+    parser.add_argument("--jobs", type=int, default=4, help="With gate-check: how many guests run at once (default 4).")
     args = parser.parse_args()
     cache = guest_vm.cache_dir()
     if args.command == "status":
         print(json.dumps(guest_vm.status(), indent=2))
         return
+    if args.command == "gate-check":
+        # Plays every gate scenario without a model: the right action must pass, nothing and a wrong one must fail.
+        from live_assistant import gate
+        sys.exit(0 if gate.self_check(args.ids, jobs=args.jobs) else 1)
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.command == "bootstrap-qemu":
         bootstrap(cache)

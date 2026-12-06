@@ -10,6 +10,9 @@ service is broken and later results would say nothing about the assistant. ``--r
 ``measure`` is the run that says how often requests work instead of whether each passed once: it asks every
 simulated-desktop request several times in its clear wording (``schema.repeat``) with the product's own
 step allowance, and ``rates`` turns the rows into a rate for each request and tool, worst first.
+``gate`` is the acceptance gate (docs/ROADMAP.md, "How acceptance is judged"): every request of
+``gate.cases`` asked ``GATE_RUNS`` times in a fresh Plasma guest, passing when each worked at least
+``GATE_BAR`` times.
 """
 
 import argparse
@@ -38,6 +41,8 @@ SURFACE = "@app"
 # different scenarios in a row mean the service is broken: on 2026-12-06 a local engine answered every request
 # that restored its cached prompt with the same aborted reply until its model was reloaded.
 SERVICE_FAULT_LIMIT = 3
+# The gate's runs of each request and how many must work (the maintainer, 2026-12-06).
+GATE_RUNS, GATE_BAR = 5, 4
 SERVICE_STAGE = "model service"
 
 
@@ -324,8 +329,8 @@ def execute(case, variant, model, seed, local_models, steps=None):
         if not any(m.get("vision") for m in eligible):
             status = "blocked" if model == ROUTED else "unsupported"
             return {"status": status, "reason": "This scenario requires a local vision model.", "stage": "model capability"}
-    from . import engine, guest
-    worker = guest.run if case.profile == "guest" else engine.run
+    from . import engine, gate, guest
+    worker = {"guest": guest.run, "gate": gate.run}.get(case.profile, engine.run)
     return worker(case, variant, "" if model == ROUTED else model, seed, **({"steps": steps} if steps else {}))
 
 
@@ -578,6 +583,13 @@ def get_parser():
     measure.add_argument("--seed", type=int)
     measure.add_argument("--resume", metavar="RUN", help="Continue the original selection, runs and seed.")
     measure.set_defaults(variant=[], handoff=None)
+    gate_run = subs.add_parser("gate", help="The acceptance gate: real requests in a fresh Plasma guest, "
+                                            f"{GATE_RUNS} runs each, passing at {GATE_BAR}.")
+    gate_run.add_argument("--case", action="append", default=[], help="Exact gate case id; repeatable.")
+    gate_run.add_argument("--model", action="append", default=[], help="Installed model name or @routed; repeatable.")
+    gate_run.add_argument("--seed", type=int)
+    gate_run.add_argument("--resume", metavar="RUN", help="Continue the original selection and seed.")
+    gate_run.set_defaults(variant=[], handoff=None, area=[])
     for action in ("status", "rerun-failures"):
         sub = subs.add_parser(action)
         sub.add_argument("run", metavar="RUN")
@@ -695,6 +707,16 @@ def main(args=None):
                 if missing:
                     raise ValueError("Cases from the previous run are absent: " + ", ".join(missing))
                 seed, parent, mode, scope = old["seed"], previous.name, old["mode"], "rerun"
+            elif options.action == "gate":
+                from happy_bot.settings import MAX_STEPS
+                from . import gate
+                mode = scope = "gate"
+                seed = options.seed if options.seed is not None else 1
+                chosen = gate.cases()
+                jobs = schedule(chosen, models, mode, ids=options.case, selected_models=options.model, repeats=GATE_RUNS)
+                asked = {job[0] for job in jobs}
+                measurement = {"repeats": GATE_RUNS, "bar": GATE_BAR, "steps": MAX_STEPS,
+                               "case_tools": {c.id: list(c.tools) for c in chosen if c.id in asked}}
             elif options.action == "measure":
                 from happy_bot.settings import MAX_STEPS
                 mode = scope = "measure"
@@ -731,7 +753,7 @@ def main(args=None):
                 manifest["handoff"] = old["handoff"]
             if prefix_size:
                 manifest["quick_prefix_length"] = prefix_size
-            if options.action == "measure":
+            if options.action in ("measure", "gate"):
                 manifest.update(measurement)
             if (mode == "full" and scope == "full") or (mode == "quick" and scope in ("quick", "filtered")):
                 manifest["stop_on_issue"] = True
