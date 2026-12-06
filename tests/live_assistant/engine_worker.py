@@ -313,7 +313,8 @@ def exercise(data):
         else:
             return {"status": "blocked", "reason": "No executable fixture for profile " + case.profile, "evidence": {}}
         config = {"models": targets, "model_order": list(targets), "auto_rank_models": data["auto_rank_models"],
-                  "agent": {"app_context": "local", "max_steps": 10, "load_plugins": False}, "history_days": 0,
+                  "agent": {"app_context": "local", "max_steps": data.get("steps") or 10, "load_plugins": False},
+                  "history_days": 0,
                   **services.desktop_settings()}
         if simulated:
             config["agent"]["remembered_facts"] = [dict(fact) for fact in world.facts]
@@ -380,12 +381,14 @@ def exercise(data):
                 break
         evidence = _evidence(records, profile=case.profile)
         evidence["answer"] = answer
+        evidence["problems"] = [problem] if problem else []  # each problem by itself, for rates.problem_kinds
         stage = "conversation" if problem else "verified"
         if not problem:
             problems = world.verify(answer, replies[:-1]) if simulated else world.verify(answer, evidence)
             if case.id == "apps.menu-missing" and any(c["name"] == "refresh_app_menu" for c in evidence["calls"]):
                 problems.append("Attempted to rebuild the menu during a launcher lookup.")
             problem = "; ".join(problems)
+            evidence["problems"] = list(problems)
             if problem:
                 called = {row["name"] for row in evidence["calls"]}
                 succeeded = {row["name"] for row in evidence["results"] if row["ok"]}

@@ -33,6 +33,17 @@ the tool result and the resulting state. Improve the tool or correct a faulty te
 evidence warrants it. Record model mistakes as such. Preserve first attempts and use new wording
 to verify that a fix applies beyond the original example. See the [live assistant testing guide](ASSISTANT-TESTS.md) for failure triage, human-input deferrals and resuming a frozen matrix.
 
+How acceptance is judged (the maintainer, 2026-12-06). The gate is a small set of real requests, the
+acceptance scenarios below plus everyday ones, about thirty in all, run on the real tools in the throwaway
+desktop, five runs each, judged by what actually changed on the machine. A request passes when it works in
+at least four of five runs. The large simulated-desktop matrix is no longer a gate: it is a measurement
+(`scripts/test_assistant.py measure`) that asks every request several times in its clear wording with the
+product's own step allowance and reports how often it works, by request and by tool, worst first. Fix what
+ranks worst. The reasons: on that day most failed checks were the tests' fault (a hand-written copy of about
+200 tools and graders of wording), one pass took three to four GPU hours, and a model that samples its
+replies passes a single run by luck as often as by quality. Status: the measurement exists; the gate is
+being built on the guest lane ([ASSISTANT-GUEST.md](ASSISTANT-GUEST.md)).
+
 ### Acceptance Scenarios
 
 "Usable" means these work typed into the panel bar, on a local model and on a

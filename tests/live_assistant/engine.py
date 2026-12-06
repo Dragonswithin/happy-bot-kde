@@ -284,9 +284,11 @@ def classify_outage(result):
             result.update(status="blocked", stage="model availability", reason=errors[-1])
 
 
-def run(case, variant, model, seed):
+def run(case, variant, model, seed, steps=None):
+    """Run one check in the isolated worker. ``steps`` is the model requests one request may make; the
+    matrix's ten when not given."""
     selected, automatic = selection(model)
-    return _run_selected(case, variant, model, seed, selected, automatic)
+    return _run_selected(case, variant, model, seed, selected, automatic, steps)
 
 
 def _handoff_entries(router, helper):
@@ -322,7 +324,7 @@ def handoff(router, helper, variant, seed, signature=None):
     return _run_selected(case, variant, None, seed, selected, True)
 
 
-def _run_selected(case, variant, model, seed, selected, automatic):
+def _run_selected(case, variant, model, seed, selected, automatic, steps=None):
     if not selected:
         return {"status": "blocked", "reason": "A required configured or installed local model is unavailable.",
                 "stage": "model availability", "evidence": {}}
@@ -349,10 +351,11 @@ def _run_selected(case, variant, model, seed, selected, automatic):
             relay.routes[proxy + endpoint] = entry
             relay.aliases[proxy + endpoint] = name
         threading.Thread(target=relay.serve_forever, daemon=True).start()
-        limit = DEADLINE * len(case.turns(variant))
+        # A turn allowed more model requests than the matrix's ten may take longer in proportion.
+        limit = DEADLINE * len(case.turns(variant)) * max(1, (steps or 0) // 20)
         try:
             payload = {"case": dataclasses.asdict(case), "model": model, "models": raw, "auto_rank_models": automatic,
-                       "seed": seed, "variant": variant}
+                       "seed": seed, "variant": variant, "steps": steps}
             proc = subprocess.run(_command(temp), input=json.dumps(payload), text=True, capture_output=True,
                                   timeout=limit)
         except subprocess.TimeoutExpired as exc:

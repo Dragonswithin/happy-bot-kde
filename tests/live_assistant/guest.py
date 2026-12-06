@@ -185,7 +185,8 @@ def _keyboard(vm, stop):
                 control.sendall(b"sendkey ret\n")
 
 
-def run(case, variant, model, seed):
+def run(case, variant, model, seed, steps=None):
+    """Run one check in a fresh guest. ``steps`` is the model requests one request may make; ten when not given."""
     from .engine import _interrupted_evidence, selection
     targets, automatic = selection(model)
     if not targets:
@@ -200,7 +201,7 @@ def run(case, variant, model, seed):
             before = guest_desktop.capture(vm, case) if desktop else _snapshot(vm)
             with _relay(targets) as (port, public, offers), vm.reverse(8008, "127.0.0.1", port):
                 payload = {"case": dataclasses.asdict(case), "variant": variant, "model": model, "models": public,
-                           "auto_rank_models": automatic, "seed": seed}
+                           "auto_rank_models": automatic, "seed": seed, "steps": steps}
                 stop = threading.Event()
                 typer = threading.Thread(target=_keyboard, args=(vm, stop), daemon=True)
                 typer.start()

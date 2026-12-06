@@ -107,7 +107,8 @@ def main():
         settings = root / "settings.json"
         settings.write_text(json.dumps({"models": data["models"], "model_order": list(data["models"]),
                                         "auto_rank_models": data["auto_rank_models"], "history_days": 0,
-                                        "approval_policy": "changes", "agent": {"max_steps": 10, "load_plugins": False}}))
+                                        "approval_policy": "changes",
+                                        "agent": {"max_steps": data.get("steps") or 10, "load_plugins": False}}))
         server = AssistantServer("127.0.0.1", 0, root / "runtime", settings, root / "history")
         if server.settings_error:
             raise RuntimeError(server.settings_error)

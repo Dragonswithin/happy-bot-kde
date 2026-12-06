@@ -6,6 +6,10 @@ run or unfiltered ``full`` run stops at its first failed or blocked check. Every
 failures, with one exception: when the model service itself ends ``SERVICE_FAULT_LIMIT`` checks in a row
 with its own error, ``perform`` marks those checks blocked, leaves the rest pending and stops, because the
 service is broken and later results would say nothing about the assistant. ``--resume`` retries them.
+
+``measure`` is the run that says how often requests work instead of whether each passed once: it asks every
+simulated-desktop request several times in its clear wording (``schema.repeat``) with the product's own
+step allowance, and ``rates`` turns the rows into a rate for each request and tool, worst first.
 """
 
 import argparse
@@ -23,8 +27,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from . import inventory, latency
-from .schema import STATUSES, VARIANTS
+from . import inventory, latency, rates
+from .schema import STATUSES, VARIANTS, repeat
 
 ROOT = Path(__file__).resolve().parents[2]
 ROUTED = "@routed"
@@ -87,7 +91,10 @@ def _check_filter(wanted, valid, label):
         raise ValueError(f"Unknown {label}: {', '.join(sorted(unknown))}")
 
 
-def schedule(cases, models, mode, areas=(), ids=(), selected_models=(), variants=(), include_surfaces=True):
+def schedule(cases, models, mode, areas=(), ids=(), selected_models=(), variants=(), include_surfaces=True, repeats=0):
+    """The checks of a run, in order. With ``repeats`` each chosen case is asked that many times in its clear
+    wording on the routed selection (or the models named): every case once, then every case again, so an
+    interrupted run still holds the same number of runs of each."""
     selected_models = tuple(dict.fromkeys(selected_models))
     variants = tuple(dict.fromkeys(variants))
     known = {c.id for c in cases}
@@ -103,6 +110,14 @@ def schedule(cases, models, mode, areas=(), ids=(), selected_models=(), variants
             if c.area not in curated:
                 first_by_area.setdefault(c.area, c.id)
         chosen = [c for c in chosen if c.quick or c.id in first_by_area.values()]
+    if repeats:
+        if variants:
+            raise ValueError("Repeated runs use the clear wording.")
+        jobs = [(c.id, repeat(number), model) for number in range(1, repeats + 1)
+                for model in selected_models or [ROUTED] for c in chosen]
+        if not jobs:
+            raise ValueError("The selected filters have no scenarios in common.")
+        return jobs
     filtered = bool(ids or selected_models or variants)
     variants = variants or (VARIANTS if mode == "full" else ("clear",))
     order = selected_models or ([ROUTED, *models] if mode == "full" else [ROUTED])
@@ -203,6 +218,7 @@ def summarize(folder, manifest):
     called_tools, offered_tools = set(), set()
     timing_samples = collections.defaultdict(lambda: collections.defaultdict(list))
     interrupted = []
+    attempts = []  # each job with its saved row, for the rates of a repeated run
 
     case_checks = collections.defaultdict(collections.Counter)
     successful_by_case = collections.defaultdict(set)
@@ -227,6 +243,7 @@ def summarize(folder, manifest):
                 case_checks[job[0]]["pending"] += 1
             continue
         row = load(path)
+        attempts.append((job, row))
         status = _row_status(row, active)
         counts[status] += 1
         if job[2] != SURFACE:
@@ -263,6 +280,11 @@ def summarize(folder, manifest):
         verdict = "incomplete"
     else:
         verdict = "passed"
+    measured = rates.summary(manifest, attempts) if manifest.get("repeats") else None
+    if measured is not None and verdict != "incomplete":
+        # A repeated run is a measurement: runs that did not work are its result, not a failed run. Under a bar
+        # it passes when every request met the bar.
+        verdict = "measured" if "bar" not in measured else "failed" if measured["below_bar"] else "passed"
     timing = {model: {variant: latency.summarize(samples) for variant, samples in variants.items()}
               for model, variants in timing_samples.items()}
     first_text = {}
@@ -278,10 +300,11 @@ def summarize(folder, manifest):
             "offered_tools": sorted(offered_tools), "called_tools": sorted(called_tools),
             "response_timing": timing, "first_response_seconds_median": first_text,
             "previous_interruptions": interrupted, "external_coverage_gaps": manifest.get("configured_connections", {}),
-            "scope": manifest["scope"], "unmapped": coverage["unmapped"], "catalog_errors": coverage["errors"]}
+            "scope": manifest["scope"], "unmapped": coverage["unmapped"], "catalog_errors": coverage["errors"],
+            **({"rates": measured} if measured is not None else {})}
 
 
-def execute(case, variant, model, seed, local_models):
+def execute(case, variant, model, seed, local_models, steps=None):
     if model == SURFACE:
         from . import surfaces
         return surfaces.run(case, variant)
@@ -303,7 +326,7 @@ def execute(case, variant, model, seed, local_models):
             return {"status": status, "reason": "This scenario requires a local vision model.", "stage": "model capability"}
     from . import engine, guest
     worker = guest.run if case.profile == "guest" else engine.run
-    return worker(case, variant, "" if model == ROUTED else model, seed)
+    return worker(case, variant, "" if model == ROUTED else model, seed, **({"steps": steps} if steps else {}))
 
 
 def _write_quick_checkpoint(folder, manifest, prefix_size):
@@ -330,8 +353,11 @@ def service_fault(row):
     return row["reason"] if row.get("status") == "failed" and row.get("reason") in errors else ""
 
 
-def perform_one(folder, job, pos, planned, seed, by_id, models, prior=(), *, require_pass=False, handoff=None):
-    """Write the durable start marker before running a single job in the current frozen build."""
+def perform_one(folder, job, pos, planned, seed, by_id, models, prior=(), *, require_pass=False, handoff=None,
+                steps=None):
+    """Write the durable start marker before running a single job in the current frozen build.
+
+    ``steps`` is the model requests one request may make, when the run sets it; the workers' ten otherwise."""
     from time import monotonic
     ident, variant, model = job
     path = folder / "rows" / (_rowid(job) + ".json")
@@ -352,7 +378,7 @@ def perform_one(folder, job, pos, planned, seed, by_id, models, prior=(), *, req
             from . import engine
             row = engine.handoff(variant=variant, seed=seed, **handoff)
         else:
-            row = execute(case, variant, model, seed, models)
+            row = execute(case, variant, model, seed, models, **({"steps": steps} if steps else {}))
         if row.get("status") not in STATUSES:
             raise ValueError("Worker returned an invalid status.")
     except KeyboardInterrupt:
@@ -415,7 +441,7 @@ def perform(folder, manifest, by_id, models, *, parent_pid=None):
                 stopped = 2
                 break
             row = perform_one(folder, job, pos, len(manifest["jobs"]), elapsed_seed(manifest["seed"], ident),
-                              by_id, models, prior, handoff=manifest.get("handoff"))
+                              by_id, models, prior, handoff=manifest.get("handoff"), steps=manifest.get("steps"))
             if manifest.get("stop_on_issue") and row["status"] in ("failed", "blocked"):
                 print(f"Stopped at check {pos}. After fixing it, run scripts/test_assistant.py continue-matrix {folder.name}", flush=True)
                 stopped = 1 if row["status"] == "failed" else 2
@@ -436,7 +462,7 @@ def perform(folder, manifest, by_id, models, *, parent_pid=None):
         save(folder / "summary.json", result)
         write_report(folder, result, manifest)
         print(f"{result['outcome'].upper()} {result['counts']}  {folder}", flush=True)
-    return stopped or (0 if result["outcome"] == "passed" else 2 if result["outcome"] == "incomplete" else 1)
+    return stopped or (0 if result["outcome"] in ("passed", "measured") else 2 if result["outcome"] == "incomplete" else 1)
 
 
 def write_report(folder, result, manifest, *, filename="report.md"):
@@ -454,6 +480,8 @@ def write_report(folder, result, manifest, *, filename="report.md"):
     for model, group in result["by_model"].items():
         values = [model, *[str(group.get(s, 0)) for s in STATUSES]]
         rows.append("| " + " | ".join(values) + " |")
+    if result.get("rates"):
+        rows += rates.report(result["rates"])
     timing = result.get("response_timing", {})
     if timing:
         rows.extend(["", "## Response timing", "",
@@ -539,6 +567,17 @@ def get_parser():
         if action == "full":
             sub.add_argument("--quick-first", action="store_true",
                              help="Run the quick model selection and full app suites first and publish a checkpoint.")
+    measure = subs.add_parser("measure", help="Ask each simulated-desktop request several times in its clear wording "
+                                              "and report how often it works, by request and by tool.")
+    measure.add_argument("--area", action="append", default=[], help="Feature area; repeatable.")
+    measure.add_argument("--case", action="append", default=[], help="Exact case id; repeatable.")
+    measure.add_argument("--model", action="append", default=[], help="Installed model name or @routed; repeatable.")
+    measure.add_argument("--runs", type=int, metavar="N", help="Runs of each request. Default 3.")
+    measure.add_argument("--steps", type=int, metavar="N",
+                         help="Model requests one request may make. Default: the product's own default.")
+    measure.add_argument("--seed", type=int)
+    measure.add_argument("--resume", metavar="RUN", help="Continue the original selection, runs and seed.")
+    measure.set_defaults(variant=[], handoff=None)
     for action in ("status", "rerun-failures"):
         sub = subs.add_parser(action)
         sub.add_argument("run", metavar="RUN")
@@ -622,7 +661,8 @@ def main(args=None):
         from .engine import config_signature
         signature = config_signature()
         if resuming:
-            if options.area or options.case or options.model or options.variant or options.seed is not None or options.handoff:
+            if (options.area or options.case or options.model or options.variant or options.seed is not None
+                    or options.handoff or getattr(options, "runs", None) or getattr(options, "steps", None)):
                 raise ValueError("Resume takes its selection and seed from the saved run.")
             folder = run_path(options.resume)
             if (folder.parent / ("continuation-" + folder.name) / "manifest.json").is_file():
@@ -655,6 +695,19 @@ def main(args=None):
                 if missing:
                     raise ValueError("Cases from the previous run are absent: " + ", ".join(missing))
                 seed, parent, mode, scope = old["seed"], previous.name, old["mode"], "rerun"
+            elif options.action == "measure":
+                from happy_bot.settings import MAX_STEPS
+                mode = scope = "measure"
+                seed = options.seed if options.seed is not None else 1
+                repeats, steps = options.runs or 3, options.steps or MAX_STEPS
+                if repeats < 1 or steps < 1:
+                    raise ValueError("--runs and --steps must be at least 1.")
+                # The simulated desktop is where every tool has a scenario. The gate asks the real desktop.
+                simulated = [c for c in cases if c.profile == "desktop"]
+                jobs = schedule(simulated, models, mode, options.area, options.case, options.model, repeats=repeats)
+                asked = {job[0] for job in jobs}
+                measurement = {"repeats": repeats, "steps": steps,
+                               "case_tools": {c.id: list(c.tools) for c in simulated if c.id in asked}}
             else:
                 mode = options.action
                 seed = options.seed if options.seed is not None else 1
@@ -678,6 +731,8 @@ def main(args=None):
                 manifest["handoff"] = old["handoff"]
             if prefix_size:
                 manifest["quick_prefix_length"] = prefix_size
+            if options.action == "measure":
+                manifest.update(measurement)
             if (mode == "full" and scope == "full") or (mode == "quick" and scope in ("quick", "filtered")):
                 manifest["stop_on_issue"] = True
                 manifest["live_root"] = str(ROOT)

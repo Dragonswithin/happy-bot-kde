@@ -4,9 +4,12 @@ Use this suite to find out whether a person can get a task done through Happy Bo
 
 ```sh
 scripts/test_assistant.py inventory
+scripts/test_assistant.py measure
 scripts/test_assistant.py quick
 scripts/test_assistant.py full
 ```
+
+Since 2026-12-06 the full matrix is not the acceptance gate (see [ROADMAP.md](ROADMAP.md), "How acceptance is judged"). The gate is a small set of real requests on the real tools in the throwaway desktop. The simulated desktop is used to measure: `measure` asks each of its requests several times and ranks requests and tools by how often they work. `quick`, `full` and `continue-matrix` remain for a single pass over every wording.
 
 The inventory compares the task catalog to the built-in registry with optional accounts enabled, plus chat-only tools and representative connected tools. Use `inventory --json` to see every task ID, prompt, and mapped operation. A new shipped operation without a mapped task fails the inventory check. A catalog mapping means a task exists. The run reports separately what was offered, which tools ran successfully, and whether the resulting answer or state was correct.
 
@@ -30,6 +33,9 @@ You can also pass this option to `continue-matrix` for a segment retesting a pre
 
 | Command | What it tests |
 |---|---|
+| `measure` | How often each simulated-desktop request works: the clear wording, three runs, the product's own step allowance. Reports a rate for each request and tool, worst first. Never stops at a failure. |
+| `measure --area gui --runs 5` | The same for one area with five runs of each request. `--case`, `--model`, `--steps N` and `--seed N` also apply. |
+| `measure --resume RUN` | Continue a measurement after an interruption or a restored model service |
 | `quick` | Normal local routing, one clear request from each area and the priority regressions, plus focused app checks |
 | `full` | Every clear, mistyped, and conversational scenario with normal routing, then each installed local chat model individually. Includes the full app checks once. A new unfiltered run stops immediately on its first failed or blocked check. |
 | `full --quick-first` | Starts with the routed quick selection and full Python and QML suites. The same failure stop applies throughout. If the prefix finishes on this build, the run publishes a quick checkpoint and continues the matrix. |
@@ -46,6 +52,14 @@ You can also pass this option to `continue-matrix` for a segment retesting a pre
 Use `--case`, `--area`, `--variant`, and `--model` repeatedly for multiple selections. A typo in a filter is an error. `--seed N` changes the generated facts in the seeded fixtures. The simulated desktop has a fixed, hand-authored corpus. A full matrix can take many hours on one GPU. Read the elapsed and first-response times from a quick run on the same machine before budgeting a full run.
 
 `--quick-first` requires an unfiltered full run. When the routed quick checks and both full app suites finish on the original snapshot, its run directory contains `quick-report.md` and `quick-summary.json`. The rest of that run uses the same source snapshot and fixture seed. After an interruption, `full --resume RUN` follows the order saved in the manifest. After a repair, use the continuation workflow below.
+
+## Measure how often requests work
+
+A model that samples its replies answers the same request differently each time, so one run of a check says little. `measure` schedules every simulated-desktop request once, then again, up to `--runs` times (default 3), always in the clear wording and on the routed selection unless `--model` names others. Each request may use the product's default number of steps (40) instead of the matrix's 10; `--steps N` changes that.
+
+The report's "Pass rates" section and `summary.json` under `rates` give, worst first, the rate of each request and of each tool the requests are mapped to, and why runs did not work: tool choice, resulting state, an unrequested change, the step limit, no reply, the model service. A run **worked** when the right tool was used and the resulting state is right. Whether the reply also stated the expected fact in the grader's words is counted beside it and does not decide the rate, because the wording graders were the largest source of false failures. The run's outcome is `measured`: runs that did not work are its result, not a failure of the run. A blocked or interrupted check is not a run, and leaves the measurement `incomplete` until it is resumed.
+
+Use the ranking to choose what to improve: a tool whose requests work two times in three has a description, a schema or a result that misleads the model, or a simulated counterpart that is wrong. Read two or three of its failed rows before changing anything, and measure that tool's area again afterwards.
 
 ## Fix a failure and continue the matrix
 
