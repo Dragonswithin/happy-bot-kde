@@ -1,4 +1,12 @@
-"""Catalog, schedule and report on live acceptance tests. Nothing starts on import."""
+"""Catalog, schedule and report on live acceptance tests. Nothing starts on import.
+
+``main`` starts, resumes or reruns a run and hands it to ``batch`` on a frozen source snapshot; ``perform``
+executes its checks in order and ``summarize`` and ``write_report`` describe the saved rows. A new ``quick``
+run or unfiltered ``full`` run stops at its first failed or blocked check. Every other run continues past
+failures, with one exception: when the model service itself ends ``SERVICE_FAULT_LIMIT`` checks in a row
+with its own error, ``perform`` marks those checks blocked, leaves the rest pending and stops, because the
+service is broken and later results would say nothing about the assistant. ``--resume`` retries them.
+"""
 
 import argparse
 import collections
@@ -21,6 +29,12 @@ from .schema import STATUSES, VARIANTS
 ROOT = Path(__file__).resolve().parents[2]
 ROUTED = "@routed"
 SURFACE = "@app"
+# How many checks in a row may end on the model service's own error before a run that continues past failures
+# stops. One such check can be the model's doing (a reply the service cut off for repeating itself). Several
+# different scenarios in a row mean the service is broken: on 2026-12-06 a local engine answered every request
+# that restored its cached prompt with the same aborted reply until its model was reloaded.
+SERVICE_FAULT_LIMIT = 3
+SERVICE_STAGE = "model service"
 
 
 def all_cases():
@@ -310,6 +324,12 @@ def _write_quick_checkpoint(folder, manifest, prefix_size):
     print(f"Quick checkpoint {result['outcome'].upper()} {result['counts']}  {folder / 'quick-report.md'}", flush=True)
 
 
+def service_fault(row):
+    """The model service's own error that ended a failed check before an answer, or ""."""
+    errors = row.get("evidence", {}).get("provider_errors") or []
+    return row["reason"] if row.get("status") == "failed" and row.get("reason") in errors else ""
+
+
 def perform_one(folder, job, pos, planned, seed, by_id, models, prior=(), *, require_pass=False, handoff=None):
     """Write the durable start marker before running a single job in the current frozen build."""
     from time import monotonic
@@ -361,6 +381,7 @@ def perform(folder, manifest, by_id, models, *, parent_pid=None):
     prefix_size = manifest.get("quick_prefix_length", 0)
     checkpoint_written = False
     stopped = 0
+    faults = []  # the rows of the checks in a row that ended on the model service's own error
     try:
         for pos, job in enumerate(manifest["jobs"], 1):
             if parent_pid is not None and os.getppid() != parent_pid:
@@ -379,9 +400,14 @@ def perform(folder, manifest, by_id, models, *, parent_pid=None):
                     print(f"Check {pos} needs verification. Use scripts/test_assistant.py continue-matrix {folder.name}", flush=True)
                     stopped = 1 if old["status"] == "failed" else 2
                     break
-                if old["status"] not in ("running", "interrupted"):
+                if old["status"] == "blocked" and old.get("stage") == SERVICE_STAGE:
+                    # The run stopped on a broken model service. Resuming says it was restored.
+                    earlier = {"status": "blocked", "stage": SERVICE_STAGE, "reason": old.get("reason", "")}
+                elif old["status"] in ("running", "interrupted"):
+                    earlier = {"status": "interrupted"}
+                else:
                     continue
-                prior = [*old.get("prior_attempts", []), {"status": "interrupted", "started_at": old.get("started_at")}]
+                prior = [*old.get("prior_attempts", []), {**earlier, "started_at": old.get("started_at")}]
             if (manifest.get("stop_on_issue") and manifest.get("live_root")
                     and stamp(Path(manifest["live_root"])) != manifest["source"]):
                 print(f"The working source changed. Continue on the new build with scripts/test_assistant.py "
@@ -393,6 +419,15 @@ def perform(folder, manifest, by_id, models, *, parent_pid=None):
             if manifest.get("stop_on_issue") and row["status"] in ("failed", "blocked"):
                 print(f"Stopped at check {pos}. After fixing it, run scripts/test_assistant.py continue-matrix {folder.name}", flush=True)
                 stopped = 1 if row["status"] == "failed" else 2
+                break
+            faults = [*faults, path] if service_fault(row) else []
+            if len(faults) == SERVICE_FAULT_LIMIT:
+                for fault in faults:
+                    save(fault, {**load(fault), "status": "blocked", "stage": SERVICE_STAGE})
+                print(f"The model service ended {len(faults)} checks in a row with its own error: {row['reason']} "
+                      f"They are marked blocked and the remaining checks stay pending. Restore the service, then "
+                      f"run scripts/test_assistant.py {manifest.get('mode', 'full')} --resume {folder.name}", flush=True)
+                stopped = 2
                 break
     finally:
         if prefix_size and not checkpoint_written:

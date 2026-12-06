@@ -208,6 +208,52 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(report["previous_interruptions"][0]["prior_attempts"][0]["status"], "interrupted")
             self.assertTrue((folder / "report.md").is_file())
 
+    def _service_run(self, tmp, outcomes):
+        """Run five checks of a run that continues past failures, each ending as the next of ``outcomes``."""
+        first, second = self.cases[:2]
+        jobs = [[first.id, variant, "@routed"] for variant in VARIANTS] + [[second.id, "clear", "@routed"],
+                                                                         [second.id, "typo", "@routed"]]
+        manifest = {"source": {"revision": "local"}, "mode": "full", "scope": "filtered", "seed": 18, "jobs": jobs,
+                    "inventory": {"tasks": 2, "errors": [], "unmapped": []}}
+        folder = Path(tmp)
+        (folder / "rows").mkdir(exist_ok=True)
+        output = io.StringIO()
+        with patch.object(runner, "execute", side_effect=list(outcomes)) as execute, contextlib.redirect_stdout(output):
+            code = runner.perform(folder, manifest, {first.id: first, second.id: second}, self.models)
+        rows = [runner.load(path) if (path := folder / "rows" / (runner._rowid(job) + ".json")).is_file() else None
+                for job in jobs]
+        return code, rows, execute.call_count, output.getvalue()
+
+    def test_a_broken_model_service_stops_a_run_that_continues_past_failures(self):
+        aborted = "The model service reported an error: prediction aborted, token repeat limit reached"
+        fault = {"status": "failed", "reason": aborted, "evidence": {"provider_errors": [aborted], "calls": []}}
+        wrong = {"status": "failed", "reason": "Missing successful observation or action: focus_window",
+                 "evidence": {"provider_errors": [], "calls": []}}
+        # A check that survived a service error and then failed its own grading is the assistant's failure.
+        recovered = {"status": "failed", "reason": "The final reply did not confirm the change.",
+                     "evidence": {"provider_errors": [aborted], "calls": []}}
+        passed = {"status": "passed"}
+        with tempfile.TemporaryDirectory() as tmp:
+            code, rows, calls, said = self._service_run(tmp, [dict(fault), dict(fault), dict(fault)])
+            self.assertEqual((code, calls), (2, runner.SERVICE_FAULT_LIMIT))
+            self.assertEqual([row and (row["status"], row["stage"]) for row in rows],
+                             [("blocked", runner.SERVICE_STAGE)] * 3 + [None, None])
+            self.assertTrue(all(row["reason"] == aborted and row["evidence"]["provider_errors"] for row in rows[:3]))
+            self.assertIn("full --resume " + Path(tmp).name, said)
+            summary = runner.load(Path(tmp) / "summary.json")
+            self.assertEqual((summary["outcome"], summary["counts"]), ("incomplete", {"blocked": 3, "pending": 2}))
+            # Resuming retries the blocked checks and the pending ones, and keeps what happened before.
+            code, rows, calls, _ = self._service_run(tmp, [dict(passed) for _ in range(5)])
+            self.assertEqual((code, calls, [row["status"] for row in rows]), (0, 5, ["passed"] * 5))
+            self.assertEqual([(row["prior_attempts"] or [{}])[0].get("stage") for row in rows],
+                             [runner.SERVICE_STAGE] * 3 + [None, None])
+        for outcomes in ([fault, fault, passed, fault, fault], [fault, wrong, fault, recovered, fault],
+                         [recovered, recovered, recovered, wrong, wrong]):
+            with tempfile.TemporaryDirectory() as tmp:
+                code, rows, calls, _ = self._service_run(tmp, [dict(outcome) for outcome in outcomes])
+                self.assertEqual((code, calls), (1, 5), outcomes)
+                self.assertEqual([row["status"] for row in rows], [outcome["status"] for outcome in outcomes])
+
     def test_native_readback_required_even_if_clipboard_tool_reported_success(self):
         case = guest_desktop.cases()[0]
         original = {"clipboard": "Previous", "desktops": [], "current": "1"}

@@ -51,6 +51,8 @@ Use `--case`, `--area`, `--variant`, and `--model` repeatedly for multiple selec
 
 New `quick` runs, including filtered selections, and unfiltered `full` runs stop at their first failed or blocked check. Copy the run ID printed at launch and use it wherever these commands show `RUN`. A continuation preserves each attempt and its build. To verify the entire quick baseline on one build after repairs, start a fresh `quick` run. Use `continue-matrix RUN --max-checks N` when you want to finish a group of retests before releasing the GPU for that baseline. The next continuation picks up the remaining checks.
 
+Every other run continues past failed checks: a filtered `full` run and `rerun-failures`. It stops by itself in one case. When the model service ends three checks in a row with its own error, the service is broken and later results would say nothing about the assistant. Those checks are marked blocked at stage `model service`, the rest stay pending, and `full --resume RUN` retries them once the service is restored. One such error alone stays a failure, because a model can loop by itself. This rule comes from a local engine that, 19 minutes into a run, answered every request that restored its cached prompt with `prediction aborted, token repeat limit reached`, while a short new prompt still worked. Unloading the model, so that the engine dropped its cached state, cured it.
+
 1. Read the cursor and open the failed attempt. Replace `81` with the position shown by status. Both status commands work before the first continuation and while a worker is active.
 
    ```sh
