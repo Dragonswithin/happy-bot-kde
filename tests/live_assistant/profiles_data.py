@@ -5,9 +5,12 @@ starting state. profiles.py and the other profiles_* modules apply the model's c
 so a later read shows what an earlier write did.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 FIXTURE_NOW = datetime(2030, 4, 11, 10, 24)
+# The same moment with the desktop's zone, as the application stamps it on each request (engine_worker.py)
+# and as current_time reports it.
+REQUEST_CLOCK = FIXTURE_NOW.replace(tzinfo=timezone(timedelta(hours=-5), "CDT"))
 
 BRIEF = "Release brief\nSite access\nNorth staircase\nCodename: Emberwick\nRelease contact: eli@fixture.test"
 DEFAULT_PLAY_QUEUE = ["River Coil/Harbor Lights/Glass Harbor.flac", "River Coil/Harbor Lights/Western Pier.flac"]
@@ -50,13 +53,21 @@ DOCUMENTS_FOLDER, DOWNLOADS_FOLDER = "/tmp/home/Documents", "/tmp/home/Downloads
 # must find them, or it creates them and the scenario records a change nobody asked for.
 STANDING_FOLDERS = ("/tmp/home/Desktop", DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, "/tmp/home/Music", "/tmp/home/Pictures",
                     "/tmp/home/Videos", "/fixture/Incoming")
-# label, device, partition, capacity, transport, removable, initial mount
+# Partitions, as the drive list and the free-space report both read them: label, disk, partition, size in GiB,
+# transport, removable, starting mount point, GiB in use. A disk is as large as its partitions together. The
+# system is on vda, /fixture is the Data partition, and only a removable drive is mounted, unmounted or ejected.
 DRIVES = (
-    ("Vault", "/dev/vdb", "/dev/vdb4", "500G", None, False, "/media/Vault"),
-    ("Courier", "/dev/sdb", "/dev/sdb1", "64G", "usb", True, None),
-    ("SeedKey", "/dev/sdc", "/dev/sdc1", "32G", "usb", True, "/media/SeedKey"),
-    ("FieldCard", "/dev/mmcblk0", "/dev/mmcblk0p1", "16G", "mmc", True, None),
+    ("", "/dev/vda", "/dev/vda1", 256, None, False, "/", 91),
+    ("Data", "/dev/vdb", "/dev/vdb2", 160, None, False, "/fixture", 73),
+    ("Vault", "/dev/vdb", "/dev/vdb4", 340, None, False, "/media/Vault", 67),
+    ("Courier", "/dev/sdb", "/dev/sdb1", 64, "usb", True, None, 12),
+    ("SeedKey", "/dev/sdc", "/dev/sdc1", 32, "usb", True, "/media/SeedKey", 5),
+    ("FieldCard", "/dev/mmcblk0", "/dev/mmcblk0p1", 16, "mmc", True, None, 9),
 )
+# Sizes in MiB of files the fixture gives no bytes. The file search and the folder sizes both use them; a file
+# without bytes that is not listed counts as one MiB.
+FILE_SIZES_MIB = {"/fixture/Scans/panorama.tif": 184, "/fixture/Scans/ledger-old.pdf": 3, "/fixture/Scans/carton.png": 2,
+                  "/fixture/Scans/pass.pdf": 12, "/fixture/Scans/pass-copy.pdf": 12}
 PRINT_JOBS = {"Cedar-24": "held", "Cedar-25": "pending"}
 VPN_PROFILES = {"Workshop Tunnel": True, "Archive": False}
 AUDIO_DEVICES = {"output": ("Desk Speakers", "HDMI Out"), "input": ("Internal Mic", "Copper Mic")}
@@ -167,10 +178,6 @@ ROWS = {
     "verify_app_install": [
         ("Inkscape", "installed 1.4.2, menu entry present"),
         ("VectorLab", "installed, executable /usr/bin/vectorlab; launcher missing. A menu refresh indexes existing entries and cannot create this missing launcher. Package ownership was not checked."),
-    ],
-    "disk_usage": [
-        ("/media/Vault", "273 GiB free on /dev/vdb4"),
-        ("/fixture/Inbox", "/dev/vdb2, 87 GiB available"),
     ],
     "find_desktop_setting": [
         ("single click opening", "kdeglobals/[KDE]/SingleClick: open items with one click")

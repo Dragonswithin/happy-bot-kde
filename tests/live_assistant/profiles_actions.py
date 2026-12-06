@@ -680,7 +680,7 @@ def apply(world, name, a):
                 "page with ui_snapshot and ui_press.")
     if name == "drive_action":
         target = a["drive"].strip()
-        found = next(((label, partition) for label, disk, partition, _, _, removable, _ in DRIVES
+        found = next(((label, partition) for label, disk, partition, _, _, removable, _, _ in DRIVES
                       if removable and target in (label, disk, partition)
                       and state.get(f"drive.{label}.action") != "eject"), None)
         if found is None:

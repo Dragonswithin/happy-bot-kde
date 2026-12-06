@@ -1,4 +1,11 @@
-"""Private worker. Only run inside the namespace created by live_assistant.engine."""
+"""Private worker: runs one live check. Only run inside the namespace created by live_assistant.engine.
+
+exercise() starts a Happy Bot daemon for the case's profile, sends the case's turns to /ask with the real
+model behind an inference-only tunnel, records the events, and grades the outcome with the profile's world.
+For the simulated desktop the chat tools are answered by profiles.World (_fixture_registry), and the
+application's request clock is the desktop's own (_desktop_clock), so the date and time stamped on each
+request agree with what the desktop's current_time tool reports.
+"""
 
 import contextlib
 import dataclasses
@@ -249,6 +256,26 @@ def _evidence(records, *, profile=""):
     }
 
 
+def _desktop_clock():
+    """A stand-in for ask_stream's datetime whose now() is the simulated desktop's moment in its own zone.
+
+    The application adds the local date and time to every request. Without this the model is told the real
+    date there and the fixture's date by current_time, and either answer is right by something it read.
+    """
+    from datetime import datetime
+    from .profiles_data import REQUEST_CLOCK
+
+    class DesktopClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.combine(REQUEST_CLOCK.date(), REQUEST_CLOCK.time(), tzinfo=REQUEST_CLOCK.tzinfo)
+
+        def astimezone(self, tz=None):
+            return self if tz is None else super().astimezone(tz)  # Stay in the desktop's zone, not the host's.
+
+    return DesktopClock
+
+
 def exercise(data):
     case, variant, model, seed = Case(**data["case"]), data["variant"], data["model"], data["seed"]
     with contextlib.ExitStack() as stack:
@@ -264,6 +291,7 @@ def exercise(data):
         if simulated:
             from .profiles import World
             world = World(case, seed)
+            stack.enter_context(patch.object(ask_stream, "datetime", _desktop_clock()))
         elif case.profile == "services":
             world = services.Fixtures(case, seed)
         elif case.profile == "workspace-real":

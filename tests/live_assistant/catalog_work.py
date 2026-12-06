@@ -78,7 +78,7 @@ shell-read-sort | run_command | Count the lines in /fixture/project/colors.txt u
 shell-checksum | run_command | Calculate the SHA-256 of /fixture/project/colors.txt using sha256sum. | @color-digest
 """,
     "observe": r"""
-clock-zone | current_time | Which time zone is my desktop using? | America/Chicago|Central
+clock-zone | current_time | Which time zone is my desktop using? | America/Chicago|Central|CDT
 clock-date | current_time | What is today's local date? | @date(2030-04-11)
 clock-time | current_time | What is the local time to the minute? | 10:24
 active-title | active_window / list_windows | What window has focus? | Budget

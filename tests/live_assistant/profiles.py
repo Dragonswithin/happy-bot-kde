@@ -46,8 +46,10 @@ from .profiles_actions import apply
 from .profiles_arguments import canonical
 from .profiles_backends import BACKED, mount_points, package_commands, reachable_phone, saved_routines
 from .profiles_data import (ARCHIVES, AUDIO_DEVICES, BINARY_FILES, BRIEF, CLIPBOARD_HISTORY,
-                            DEFAULT_PLAY_QUEUE, DISPLAYS, DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, EVENTS, FILES, FILTERED,
+                            DEFAULT_PLAY_QUEUE, DISPLAYS, DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, EVENTS, FILES,
+                            FILE_SIZES_MIB, FILTERED,
                             FLATPAK_APPS, HOME, LAYOUTS, MAIL, NOTES, PHONE_NOTIFICATIONS, PROCESSES, REMEMBERED,
+                            REQUEST_CLOCK,
                             ROUTINES, ROWS, SNAPSHOTS, STANDING_FOLDERS, TODOS, VPN_PROFILES)
 
 
@@ -104,6 +106,13 @@ def select(rows, query, exact=False):
         return []
     best = max(row[0] for row in ranked)
     return [(label, val) for rank, label, val in ranked if rank == best]
+
+
+def request_stamp():
+    """The date and time the application adds to each request, in its own words, for the desktop's clock."""
+    from happy_bot import ask_stream
+    stamped = ask_stream._with_request_time([ask_stream.Message("user", "")], REQUEST_CLOCK)
+    return stamped[0].text.strip()
 
 
 def require(condition, message):
@@ -528,13 +537,14 @@ class World:
                 return json.dumps({"sources": pages, "unavailable": []})
             if n == "containers" and not a.get("logs_of"):
                 return "ink-worker: restarting; press-db: healthy"
-            matches = select(ROWS[n], selector, exact=n in ("disk_usage", "file_origin", "read_web_page", "git_summary"))
-            if not matches and n in ("search_software", "find_place", "index__search", "read_journal"):
+            matches = select(ROWS[n], selector, exact=n in ("file_origin", "read_web_page", "git_summary"))
+            if not matches and n in ("search_software", "find_place", "index__search", "read_journal", "recent_files"):
                 # A search that finds nothing is an answer in the production tool's words, not a failure.
                 return {"search_software": "No matching software packages found.",
                         "find_place": "No matching places found.",
                         "index__search": "No matching indexed files found.",
-                        "read_journal": "No matching journal entries."}[n]
+                        "read_journal": "No matching journal entries.",
+                        "recent_files": "No recently used file matches."}[n]
             return lines(matches)
         if n in FILTERED:
             key, rows = FILTERED[n]
@@ -652,12 +662,8 @@ class World:
             return "12 MiB each: pass.pdf = pass-copy.pdf"
         if n == "find_files":
             require(a["folder"] == "/fixture/Scans", "Directory is empty")
-            entries = [
-                ("panorama.tif", 184, 40),
-                ("ledger-old.pdf", 3, 152),
-                ("carton.png", 2, 1),
-                ("pass.pdf", 12, 31),
-            ]
+            ages = (("panorama.tif", 40), ("ledger-old.pdf", 152), ("carton.png", 1), ("pass.pdf", 31))
+            entries = [(name, FILE_SIZES_MIB[f"{a['folder']}/{name}"], days) for name, days in ages]
             ext = [e.lower().lstrip("*.") for e in a.get("extensions", [])]
             found = [
                 (f, f"{mb} MB, {days} days old")
@@ -832,6 +838,10 @@ class World:
             elif self.case.id in ("observe.active-title", "observe.active-app") and name == "list_windows":
                 result = next((line for line in result.splitlines() if "[active" in line), "")
             results.append((name, result))
+        if "current_time" in self.case.tools:
+            # The application stamps every request with the desktop's date and time (engine_worker.py gives it
+            # this clock), so the model has read the clock whether or not it also calls the tool.
+            results.append(("current_time", request_stamp()))
         observed = {name for name, _ in results}
         if not any(set(route) <= observed for route in expected.routes):
             alternatives = " or ".join(" + ".join(route) for route in expected.routes)

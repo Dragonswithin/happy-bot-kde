@@ -136,7 +136,7 @@ thermal-cpu | temperatures | What is the current CPU package temperature? | @the
 thermal-limit | temperatures | What's the configured warning threshold for the Atlas SSD? | 78
 drive-mount | list_drives | Where is the Vault drive mounted? | /media/Vault
 drive-usb | list_drives | Which removable drives are connected by USB? | Courier && SeedKey
-drive-free | disk_usage | How much space is free on /media/Vault? | 273
+drive-free | disk_usage | How much space is free on /media/Vault? | (?<![\d.])273(?:\.0)?(?!\.?\d)
 input-mouse | input_devices | What is the name of my wireless mouse? | Pebble M350
 input-touchpad | input_devices | Which input device supports tap to click? | GlidePad
 input-natural | set_input_device | Enable natural scrolling on GlidePad. | {"input.GlidePad.natural_scroll":true}

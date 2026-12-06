@@ -97,6 +97,8 @@ temperatures {}
 printers {}
 list_audio_devices {}
 list_displays {}
+disk_usage {"path":"/fixture/Inbox","scope":"filesystem"}
+disk_usage {"path":"/media/Vault","scope":"filesystem"}
 list_phone_devices {}
 wallpaper_choices {}
 tool_usage {}

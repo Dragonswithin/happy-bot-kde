@@ -167,6 +167,26 @@ class PrivateRunnerTests(unittest.TestCase):
         self.assertEqual(engine_worker._evidence([repeat], profile='workspace-real')['results'][0],
                          {k: v for k, v in repeat.items() if k != 'type'})
 
+    def test_simulated_desktop_requests_are_stamped_with_the_desktops_own_clock(self):
+        from happy_bot import ask_stream
+        from live_assistant import profiles
+        clock = engine_worker._desktop_clock()
+        # The application asks for the local time as datetime.now().astimezone(); the stand-in keeps the
+        # desktop's zone whatever zone the host is in.
+        stamped = ask_stream._with_request_time([Message("user", "What is today's local date?")],
+                                                clock.now().astimezone())
+        self.assertEqual(stamped[0].text, "What is today's local date?\n\n"
+                         "[Local date and time of this request: Thursday, 11 April 2030, 10:24 CDT]")
+        self.assertEqual(stamped[0].text.split("\n\n")[1], profiles.request_stamp())
+        cases = {case.id: case for case in catalog.cases()}
+        # The stamp is something the model read, so the date, the time and the zone need no tool call. The
+        # real date and another zone are wrong on this desktop.
+        self.assertEqual(profiles.World(cases["observe.clock-date"], 1).verify("Thursday, 11 April 2030."), [])
+        self.assertEqual(profiles.World(cases["observe.clock-time"], 1).verify("10:24."), [])
+        self.assertEqual(profiles.World(cases["observe.clock-zone"], 1).verify("CDT."), [])
+        self.assertTrue(profiles.World(cases["observe.clock-date"], 1).verify("Sunday, 06 December 2026."))
+        self.assertTrue(profiles.World(cases["observe.clock-zone"], 1).verify("Pacific time, PST."))
+
     def test_gateway_outage_is_a_blocked_request_and_preserves_the_original_error(self):
         error = "The model service returned HTTP 502."
         for finished, status in ((None, "blocked"), ("backup", "failed")):

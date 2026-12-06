@@ -1,7 +1,7 @@
 """Fixture backends behind Happy Bot's real tool code in the simulated desktop.
 
 A backend here is the piece of the system a production tool talks to: a program it runs (pacman, lsblk,
-lpstat, fwupdmgr, nmcli, bluetoothctl, kscreen-doctor, systemctl, kdeconnect-cli,
+df, du, lpstat, fwupdmgr, nmcli, bluetoothctl, kscreen-doctor, systemctl, kdeconnect-cli,
 plasma-apply-colorscheme and the Plasma theme tools), a D-Bus service (org.kde.keyboard for the
 keyboard layouts, KWin's input devices, the KDE Connect daemon's devices), the hardware sensor report,
 the desktop launcher entries, the wallpaper catalog, the daemon's settings store (routines, remembered
@@ -37,6 +37,7 @@ What each backend reads from World, and for a change writes back under the grade
 - keyboard_tool (org.kde.keyboard D-Bus service): state keyboard.layout.
 - input_tool (KWin input device D-Bus objects): state input.<device>.<setting>.
 - drive_list (lsblk): state drive.<label>.action, through mount_points.
+- disk_usage_tool (df, du): the same partitions, and for folder sizes the files World holds.
 - temperature_report (the hardware sensor report): World.readings["@thermal"].
 - printer_report (lpstat): state printer.default and printjob.<job>.cancelled.
 - firmware_report (fwupdmgr): nothing. One dock update is fixed.
@@ -60,6 +61,7 @@ Wi-Fi networks, home entities and so on) are in profiles_data.py.
 
 import copy
 import json
+import posixpath
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta
 from types import SimpleNamespace
@@ -67,13 +69,13 @@ from unittest.mock import patch
 
 from happy_bot import notification_log, routines, wallpaper_catalog
 from happy_bot.home_assistant import Entity
-from happy_bot.tools import (appearance, apps, developer, devices, home, installed_software, notifications, phone,
-                             software, system, undo)
+from happy_bot.tools import (appearance, apps, developer, devices, home, installed_software, notifications, observe,
+                             phone, software, system, undo)
 from happy_bot.tools.memory import memory_tools
 from happy_bot.tools.registry import ToolFailure
 from happy_bot.tools.routine_tools import routine_tools
-from .profiles_data import (ACTION_LOG, APPLICATIONS, DISPLAYS, DRIVES, FIXTURE_NOW, HOME, NOTIFICATIONS, PHONES,
-                            PRINT_JOBS, SERVICES, TIMERS, UNDOABLE, WALLPAPERS, WIFI_NETWORKS)
+from .profiles_data import (ACTION_LOG, APPLICATIONS, DISPLAYS, DRIVES, FILE_SIZES_MIB, FIXTURE_NOW, HOME,
+                            NOTIFICATIONS, PHONES, PRINT_JOBS, SERVICES, TIMERS, UNDOABLE, WALLPAPERS, WIFI_NETWORKS)
 
 
 def saved_routines(entries):
@@ -184,29 +186,85 @@ def input_tool(world, n, a):
 
 
 def mount_points(state):
-    """Where each drive is mounted after the mount, unmount and eject requests so far; None when it is not."""
+    """Where each partition is mounted after the mount, unmount and eject requests so far; None when it is not."""
     found = {}
-    for label, _, _, _, _, _, mount in DRIVES:
+    for label, _, partition, _, _, _, mount, _ in DRIVES:
         action = state.get(f"drive.{label}.action")
         if action == "mount":
             mount = f"/media/{label}"
         elif action in ("unmount", "eject"):
             mount = None
-        found[label] = mount
+        found[partition] = mount
     return found
 
 
 def drive_list(world, n, a):
     """The block devices lsblk reports, after the mount, unmount and eject requests so far."""
-    disks, mounts = [], mount_points(world.state)
-    for label, disk, partition, size, transport, removable, _ in DRIVES:
+    disks, mounts = {}, mount_points(world.state)
+    for label, disk, partition, size, transport, removable, _, _ in DRIVES:
         if world.state.get(f"drive.{label}.action") == "eject":
             continue
-        disks.append({"type": "disk", "path": disk, "size": size, "tran": transport, "rm": removable,
-                      "children": [{"type": "part", "path": partition, "label": label, "size": size,
-                                    "fstype": "ext4", "mountpoints": [mounts[label]]}]})
-    with patch.object(devices, "run_checked", return_value=json.dumps({"blockdevices": disks})):
+        whole = disks.setdefault(disk, {"type": "disk", "path": disk, "size": 0, "tran": transport, "rm": removable,
+                                        "children": []})
+        whole["size"] += size
+        whole["children"].append({"type": "part", "path": partition, "label": label, "size": f"{size}G",
+                                  "fstype": "ext4", "mountpoints": [mounts[partition]]})
+    for whole in disks.values():
+        whole["size"] = f"{whole['size']}G"
+    with patch.object(devices, "run_checked", return_value=json.dumps({"blockdevices": list(disks.values())})):
         return devices.list_drives(a)
+
+
+def disk_usage_tool(world, n, a):
+    """Free space as df reports it and folder sizes as du reports them, behind the production disk_usage."""
+    block, mebibyte, gibibyte = 4096, 1024 ** 2, 1024 ** 3
+    mounts = mount_points(world.state)
+    # mount point: partition, bytes in all, bytes in use
+    mounted = {mounts[partition]: (partition, size * gibibyte, used * gibibyte)
+               for _, _, partition, size, _, _, _, used in DRIVES if mounts[partition]}
+
+    class Located(str):
+        """A fixture path that can say, as the handler asks, whether it is a folder."""
+
+        def is_dir(self):
+            return world.is_directory(self)
+
+    def located(arguments, name="path"):
+        if not str(arguments.get(name) or "").strip():
+            raise ToolFailure(f"'{name}' is required and must be a path")
+        return Located(arguments[name])
+
+    def taken(path):
+        """The bytes du counts for a file or folder: whole blocks, and nothing that lies on another partition."""
+        if path in mounted:
+            return mounted[path][2]  # A whole partition: what df calls used, files the fixture lacks included.
+        if not world.is_directory(path):
+            content = world.state.get("file." + path)
+            size = len(content.encode()) if content else FILE_SIZES_MIB.get(path, 1) * mebibyte
+            return -(-size // block) * block
+        inside = (posixpath.join(path, name) for name in world.directory_entries(path))
+        return block + sum(taken(child) for child in inside if child not in mounted)
+
+    def run(command, timeout=5.0):
+        path = command[-1]
+        if not world.exists(path):
+            missing = f"df: {path}" if command[0] == "df" else f"du: cannot access '{path}'"
+            return {"ok": False, "returncode": 1, "stdout": "", "stderr": missing + ": No such file or directory\n"}
+        if command[0] == "df":
+            # The partition mounted nearest above the path holds it; "/" is above everything.
+            mount = max((point for point in mounted if (path + "/").startswith(point.rstrip("/") + "/")), key=len)
+            partition, size, used = mounted[mount]
+            row = f"{partition} {size} {used} {size - used} {round(100 * used / size)}% {mount}"
+            listing = "Filesystem 1-blocks Used Available Capacity Mounted on\n" + row + "\n"
+        else:
+            folders = [child for name in world.directory_entries(path)
+                       if world.is_directory(child := posixpath.join(path, name)) and child not in mounted]
+            listing = "".join(f"{taken(folder)}\t{folder}\n" for folder in [*folders, path])
+        return {"ok": True, "returncode": 0, "stdout": listing, "stderr": ""}
+
+    with patch.object(observe, "_path_argument", side_effect=located), \
+            patch.object(observe.desktop_context, "run_command", side_effect=run):
+        return observe.disk_usage(a)
 
 
 def temperature_report(world, n, a):
@@ -543,6 +601,7 @@ BACKED = {
     **dict.fromkeys(("keyboard_layouts", "set_keyboard_layout"), keyboard_tool),
     **dict.fromkeys(("input_devices", "set_input_device"), input_tool),
     "list_drives": drive_list,
+    "disk_usage": disk_usage_tool,
     "temperatures": temperature_report,
     "printers": printer_report,
     "firmware_updates": firmware_report,

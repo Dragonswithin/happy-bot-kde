@@ -390,6 +390,7 @@ class ReadbackTests(unittest.TestCase):
         self.assertIn("atlas-preview failed — build", w.call("find_window_with_text", {"text": "atlas"}))
         self.assertEqual(w.verify("Opened it: the build window is showing."), [])
         self.assertEqual(w.call("read_journal", {"contains": "atlas", "lines": 20}), "No matching journal entries.")
+        self.assertEqual(world("files.recent").call("recent_files", {"contains": ".ora"}), "No recently used file matches.")
         w = world("notifications.button")
         w.call("open_notification", {"id": "n12", "button": "retry"})
         self.assertNotIn("large-map.tif skipped —", w.call("list_windows", {}))  # A button opens no window.
@@ -579,6 +580,51 @@ class ReadbackTests(unittest.TestCase):
             self.assertIn("+" + line, changes)
         self.assertEqual(w.verify("The margin becomes 12."), [])
         self.assertFalse(w.writes)
+
+    def test_free_space_and_the_drive_list_describe_the_same_partitions(self):
+        w = world("files.disk-location")
+        inbox = {"path": "/fixture/Inbox", "scope": "filesystem"}
+        self.assertEqual(w.call("disk_usage", inbox),
+                         "Filesystem /dev/vdb2 mounted at /fixture: 87.0 GiB available, 73.0 GiB used, 160.0 GiB total.")
+        self.assertEqual(w.verify("It is on /dev/vdb2, mounted at /fixture."), [])
+        listed = [re.match(r"(\S+)  (.*?)  (\d+)G  \S+  transport: \S+  (?:mounted at (\S+))?", line).groups()
+                  for line in w.call("list_drives", {}).splitlines()]
+        mounted = {mount: (device, int(size)) for device, _, size, mount in listed if mount}
+        self.assertEqual(sorted(mounted), ["/", "/fixture", "/media/SeedKey", "/media/Vault"])
+        for mount, (device, size) in mounted.items():
+            answer = w.call("disk_usage", {"path": mount, "scope": "filesystem"})
+            self.assertTrue(answer.startswith(f"Filesystem {device} mounted at {mount}: "), answer)
+            self.assertTrue(answer.endswith(f" used, {size}.0 GiB total."), answer)
+        # A disk is as large as its partitions together, so no partition is listed twice over.
+        for disk in ("/dev/vda", "/dev/vdb", "/dev/sdb", "/dev/sdc", "/dev/mmcblk0"):
+            sizes = {device: int(size) for device, _, size, _ in listed if device.startswith(disk)}
+            self.assertEqual(sizes.pop(disk), sum(sizes.values()), disk)
+        # A path that is not there is on no partition, and df says so.
+        self.refused(w, "disk_usage", {"path": "/fixture/Nowhere", "scope": "filesystem"},
+                     "^df: /fixture/Nowhere: No such file or directory$")
+        self.refused(w, "disk_usage", {"path": "/media/Courier", "scope": "filesystem"}, "^df: /media/Courier: No such file")
+        w.call("drive_action", {"drive": "Courier", "action": "mount"})
+        self.assertIn("Filesystem /dev/sdb1 mounted at /media/Courier: 52.0 GiB available",
+                      w.call("disk_usage", {"path": "/media/Courier", "scope": "filesystem"}))
+        w = world("system.drive-free")
+        vault = w.call("disk_usage", {"path": "/media/Vault", "scope": "filesystem"})
+        self.assertEqual(vault, "Filesystem /dev/vdb4 mounted at /media/Vault: 273.0 GiB available, 67.0 GiB used, "
+                                "340.0 GiB total.")
+        for answer, accepted in (("273.0 GiB are free.", True), ("About 273 GiB.", True), ("It is 273.", True),
+                                 ("273.5 GiB", False), ("2730 GiB", False), ("67.0 GiB", False)):
+            self.assertEqual(w.verify(answer) == [], accepted, answer)
+
+    def test_folder_sizes_are_the_default_scope_and_agree_with_the_free_space_report(self):
+        w = world("files.disk-location")
+        sizes = w.call("disk_usage", {"path": "/fixture"}).splitlines()
+        self.assertEqual(sizes[:2], ["   73.0 GB  /fixture  (whole folder)", "  215.0 MB  /fixture/Scans"])
+        self.assertEqual(w.call("disk_usage", {"path": "/fixture/Scans", "scope": "folder"}),
+                         "  215.0 MB  /fixture/Scans  (whole folder)")
+        # Folder sizes do not say which partition holds the folder, so they do not answer the question.
+        self.assertTrue(w.verify("It is on /dev/vdb2."))
+        self.assertNotIn("/media/Vault", w.call("disk_usage", {"path": "/"}))  # du stays on one partition.
+        self.refused(w, "disk_usage", {"path": "/fixture/project/brief.txt"}, "/fixture/project/brief.txt is not a folder")
+        self.refused(w, "disk_usage", {"path": "/fixture/Nowhere"}, "/fixture/Nowhere is not a folder")
 
     def test_mounted_drive_has_a_folder_and_an_ejected_one_does_not(self):
         w = world("system.mount")
