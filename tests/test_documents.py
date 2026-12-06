@@ -117,6 +117,31 @@ class DocumentTests(unittest.TestCase):
         with self.assertRaisesRegex(ToolFailure, "'rotate'"):
             documents.edit_images({"paths": [str(picture)], "rotate": 45})
 
+    def test_the_schema_tells_the_model_which_way_a_rotation_turns(self) -> None:
+        # "Rotate clockwise by 90 degrees" was once sent as 270, which turns the picture the other way.
+        tool = next(tool for tool in documents.document_tools() if tool.name == "edit_images")
+        rotate = tool.parameters["properties"]["rotate"]
+        self.assertIn("clockwise", rotate["description"])
+        self.assertEqual(rotate["enum"], [90, 180, 270, -90])
+
+    @unittest.skipUnless(shutil.which("magick"), "ImageMagick is not installed")
+    def test_a_positive_rotation_turns_the_picture_to_the_right(self) -> None:
+        picture = self.root / "flag.png"
+        # Red on the left, blue on the right. Turned a quarter to the right, red is at the top.
+        subprocess.run(["magick", "-size", "1x1", "xc:red", "xc:blue", "+append", str(picture)], check=True)
+
+        def top_pixel(degrees: int) -> str:
+            documents.edit_images({"paths": [str(picture)], "rotate": degrees})
+            edited = self.root / "flag-edited.png"
+            colour = subprocess.run(["magick", str(edited), "-format", "%[fx:p{0,0}.r],%[fx:p{0,0}.b]", "info:"],
+                                    capture_output=True, text=True).stdout.strip()
+            edited.unlink()
+            return {"1,0": "red", "0,1": "blue"}.get(colour, colour)
+
+        self.assertEqual(top_pixel(90), "red")
+        self.assertEqual(top_pixel(270), "blue")
+        self.assertEqual(top_pixel(-90), "blue")
+
     @unittest.skipUnless(shutil.which("magick") and shutil.which("pdfunite") and shutil.which("pdfseparate"),
                          "ImageMagick or poppler is not installed")
     def test_pdf_merge_and_page_extraction(self) -> None:

@@ -471,7 +471,10 @@ def document_tools() -> list[Tool]:
              RISK_CHANGE, convert_file, summarize=lambda a: f"Convert {a.get('path', '?')} to {a.get('to', '?')}"),
         Tool("edit_images", "Resize, rotate or remove the hidden metadata (location, camera) of pictures, saving "
              "edited copies.", object_schema({"paths": paths, "resize": {"type": "string", "description": "50% or "
-                                               "1920x or 800x600"}, "rotate": {"type": "integer"},
+                                               "1920x or 800x600"},
+                                              "rotate": {"type": "integer", "enum": [90, 180, 270, -90],
+                                                         "description": "Degrees clockwise: 90 turns the picture "
+                                                         "to the right, -90 or 270 to the left, 180 upside down"},
                                               "strip_metadata": {"type": "boolean"}}, ["paths"]),
              RISK_CHANGE, edit_images, summarize=lambda a: f"Edit {len(a.get('paths') or [])} picture(s)"),
         Tool("pdf_pages", "Merge PDFs into one, or save some pages of a PDF as a new PDF.",
