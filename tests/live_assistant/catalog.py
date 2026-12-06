@@ -3,6 +3,10 @@
 Each row in the domain tables has an id, tool names, a user request and its independently checked
 outcome. A read outcome is a regex (separate required expressions with &&). A change outcome is a
 JSON object containing the expected changes to desktop state. A slash separates alternative valid tool paths. Unmentioned state must be preserved.
+
+Every case is asked three ways: as written, with one typo (misspell), and as a conversation. The
+conversation is the row's own turns when it has several (>>), else the hand-written turns in
+catalog_conversations.py, else the request reworded as one polite turn (conversational).
 """
 
 import json
@@ -72,9 +76,9 @@ def conversational(prompt, area):
     # Give imperative requests a conversational form; handle questions grammatically.
     if prompt.endswith("?"):
         return ("I could use your help here. " + prompt,)
-    if " so " in prompt:
-        command, reason = prompt.rstrip(".").split(" so ", 1)
-        return (f"I need this so {reason}.", command + ".")
+    # A request is never split into a bare reason and a command here: "I need this so I can find it." as an
+    # opening turn names nothing, and a model then acts on a guess. Two-turn conversations are written by
+    # hand in catalog_conversations.py, where the first turn can say what the second one refers to.
     first = prompt[0].lower() + prompt[1:].rstrip(".")
     if first.split()[0] in {
         "bring",

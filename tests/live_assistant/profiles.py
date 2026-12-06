@@ -134,15 +134,25 @@ def tidy(value):
     return posixpath.normpath(text) if text.startswith("/") else value
 
 
+# State keys that hold a message the user dictated for a person to read: a mail body, a text message, a
+# reply to a phone notification, the words of a ping.
+DICTATED_MESSAGE = re.compile(r"(?:draft|sent)\.text|sms\.message|phone\..+\.(?:ping|reply\..+)")
+
+
 def matches(key, value, expected):
     if isinstance(expected, str) and expected.startswith("~"):
         return bool(re.search(expected[1:], str(value), re.I))
+    # "... with body Meet at noon." ends the request and perhaps the message: either reading sends the
+    # message that was asked for, so one closing full stop is not a difference. The words are still exact.
+    if DICTATED_MESSAGE.fullmatch(key) and isinstance(value, str) and isinstance(expected, str):
+        return value.removesuffix(".") == expected.removesuffix(".")
     if key.endswith(".keys") and isinstance(value, list) and isinstance(expected, list):
         return [normalized(item) for item in value] == [normalized(item) for item in expected]
     # KDE settings may be supplied as strings or typed scalar values.
     if key.startswith("kde."):
         return normalized(value) == normalized(expected)
-    # Text files, clipboard payloads, path capitalization, recipients and nested data are exact.
+    # Text files, clipboard payloads, text shared for pasting, titles, path capitalization, recipients and
+    # nested data are exact.
     return value == expected
 
 

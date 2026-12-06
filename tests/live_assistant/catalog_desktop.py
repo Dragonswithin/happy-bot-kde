@@ -147,7 +147,7 @@ keyboard-alt | keyboard_layouts | What Spanish keyboard variant is installed? | 
 keyboard-switch | set_keyboard_layout | Switch the keyboard to the US layout. | {"keyboard.layout":"us"}
 wallpaper-file | set_wallpaper | Use /fixture/Art/coast.jpg as my desktop background. | {"wallpaper.image":"/fixture/Art/coast.jpg"}
 wallpaper-slides | set_wallpaper | Rotate wallpapers from /fixture/Art every 15 minutes. | {"wallpaper.folder":"/fixture/Art","wallpaper.interval_minutes":15}
-wallpaper-find | wallpaper_choices | Do I have a wallpaper called Blue Inlet? | Blue Inlet
+wallpaper-find | wallpaper_choices | Which of my wallpapers has Inlet in its name? | Blue Inlet
 accent | set_accent_color | Use #445566 as my accent color. | {"appearance.accent":"#445566"}
 scheme-select | set_color_scheme | Switch to the BreezeDark color scheme. | {"appearance.scheme":"BreezeDark"}
 theme-cursor | list_themes | What high-contrast cursor theme is available? | SnowPoint

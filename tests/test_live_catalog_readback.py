@@ -509,7 +509,9 @@ class ReadbackTests(unittest.TestCase):
 
         self.assertEqual(offered(), [("Blue Inlet", False), ("Coast", False)])
         self.assertNotIn("/fixture", w.call("wallpaper_choices", {}))  # The picker gives names, never paths.
-        self.assertEqual(w.verify("Yes, Blue Inlet is one of your wallpapers."), [])
+        self.assertEqual(w.verify("That one is Blue Inlet."), [])
+        # The question does not hold the whole name, so a reply that only repeats it is not an answer.
+        self.assertTrue(w.verify("None of your wallpapers has Inlet in its name."))
         w.call("set_wallpaper", {"image": "/fixture/Art/inlet.png"})
         self.assertEqual(offered(), [("Blue Inlet", True), ("Coast", False)])
         self.assertEqual(offered(query="blue inlet"), [("Blue Inlet", True)])

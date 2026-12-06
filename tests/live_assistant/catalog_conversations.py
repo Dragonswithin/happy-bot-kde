@@ -1,4 +1,6 @@
-"""Conversations that rely on an earlier entity, refinement or explicit correction."""
+"""Conversations that rely on an earlier entity, refinement or explicit correction, or that open with the
+user's reason for the request. catalog.py uses these turns in place of a generated one-turn rewording.
+"""
 
 DIALOGUES = {
     "windows.focus": ("I'm working with the Budget spreadsheet.", "Bring that window to the front."),
@@ -9,6 +11,7 @@ DIALOGUES = {
         "Switch me to the one for presentations.",
     ),
     "windows.layout-members": ("Which layouts have I saved?", "What apps are in Focus?"),
+    "windows.show-desktop": ("I want to look at my wallpaper for a moment.", "Show the desktop."),
     "windows.panel-thickness": ("Which panel is along the bottom?", "Make that one 56 pixels thick."),
     "gui.dialog-error": ("I'm stuck in the Export window.", "What's the error in that dialog?"),
     "gui.fill-filename": ("Look at the filename field in Export.", "Change that field to budget.pdf."),
@@ -52,6 +55,7 @@ DIALOGUES = {
         "Find the pass in my Seabird booking.",
         "What's the gate printed on that attachment?",
     ),
+    "phone.ring": ("I can't find my Alder Phone anywhere.", "Make it ring."),
     "phone.share-file": ("I need my ticket on Alder Phone.", "Send /fixture/Scans/ticket.pdf there."),
     "phone.notice-code": ("Read the alerts from my phone.", "What's the code from the courier?"),
     "notifications.file": ("Look at my backup notification.", "Which file did it skip?"),

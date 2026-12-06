@@ -328,6 +328,29 @@ class CatalogTests(unittest.TestCase):
             w.call("set_reminder", args)
             self.assertTrue(w.verify("Set the reminder."))
 
+    def test_a_dictated_message_may_keep_the_full_stop_that_closes_the_request(self):
+        mail = {"to": ["mira@example.test"], "subject": "Pottery"}
+        for body, accepted in (("Meet at noon.", True), ("Meet at noon", True), ("Meet at noon..", False),
+                               ("Meet at noon today.", False), ("meet at noon.", False)):
+            w = world("schedule.mail-draft")
+            w.call("draft_mail", {**mail, "text": body})
+            self.assertEqual(w.verify("Saved the draft.") == [], accepted, body)
+        for case, tool, args in (
+                ("schedule.mail-send", "send_mail",
+                 {"to": ["hello@cedar.example"], "subject": "Pickup", "text": "I will collect today."}),
+                ("phone.sms", "send_sms", {"phone_number": "+12025550143", "message": "Meet by the fountain."}),
+                ("phone.ping", "ping_device", {"device": "Alder", "message": "Signal check."})):
+            w = world(case)
+            w.call(tool, args)
+            self.assertEqual(w.verify("Sent."), [], case)
+        # Text shared for pasting and a task's title are not sentences: there the full stop is a difference.
+        for case, tool, args in (
+                ("phone.share-text", "send_to_device", {"device": "Alder", "text": "Blue loading door."}),
+                ("schedule.todo-urgent", "add_todo", {"text": "Repair gate.", "priority": "high"})):
+            w = world(case)
+            w.call(tool, args)
+            self.assertTrue(w.verify("Done."), case)
+
     def test_coverage_and_forms(self):
         report = audit(CATALOG.values())
         self.assertFalse(report["errors"])
@@ -340,6 +363,10 @@ class CatalogTests(unittest.TestCase):
         for c in CATALOG.values():
             with self.subTest(c=c.id):
                 self.assertNotEqual(c.typo, c.prompt)
+                # Several turns are either the catalog's own or written by hand. A generated variant is one turn
+                # that holds the whole request, never an opening turn that refers to nothing.
+                if len(c.conversation) > 1 and c.id not in DIALOGUES:
+                    self.assertEqual(" ".join(c.conversation), c.prompt)
                 expected = expectations()[c.id]
                 self.assertTrue(expected.changes or expected.patterns)
                 self.assertTrue(world(c.id).verify("All done."))
