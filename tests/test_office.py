@@ -106,6 +106,20 @@ class FileTest(FolderCase):
                 office_files.write_xlsx(self.folder / "bad.xlsx", "S", rows, chart)
         self.assertEqual(list(self.folder.iterdir()), [])
 
+    def test_a_folder_that_cannot_be_written_is_the_tools_own_refusal(self):
+        # The writers let the system's error out; the model then read "The tool failed unexpectedly".
+        denied = PermissionError(13, "Permission denied")
+        calls = {"create_document": {"title": "Mooring", "text": "Tie the stern line", "folder": str(self.folder)},
+                 "create_spreadsheet": {"title": "Seeds", "rows": [["Variety"], ["Pea"]], "folder": str(self.folder)},
+                 "create_presentation": {"title": "Harbors", "slides": [{"title": "East Pier"}], "folder": str(self.folder)}}
+        with mock.patch.object(office_files, "save_zip", side_effect=denied), \
+                mock.patch.object(office_slides, "save_zip", side_effect=denied), \
+                mock.patch.object(office_tools, "_suite", return_value=""):
+            for name, arguments in calls.items():
+                with self.subTest(tool=name), self.assertRaisesRegex(ToolFailure, "could not write .*: Permission denied"):
+                    getattr(office_tools, name)({**arguments, "open": False})
+        self.assertEqual(list(self.folder.iterdir()), [])
+
     def test_a_document_and_a_presentation_are_well_formed(self):
         office_files.write_docx(self.folder / "d.docx", "# Title\n\nSome **bold** <text> & *more*.\n\n- one\n1. two\n\n"
                                 "| A | B |\n|---|---|\n| 1 | 2 |\n")

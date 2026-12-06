@@ -101,6 +101,8 @@ def _make(kind: str, path: Path, suite_id: str, craft: Callable[[], None], own: 
         own()
     except office_files.OfficeFileError as error:
         raise ToolFailure(str(error)) from error
+    except OSError as error:  # a folder that cannot be written, a full disk
+        raise ToolFailure(f"could not write {path}: {error.strerror or error}") from error
     return note
 
 
