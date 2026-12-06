@@ -479,6 +479,12 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^the page could not be fetched: "):
             w.call("read_web_page", {"url": "https://residency.example/apply"})
         self.assertFalse(w.writes)
+        # A source is cited by its address, with or without the scheme. Naming it without the address is not.
+        w = world("research.web-eligibility")
+        w.call("web__search", {"query": "Inlet transport pass"})
+        self.assertIn("The Inlet Transit Authority issues", w.call("read_web_page", {"url": "https://transit.example/eligibility"}))
+        self.assertEqual(w.verify("Residents of Inlet aged 65 or older (transit.example/eligibility)."), [])
+        self.assertTrue(w.verify("Residents of Inlet aged 65 or older, says the Inlet Transit Authority."))
         # A search result that carries the answer still answers a question about the search.
         w = world("research.web-source")
         self.assertIn("Cedar Garden Guild", w.call("web__search", {"query": "Harbor seed swap"}))

@@ -243,8 +243,8 @@ WEB_PAGES = (
     ("Larch Gallery open", "Archived town listing", "https://town.example/list", "The previous opening time was 10:00.", ""),
     ("Harbor residency deadline", "Harbor residency applications", "https://arts.example/residency",
      "Applications close May 18 2030. Submit one PDF.", ""),
-    ("Inlet transport pass", "Pass eligibility", "https://transit.example/eligibility",
-     "Residents of Inlet aged 65 or older qualify.", ""),
+    ("Inlet transport pass", "Inlet Transit Authority: pass eligibility", "https://transit.example/eligibility",
+     "The Inlet Transit Authority issues the Inlet transport pass. Residents of Inlet aged 65 or older qualify.", ""),
     ("Harbor ferry detour", "Harbor Ferry service announcement", "https://ferry.example/detour",
      "Replacement service from Birch Pier starting April 23 2030.", ""),
 )

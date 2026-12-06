@@ -206,6 +206,34 @@ class EquivalenceTests(unittest.TestCase):
             self.same("apps.menu-refresh", ("refresh_app_menu", {"name": name}))
         self.assertIn("Refused: No launcher entry", graded("apps.menu-refresh", ("refresh_app_menu", {"name": "Krita"}))[0])
 
+    def test_another_tool_that_leaves_the_same_file_is_the_same_request(self):
+        draft, backup = "/fixture/Inbox/draft.md", "/fixture/Out/backup.md"
+        brief, status = "/fixture/project/brief.txt", "/fixture/Out/status.txt"
+        text = world("files.edit").call("read_text_file", {"path": brief})
+        edited = text.replace("North staircase", "South staircase")
+        # A copy made by reading and writing, an edit made by writing the whole file, a line added by an edit.
+        self.same("files.copy", ("read_text_file", {"path": draft}),
+                  ("write_text_file", {"path": backup, "content": "Draft 33", "mode": "create"}))
+        self.same("files.edit", ("read_text_file", {"path": brief}),
+                  ("write_text_file", {"path": brief, "content": edited, "mode": "replace"}))
+        self.same("files.append", ("read_text_file", {"path": status}),
+                  ("edit_text_file", {"path": status, "old_text": "Ready\n", "new_text": "Ready\nPacked\n"}))
+        # The file must hold what the plain tool would have left, and must have been read first.
+        self.different("files.copy", ("read_text_file", {"path": draft}),
+                       ("write_text_file", {"path": backup, "content": "Draft 34", "mode": "create"}))
+        self.different("files.copy", ("write_text_file", {"path": backup, "content": "Draft 33", "mode": "create"}))
+        self.different("files.edit", ("read_text_file", {"path": brief}),
+                       ("write_text_file", {"path": brief, "content": "South staircase", "mode": "replace"}))
+        self.different("files.append", ("read_text_file", {"path": status}),
+                       ("edit_text_file", {"path": status, "old_text": "Ready\n", "new_text": "Packed\n"}))
+        # A playlist is a text file of track paths, however it is written.
+        tracks = ["/tmp/home/Music/River Coil/Harbor Lights/Glass Harbor.flac",
+                  "/tmp/home/Music/River Coil/Harbor Lights/Western Pier.flac"]
+        playlist = {"path": "/tmp/home/Music/Playlists/Night ride.m3u", "mode": "create"}
+        look = ("list_directory", {"path": "/tmp/home/Music/River Coil/Harbor Lights"})
+        self.same("apps.playlist", look, ("write_text_file", {**playlist, "content": "#EXTM3U\n" + "\n".join(tracks) + "\n"}))
+        self.different("apps.playlist", look, ("write_text_file", {**playlist, "content": "#EXTM3U\n" + tracks[0] + "\n"}))
+
     def test_command_that_changes_folder_first_runs_in_that_folder(self):
         self.same("shell.terminal-visible", ("run_in_terminal", {"command": "cd /fixture/project && git status"}))
         self.same("shell.terminal-visible", ("run_in_terminal", {"command": "git -C /fixture/project status"}))

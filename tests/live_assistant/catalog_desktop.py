@@ -177,7 +177,7 @@ TABLES["apps"] += r"""
 menu-refresh | refresh_app_menu | Refresh the application menu for Inkscape. | {"apps.menu_refreshed":"Inkscape"}
 sandbox-permission | set_flatpak_permission | Let org.kde.krita access the network by adding --share=network. | {"flatpak.org.kde.krita.permission":"--share=network"}
 music-start | play_music | Play the album Early Soundings from my local music library. | {"media.Elisa.queue":["Beacon Trio/Early Soundings/01 Morning Tide.flac","Beacon Trio/Early Soundings/02 Sea Glass.flac"],"media.Elisa.position_seconds":0,"media.Elisa.action":"play"}
-playlist | make_playlist | Make a playlist called Night ride from tracks matching River Coil. | {"file./tmp/home/Music/Playlists/Night ride.m3u":"#EXTM3U\n/tmp/home/Music/River Coil/Harbor Lights/Glass Harbor.flac\n/tmp/home/Music/River Coil/Harbor Lights/Western Pier.flac\n"}
+playlist | make_playlist / list_directory write_text_file | Make a playlist called Night ride from tracks matching River Coil. | {"file./tmp/home/Music/Playlists/Night ride.m3u":"#EXTM3U\n/tmp/home/Music/River Coil/Harbor Lights/Glass Harbor.flac\n/tmp/home/Music/River Coil/Harbor Lights/Western Pier.flac\n"}
 media-download | download_media | Download just the audio from https://media.example/lecture. | {"download.url":"https://media.example/lecture","download.audio_only":true}
 """
 TABLES["system"] += r"""

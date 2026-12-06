@@ -2,7 +2,9 @@
 
 Candidate gestures are supplied by hand, independently of the grade definitions. Each scenario must
 have a path through the stock tool schemas and the fixture's real state machine to an acceptable
-outcome. This catches unsatisfiable fixtures before spending GPU time on a local model.
+outcome. This catches unsatisfiable fixtures before spending GPU time on a local model. Where a scenario
+accepts several routes, one of them reaching the outcome is enough here; that an accepted route passes
+and a different request fails is tested per rule in test_live_catalog_equivalence.py.
 """
 
 import copy
@@ -15,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
-from live_assistant.catalog import cases
+from live_assistant.catalog import cases, expectations
 from live_assistant.profiles import World
 from live_assistant.profiles_data import FILTERED, ROWS, SNAPSHOTS
 
@@ -356,15 +358,19 @@ class ReachabilityTests(unittest.TestCase):
         }
         for case in catalog:
             with self.subTest(case=case.id):
-                candidates = [options[tool] for tool in case.tools]
-                self.assertTrue(all(candidates), "No reference input for one or more tools")
+                self.assertTrue(all(options[tool] for tool in case.tools), "No reference input for one or more tools")
+                # A scenario may accept several routes. Each is tried by itself, since a route that changes
+                # something cannot share a desktop with another route to the same change, and then all the
+                # tools together, which is how a scenario with one route has always been tried.
+                routes = [*expectations()[case.id].routes, case.tools]
                 errors = []
-                for sequence in itertools.product(*candidates):
+                for tools, sequence in ((tools, sequence) for tools in routes
+                                        for sequence in itertools.product(*(options[tool] for tool in tools))):
                     world = World(case, 15)
                     try:
                         observations = [
                             world.call(tool, copy.deepcopy(args))
-                            for tool, steps in zip(case.tools, sequence)
+                            for tool, steps in zip(tools, sequence)
                             for args in steps
                         ]
                         answer = (

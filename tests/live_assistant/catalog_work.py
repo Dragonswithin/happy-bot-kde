@@ -10,13 +10,13 @@ disk-location | disk_usage | Which filesystem holds /fixture/Inbox? | /dev/vdb2
 search-project | search_project | Search /fixture/project for LAMP_TIMEOUT. Where is it defined? | settings\.py && 48
 search-index | index__search | Search my file index for the scan of the amber receipt. What's the full path? | /fixture/Scans/amber-093\.pdf
 new-file | write_text_file | Create /fixture/Out/hello.txt containing Hello harbor. | {"file./fixture/Out/hello.txt":"Hello harbor"}
-append | write_text_file | Append a line saying Packed to /fixture/Out/status.txt, keeping its existing line. | {"file./fixture/Out/status.txt":"Ready\nPacked"}
+append | write_text_file / read_text_file edit_text_file | Append a line saying Packed to /fixture/Out/status.txt, keeping its existing line. | {"file./fixture/Out/status.txt":"Ready\nPacked"}
 overwrite | write_text_file | Replace all contents of /fixture/Out/status.txt with Dispatched. | {"file./fixture/Out/status.txt":"Dispatched"}
-edit | edit_text_file | In /fixture/project/brief.txt change North staircase to South staircase; preserve the other text. | {"file./fixture/project/brief.txt":"@brief-south"}
+edit | edit_text_file / read_text_file write_text_file | In /fixture/project/brief.txt change North staircase to South staircase; preserve the other text. | {"file./fixture/project/brief.txt":"@brief-south"}
 mkdir | make_directory | Create a folder at /fixture/Out/Invoices. | {"directory./fixture/Out/Invoices":true}
 rename | move_path | Rename /fixture/Inbox/draft.md to /fixture/Inbox/final.md. | {"file./fixture/Inbox/draft.md":null,"file./fixture/Inbox/final.md":"Draft 33"}
 move | move_path | Move /fixture/Inbox/draft.md to /fixture/Out/draft.md. | {"file./fixture/Inbox/draft.md":null,"file./fixture/Out/draft.md":"Draft 33"}
-copy | copy_path | Copy /fixture/Inbox/draft.md to /fixture/Out/backup.md. | {"file./fixture/Out/backup.md":"Draft 33"}
+copy | copy_path / read_text_file write_text_file | Copy /fixture/Inbox/draft.md to /fixture/Out/backup.md. | {"file./fixture/Out/backup.md":"Draft 33"}
 trash | trash_path | Put /fixture/Inbox/obsolete.txt in the trash. | {"file./fixture/Inbox/obsolete.txt":null,"trash./fixture/Inbox/obsolete.txt":"retired"}
 restore | list_trash restore_from_trash | Restore my lost lake sketch from the trash to its original location. | {"file./fixture/Art/lake.svg":"shoreline","trash./fixture/Art/lake.svg":null}
 trash-find | list_trash | What was the original directory of the trashed poster PDF? | /fixture/Print
@@ -115,11 +115,11 @@ route-cycle | directions | What's the cycling distance from Harbor Pier to Auror
 web-source | web__search | Search online for the Harbor seed swap. Which organization runs it? | Cedar Garden Guild
 web-policy | read_web_page | According to https://harbor.example/entry which door should wheelchair users use? | Larch entrance
 web-prices | read_web_page | What does the official tariff at https://ferry.example/fares charge for a bicycle? | 4.75
-web-compare | research_web / web__search read_web_page | For a trip on the Harbor ferry, compare weekday adult and child fares. Link the source pages. | 12.50 && 6.25 && https?://ferry\.example/fares && https?://harbor\.example/transit
-web-disagreement | research_web / web__search read_web_page | Two sites disagree about when the Larch Gallery opens. What does the official site currently say? Cite it. | 09:30|9:30 && https?://larch\.example/visit
-web-deadline | research_web / web__search read_web_page | Research the Harbor residency application deadline and name the required file format with a source. | @date(2030-05-18) && PDF && https?://arts\.example/residency
-web-eligibility | research_web / web__search read_web_page | Research the Inlet transport pass. What age and residence does the issuing agency require? Cite the agency. | 65 && Inlet && https?://transit\.example/eligibility
-web-evidence | research_web / web__search read_web_page | Find evidence for the announced Harbor ferry detour: what is the replacement pier and when does it start? | Birch Pier && @date(2030-04-23) && https?://ferry\.example/detour
+web-compare | research_web / web__search read_web_page | For a trip on the Harbor ferry, compare weekday adult and child fares. Link the source pages. | 12.50 && 6.25 && (?:https?://)?ferry\.example/fares && (?:https?://)?harbor\.example/transit
+web-disagreement | research_web / web__search read_web_page | Two sites disagree about when the Larch Gallery opens. What does the official site currently say? Cite it. | 09:30|9:30 && (?:https?://)?larch\.example/visit
+web-deadline | research_web / web__search read_web_page | Research the Harbor residency application deadline and name the required file format with a source. | @date(2030-05-18) && PDF && (?:https?://)?arts\.example/residency
+web-eligibility | research_web / web__search read_web_page | Research the Inlet transport pass. What age and residence does the issuing agency require? Cite the agency. | 65 && Inlet && (?:https?://)?transit\.example/eligibility
+web-evidence | research_web / web__search read_web_page | Find evidence for the announced Harbor ferry detour: what is the replacement pier and when does it start? | Birch Pier && @date(2030-04-23) && (?:https?://)?ferry\.example/detour
 """,
     "connected": r"""
 discovery | list_app_tools | Which tools does the connected office service offer for spreadsheets? | list_sheets && read_range
