@@ -42,6 +42,12 @@ Event stream, in addition to the agent loop's events (see ``agent_loop``):
   "warnings": [...]}``. The client sends ``conversation_id`` with follow-ups.
 - an ``error`` event with ``code`` ``not_configured`` when no model is set
   up, or ``busy`` when this conversation already has a turn running.
+- an ``error`` from a model names it (``model``). When Happy Bot's own
+  engine got stuck (``local_chat.serves`` and ``local_chat.stuck``), the
+  event says so in plain words (``STUCK_ENGINE``), carries ``code``
+  ``local_engine_stuck`` and keeps the engine's own words in ``detail``; the
+  panel's card offers a button that restarts the engine. Happy Bot does not
+  restart it by itself.
 
 Every tool is offered. A ``PermissionGate`` built from the
 ``approval_policy`` setting and the server's ``ApprovalBroker`` decides, per
@@ -278,7 +284,13 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         server.conversations.begin_turn(conversation, message)
         server.state.update(status="thinking", last_error="")
 
+        from . import local_chat
+        own_engine = {name for name, model, _ in chain if local_chat.serves(server.unit_dir, model["base_url"])}
+
         def emit(event: dict[str, Any]) -> None:
+            if (event["type"] == "error" and event.get("model") in own_engine
+                    and local_chat.stuck(event.get("message", ""))):
+                event = {**event, "code": "local_engine_stuck", "message": STUCK_ENGINE, "detail": event["message"]}
             conversation.record(event)
             try:
                 deliver(event)
@@ -347,6 +359,9 @@ def model_busy(base_url: str) -> bool:
 
 
 HAND_OVER_STEPS = 4
+# What the chat says when Happy Bot's own engine got stuck (module docstring). The panel adds the restart button.
+STUCK_ENGINE = ("Happy Bot's local model got stuck and stopped in the middle of the reply. Restart it, then send "
+                "your request again.")
 
 
 def _usable(settings: dict[str, Any], names: list[str]) -> tuple[list[tuple[str, dict[str, Any], Any]], list[str]]:
@@ -653,9 +668,11 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
     held: list[dict[str, Any]] = []
 
     def guarded(event: dict[str, Any]) -> None:
-        if event["type"] == "error" and (hand_over or (hold_first_error and not progressed[0])):
-            held.append(event)
-            return
+        if event["type"] == "error":
+            event = {**event, "model": name}  # which model failed: stream_ask explains Happy Bot's own engine
+            if hand_over or (hold_first_error and not progressed[0]):
+                held.append(event)
+                return
         if event["type"] in ("thinking", "text_delta", "tool_call") and event.get("origin") != "application":
             progressed[0] = True
         if event["type"] == "context_usage":

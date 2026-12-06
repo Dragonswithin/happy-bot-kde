@@ -72,6 +72,11 @@ import QtQuick
  *   step; any other answer leaves the card showing that outcome ("deny",
  *   "timeout", "cancelled"). `pendingApprovals` counts the waiting ones so
  *   the panel can draw attention.
+ * - kind "restart" is the error the daemon sends when Happy Bot's own local
+ *   model got stuck (code `local_engine_stuck`): `text` is its sentence,
+ *   `detail` the engine's own words. `restartLocalEngine` restarts the engine
+ *   when the card's button is pressed; `stage` follows it ("restarting",
+ *   "restarted", "failed" with the reason in `progress`).
  *
  * The daemon keeps the history; `conversationId` (from the stream's first
  * event) is sent with follow-ups and cleared by `newChat`.
@@ -408,6 +413,23 @@ Item {
                 session.entries.setProperty(index, "card", JSON.stringify(card));
             }
         }
+    }
+
+    /**
+     * Restarts Happy Bot's own chat engine from the "got stuck" card at `index`; the card's stage follows it.
+     * The daemon answers once the engine answers again, which can take half a minute.
+     */
+    function restartLocalEngine(index) {
+        const card = () => index < session.entries.count && session.entries.get(index).kind === "restart";
+        if (!card()) return;
+        session.entries.setProperty(index, "stage", "restarting");
+        request("POST", "/models/local-engine/restart", {}, function(data) {
+            if (card()) session.entries.setProperty(index, "stage", "restarted");
+        }, function(data) {
+            if (!card()) return;
+            session.entries.setProperty(index, "progress", data.error || i18n("The local model could not be restarted."));
+            session.entries.setProperty(index, "stage", "failed");
+        });
     }
 
     /** Sends the user's decision on a waiting action: "allow" or "deny". */
@@ -1346,7 +1368,12 @@ Item {
             break;
         case "error":
             if (session.activeStream) session.restoreFailedRequest();
-            // An error the user fixes in settings gets a button that opens them.
+            // An error the user fixes in settings gets a button that opens them; Happy Bot's own model that got
+            // stuck, one that restarts it (restartLocalEngine).
+            if (event.code === "local_engine_stuck") {
+                appendEntry("restart", event.message || i18n("The local model got stuck."), "", "", event.detail || "");
+                break;
+            }
             appendEntry(event.code === "not_configured" ? "setup" : "error", event.message || i18n("Request failed"));
             break;
         }

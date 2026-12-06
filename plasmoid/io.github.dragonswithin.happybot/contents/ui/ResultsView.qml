@@ -1463,6 +1463,7 @@ AssistantSurface {
                                 onApprovalAnswered: (approvalId, decision, remember) =>
                                     view.session.answerApproval(approvalId, decision, remember)
                                 onSettingsRequested: view.settingsRequested()
+                                onRestartRequested: view.session.restartLocalEngine(index)
                             }
                         }
                         Flow {

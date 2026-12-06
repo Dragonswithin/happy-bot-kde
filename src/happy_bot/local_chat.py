@@ -18,6 +18,12 @@ comparing). engine_tuning.py measures both. Setup sets the context
 size suggested for the model it just downloaded (local_engine.py ``plan``); the user changes them in a
 model's settings in the setup wizard (local_engine.py ``apply``, which calls ``write_engine``).
 
+When the engine gets stuck, ``stuck`` recognises its error and the chat explains it with a button that
+calls ``restart`` (ask_stream.py, model_routes.py ``POST /models/local-engine/restart``). Happy Bot never
+restarts it on its own (the maintainer's choice, 2026-12-06): a restart ends any other reply the engine is
+giving, so the user decides when. ``serves`` tells whether a configured model runs on this engine, the only
+one Happy Bot may restart.
+
 ``update_loop`` (a daemon thread, once a day) keeps Happy Bot's own engine on the reviewed release:
 ``stage_engine_update`` downloads and verifies ``VERSION`` when the unit still starts an older engine
 Happy Bot installed, then points the unit at it for the engine's next start, so a chat in progress is not
@@ -62,6 +68,13 @@ CONTEXT_WINDOW = 24576
 KEEP_ALIVE = ("5m", "1h", "-1", "0")
 _ENGINE_KEYS = ("OLLAMA_CONTEXT_LENGTH", "OLLAMA_KEEP_ALIVE", "OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE",
                 "LLAMA_ARG_THREADS", "OLLAMA_VULKAN", "OLLAMA_LLM_LIBRARY", "OLLAMA_IGPU_ENABLE")
+# Ollama ends a reply with "prediction aborted, token repeat limit reached" when the model keeps repeating
+# itself. On 2026-12-06 Happy Bot's own engine began ending every request that reused its cached prompt this
+# way, while a short new prompt still worked, until the model was loaded afresh. Once can be the model looping
+# by itself; either way a restart is the cure the user is offered.
+STUCK_SIGNS = ("token repeat limit",)
+# How long ``restart`` waits for the engine to answer again, in seconds.
+RESTART_SECONDS = 30
 # The GPU backends the engine can run on: "" is the build's own (ROCm in the AMD build, CUDA for NVIDIA),
 # "vulkan" Ollama's Vulkan backend, with integrated GPUs allowed (Ollama leaves them out under Vulkan).
 BACKENDS = ("", "vulkan")
@@ -314,6 +327,31 @@ def endpoint(unit_dir):
     path = _own_unit(unit_dir)
     port = user_timers.read_setting(path, "Environment").removeprefix("OLLAMA_HOST=127.0.0.1:") if path else ""
     return f"http://127.0.0.1:{port}" if port.isdigit() else None
+
+
+def serves(unit_dir, base_url):
+    """Whether a model at ``base_url`` (an API root, with or without ``/v1``) runs on Happy Bot's own engine."""
+    own = endpoint(unit_dir)
+    return bool(own) and base_url.rstrip("/").removesuffix("/v1") == own
+
+
+def stuck(message):
+    """Whether an error the engine reported says it got stuck (``STUCK_SIGNS``)."""
+    return any(sign in message.casefold() for sign in STUCK_SIGNS)
+
+
+def restart(unit_dir):
+    """Restart Happy Bot's own engine, which loads the model afresh, and wait until it answers again.
+
+    Raises ``SetupError`` when the engine was never set up, systemd refuses, or it does not answer within
+    ``RESTART_SECONDS``. A reply the engine is giving to another chat ends with the restart."""
+    if not _own_unit(unit_dir):
+        raise SetupError("Happy Bot's local chat engine is not set up.")
+    ok, message = user_timers.systemctl("restart", UNIT)
+    if not ok:
+        raise SetupError(f"Could not restart the local chat engine. {message}".strip())
+    if not answering(endpoint(unit_dir), RESTART_SECONDS):
+        raise SetupError("The local chat engine did not answer after the restart. Try again in a minute.")
 
 
 def write_engine(unit_dir, restart, **changes):

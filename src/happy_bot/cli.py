@@ -204,6 +204,10 @@ def stream_ask(message: str, conversation_id: str = "", dry_run: bool = False, n
                 print(event["text"], file=sys.stderr)
             elif kind == "error":
                 print(f"[error] {event['message']}", file=sys.stderr)
+                if event.get("detail"):
+                    print(f"[detail] {event['detail']}", file=sys.stderr)
+                if event.get("code") == "local_engine_stuck":
+                    print("[restart] systemctl --user restart happy-bot-local-chat.service", file=sys.stderr)
                 problems.append(event["message"])
                 status = 1
             elif kind == "done":

@@ -45,6 +45,13 @@ import org.kde.plasma.components as PlasmaComponents3
  *   After an answer the buttons give way to a one-line outcome.
  * - "error" and "setup": a red or blue card with a short headline and, for
  *   errors, the technical detail underneath; setup adds Open settings.
+ * - "restart": Happy Bot's own local model got stuck (the daemon's error
+ *   code `local_engine_stuck`). A red card with the daemon's sentence, the
+ *   engine's own words underneath (`detail`) and Restart local model, which
+ *   emits `restartRequested`. Its `stage` follows the restart the session
+ *   runs: "restarting", then "restarted" (the button goes, the card says to
+ *   send the request again) or "failed" (why, from `progress`; the button
+ *   stays, to try again).
  *
  * Actions are reported through signals; the entry holds no state.
  */
@@ -82,8 +89,9 @@ Item {
 
     readonly property int gutter: Kirigami.Units.iconSizes.small + Kirigami.Units.largeSpacing
     readonly property bool isCard: kind === "assistant" || kind === "approval" || kind === "error" || kind === "setup"
+        || kind === "restart"
     readonly property color cardColor: kind === "approval" ? Kirigami.Theme.neutralTextColor
-        : kind === "error" ? Kirigami.Theme.negativeTextColor
+        : kind === "error" || kind === "restart" ? Kirigami.Theme.negativeTextColor
         : kind === "setup" ? entry.accent
         : Kirigami.Theme.textColor
     // Error messages from the daemon are one line; a known prefix becomes a
@@ -101,6 +109,7 @@ Item {
     signal choiceChosen(string text)
     signal approvalAnswered(string approvalId, string decision, bool remember)
     signal settingsRequested()
+    signal restartRequested()
 
     implicitHeight: layout.implicitHeight
 
@@ -186,6 +195,7 @@ Item {
                             case "notice": return "media-playback-stop-symbolic";
                             case "approval": return "dialog-warning";
                             case "error": return "dialog-error";
+                            case "restart": return "dialog-error";
                             case "setup": return "configure";
                             default: return "";
                             }
@@ -486,6 +496,53 @@ Item {
                         wrapMode: Text.WrapAnywhere
                         font: Kirigami.Theme.smallFont
                         opacity: 0.75
+                    }
+
+                    // restart
+                    PlasmaComponents3.Label {
+                        Layout.fillWidth: true
+                        visible: entry.kind === "restart"
+                        text: entry.text
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.weight: Font.DemiBold
+                    }
+
+                    PlasmaComponents3.Label {
+                        Layout.fillWidth: true
+                        visible: entry.kind === "restart" && entry.detail.length > 0
+                        text: entry.detail
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.75
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: entry.kind === "restart"
+                        spacing: Kirigami.Units.largeSpacing
+
+                        PlasmaComponents3.Label {
+                            objectName: "restartOutcome"
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            text: entry.stage === "restarting" ? i18n("Restarting the local model…")
+                                : entry.stage === "restarted" ? i18n("Restarted. Send your request again.")
+                                : entry.stage === "failed" ? entry.progress
+                                : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                        }
+
+                        ThemedControls.Button {
+                            objectName: "restartLocalModel"
+                            visible: entry.stage !== "restarted"
+                            enabled: entry.stage !== "restarting"
+                            text: i18n("Restart local model")
+                            icon.name: "view-refresh"
+                            onClicked: entry.restartRequested()
+                        }
                     }
 
                     RowLayout {

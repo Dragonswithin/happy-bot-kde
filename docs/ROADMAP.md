@@ -42,7 +42,10 @@ product's own step allowance and reports how often it works, by request and by t
 ranks worst. The reasons: on that day most failed checks were the tests' fault (a hand-written copy of about
 200 tools and graders of wording), one pass took three to four GPU hours, and a model that samples its
 replies passes a single run by luck as often as by quality. Status: the measurement exists; the gate is
-being built on the guest lane ([ASSISTANT-GUEST.md](ASSISTANT-GUEST.md)).
+being built on the guest lane ([ASSISTANT-GUEST.md](ASSISTANT-GUEST.md)). The gate runs on the local model;
+when it passes there, it runs once on a hosted one (`claude-opus-5-5`), which sends the synthetic test
+requests and Happy Bot's tool descriptions to Anthropic and is billed (the maintainer, 2026-12-06). Any
+further hosted pass needs the maintainer's say.
 
 ### Acceptance Scenarios
 
@@ -2703,3 +2706,9 @@ drag placement, and closing and reopening unpinned were checked on both.
     reports is not a failure: looking at something (a tab, a window, a
     folder), or making a new thing that replaces nothing (a file, a note).
     Anything that alters, sends, schedules or removes still is.
+- When Happy Bot's own local engine gets stuck (it ended every reply with
+  "prediction aborted, token repeat limit reached" until its model was loaded
+  afresh), the chat says so in plain words and offers a Restart local model
+  button; Happy Bot never restarts it by itself, since a restart ends any
+  other reply the engine is giving (the maintainer, 2026-12-06). A service
+  the user runs keeps its own error words: Happy Bot cannot restart it.

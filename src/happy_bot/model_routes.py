@@ -9,6 +9,9 @@ Happy Bot's own engine (the setup wizard's Chat step; ``setup_options``, ``serve
   ``POST /models/starter/stop`` stops it.
 - ``GET``/``POST /models/local-engine``: the engine's context sizes with the memory each needs, how long
   models stay loaded and the memory saver, and changing them (``local_engine``).
+- ``POST /models/local-engine/restart``: restart the engine after it got stuck (``local_chat.restart``),
+  the button on the chat's "got stuck" card; ``{"ok": true}`` once it answers again, 409 ``not_set_up``
+  without the engine, 502 ``restart_failed`` when it does not come back.
 - ``GET /models/thinking?name=``: the thinking levels a model offers.
 
 Other models:
@@ -173,6 +176,18 @@ def set_local_engine(server: "AssistantServer", query: dict[str, list[str]], bod
         return _error(400, str(error), "invalid")
 
 
+def restart_local_engine(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
+    """Restart Happy Bot's own engine after it got stuck; blocks until it answers again (local_chat.py)."""
+    from . import local_chat
+    if not local_chat.endpoint(server.unit_dir):
+        return _error(409, "Happy Bot's local chat engine is not set up.", "not_set_up")
+    try:
+        local_chat.restart(server.unit_dir)
+    except local_chat.SetupError as error:
+        return _error(502, str(error), "restart_failed")
+    return 200, {"ok": True}
+
+
 def model_thinking(server: "AssistantServer", query: dict[str, list[str]], body: dict[str, Any]) -> Reply:
     """The thinking levels a model offers, for its "Thinking" setting (local_engine.py ``thinking_levels``)."""
     from . import local_engine
@@ -240,6 +255,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/models/own-server"): find_own_server,
     ("GET", "/models/local-engine"): local_engine_plan,
     ("POST", "/models/local-engine"): set_local_engine,
+    ("POST", "/models/local-engine/restart"): restart_local_engine,
     ("GET", "/models/thinking"): model_thinking,
     ("POST", "/models/test"): test_model,
     ("POST", "/models/check"): check_model_route,
