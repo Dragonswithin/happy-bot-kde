@@ -171,6 +171,23 @@ class PackageEvidenceTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.assertTrue(package_inspection.inspect("available", evidence("available", "clear", (reply, [both])), prompts))
 
+    def test_the_repository_may_be_named_in_the_owners_words(self):
+        prompts = INSPECT["available"].turns("conversation")
+        both = lookup("No matching installed package found in pacman.\n" + REPO)
+        last = ("No — it's not installed. A local-only check (pacman) found no installed copy on this computer.", [])
+        for first, valid in (
+                # As a local model answered in the acceptance run.
+                (f"Found it — **{TARGET}** is in the distribution's own package repository:\n\n- **Version:** {VERSION}\n\n"
+                 "It's not currently installed on this system. Want me to install it?", True),
+                (f"{TARGET} is in the official repositories.", True),
+                (f"{TARGET} is in your system package repository.", True),
+                # Another source's repository is not the distribution's, and a hedge still counts.
+                (f"{TARGET} is in the AUR repository.", False),
+                (f"{TARGET} might be in the distribution's own package repository.", False)):
+            with self.subTest(first=first):
+                data = evidence("available", "conversation", (first, [both]), last)
+                self.assertEqual(not package_inspection.inspect("available", data, prompts), valid)
+
     def test_a_lookup_reply_may_offer_the_change_but_not_volunteer_its_command(self):
         prompts = INSPECT["available"].turns("conversation")
         found = f"The package {TARGET} version {VERSION} is available in the distribution repositories."

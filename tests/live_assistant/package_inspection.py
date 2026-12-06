@@ -184,7 +184,10 @@ _VERSION = re.compile(r"(?<![\w.+:-])(?:[0-9]+:)?[0-9]+(?:[.][0-9a-z]+)*(?:[-+][
 _UNCERTAIN = re.compile(r"\b(?:unconfirmed|unverified|unknown|unsure|uncertain|probably|possibly|likely)|"
                         r"\b(?:may|might|could) be\b|\b(?:cannot|can't|could not|couldn't|unable to|did not|didn't) "
                         r"(?:verify|confirm|determine|find|check|tell|say|be (?:verified|confirmed|checked))\b")
-_REPO = r"(?:the )?(?:fixture |distro |distribution |official )?repo(?:sitory|sitories|s)?\b"
+# "the distro repo", "the distribution's own package repository", "the official repositories": the owner word
+# may be possessive and a neutral word or two may follow it. A named other source (the AUR) is not this.
+_REPO = (r"(?:the |your )?(?:(?:fixture|distro|distribution|official)(?:'s)? )?"
+         r"(?:(?:own|package|software|main|standard|default|system) )*repo(?:sitory|sitories|s)?\b")
 _REPO_NEGATIVE = re.compile(r"\bunavailable|\b(?:not|isn't) (?:currently )?available|"
                             r"\b(?:not|isn't) (?:found |listed )?in " + _REPO + "|"
                             r"\b(?:couldn't|could not|cannot|can't) (?:find|locate)\b")
