@@ -11,7 +11,8 @@ Programs: archives use the standard library (``shutil`` and ``zipfile``/
 folder); media conversion uses ``ffmpeg`` for sound and video and ImageMagick
 (``magick``) for pictures; PDFs use poppler's ``pdfunite`` and
 ``pdfseparate``; text in pictures uses ``tesseract``; the trash uses ``gio
-trash``. A missing program is reported by name.
+trash``, and restoring moves a file out of the home trash by hand when gio
+cannot (no gvfs). A missing program is reported by name.
 
 ``find_duplicates`` and ``find_files`` walk at most ``MAX_WALK`` files so a
 request over a huge folder stays bounded; they say when they stopped early.
@@ -394,8 +395,27 @@ def restore_from_trash(arguments: dict[str, Any]) -> str:
         raise ToolFailure(f"{original} is not in the trash. Use list_trash to see what is.")
     if os.path.lexists(original):
         raise ToolFailure(f"something is already at {original}; it was not restored")
-    run_checked(["gio", "trash", "--restore", matches[-1]])
+    try:
+        run_checked(["gio", "trash", "--restore", matches[-1]])
+    except ToolFailure as error:
+        # Without gvfs, gio lists the home trash but cannot restore from it. The home trash is the
+        # freedesktop layout (files/ and info/ under ~/.local/share/Trash), so the file is moved back by hand.
+        if "not supported" not in str(error).casefold() or not _restore_from_home_trash(matches[-1], original):
+            raise
     return f"Restored {original}."
+
+
+def _restore_from_home_trash(uri: str, original: str) -> bool:
+    """Move ``trash:///NAME`` from the home trash back to ``original``; False when it is not there."""
+    name = unquote(uri.removeprefix("trash:///"))
+    trash = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "Trash"
+    stored, info = trash / "files" / name, trash / "info" / (name + ".trashinfo")
+    if "/" in name or not os.path.lexists(stored) or not info.is_file():
+        return False
+    Path(original).parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(stored), original)
+    info.unlink()
+    return True
 
 
 def compare(arguments: dict[str, Any]) -> str:

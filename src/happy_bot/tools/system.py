@@ -77,6 +77,8 @@ def volume_state() -> tuple[int | None, bool]:
 
 def get_volume(arguments: dict[str, Any]) -> str:
     percent, muted = volume_state()
+    if percent is None:
+        raise ToolFailure("there is no audio output to read the volume of")
     return f"Volume {percent}%" + (", muted" if muted else "")
 
 

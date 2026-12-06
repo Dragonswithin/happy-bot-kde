@@ -16,8 +16,9 @@ answer instead of composing a shell pipeline:
 - ``containers``: Docker or Podman containers and the end of one's log.
 - ``network_check``: ping, DNS lookup and a TCP port check for a host.
 - ``open_in_editor``: open a file at a line in the user's editor (Kate when
-  installed, else the default application), or a PDF, EPUB or DjVu document
-  at a page in Okular.
+  installed, else the default application through ``xdg-open``, whose failure
+  is reported instead of "Opened"), or a PDF, EPUB or DjVu document at a page
+  in Okular.
 
 All are ``read`` except the service actions and opening the editor
 (``change``) and ``stop_process`` (``danger``). Output is cut to keep the
@@ -361,7 +362,19 @@ def open_in_editor(arguments: dict[str, Any]) -> str:
     elif shutil.which("kate"):
         command = ["kate", "--line", str(line), path] if line else ["kate", path]
     else:
-        command = ["xdg-open", path]
+        # xdg-open hands the file to the desktop's opener and returns: its exit status says whether any
+        # application took the file, which "Opened" must not claim otherwise.
+        if not shutil.which("xdg-open"):
+            raise ToolFailure("no editor is installed (neither Kate nor xdg-open was found)")
+        try:
+            done = subprocess.run(["xdg-open", path], stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+                                  start_new_session=True)
+        except subprocess.TimeoutExpired:
+            done = None  # still starting the application: it took the file
+        if done is not None and done.returncode != 0:
+            detail = (done.stderr or done.stdout).decode(errors="replace").strip()
+            raise ToolFailure(f"no application could open {path}" + (f" ({detail[:200]})" if detail else ""))
+        return f"Opened {path}" + (" (the opener cannot go to a line)." if line else ".")
     subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
     return f"Opened {path}" + (f" at line {line}." if line else ".")

@@ -14,7 +14,8 @@ timeout is reported in the returned dictionary (``available``/``error``),
 never raised.
 
 ``wayland_clipboard_text`` and ``set_wayland_clipboard`` read and set the clipboard with ``wl-paste`` and
-``wl-copy`` (wl-clipboard); selection_fix.py and tools/system.py share them.
+``wl-copy`` (wl-clipboard); selection_fix.py and tools/system.py share them, and ``clipboard_context``
+reads with ``wl-paste`` when Klipper is not running.
 """
 
 from __future__ import annotations
@@ -99,10 +100,19 @@ def set_wayland_clipboard(text: str) -> None:
 
 
 def clipboard_context() -> dict[str, Any]:
+    """The clipboard's text from Klipper, or from ``wl-paste`` in a Wayland session when Klipper is not
+    running (Plasma starts it with the system tray's Clipboard widget, a few seconds after login, and a
+    desktop can go without it), the way ``set_clipboard`` falls back to ``wl-copy``."""
     result = qdbus_call(
         ["org.kde.klipper", "/klipper", "org.kde.klipper.klipper.getClipboardContents"],
         timeout=3.0,
     )
+    if not result["ok"] and os.environ.get("WAYLAND_DISPLAY"):
+        pasted = wayland_clipboard_text()
+        if pasted is not None:
+            text = pasted.strip()
+            return {"available": bool(text), "source": "wl-paste", "text": short_text(text, MAX_CLIPBOARD_CHARS),
+                    "error": ""}
     text = result["stdout"].strip() if result["ok"] else ""
     return {
         "available": bool(text),
