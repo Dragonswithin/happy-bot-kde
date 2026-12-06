@@ -228,10 +228,14 @@ def phone_tools() -> list[Tool]:
              object_schema(), RISK_READ, list_devices, summarize=lambda a: "Check connected phones"),
         Tool("ring_phone", "Make the phone ring loudly so the user can find it.", object_schema({"device": device}),
              RISK_CHANGE, ring_phone, summarize=lambda a: "Ring the phone"),
-        Tool("ping_device", "Show a short message on the phone.",
+        Tool("ping_device", "Pop up a notification on the phone, with a short message when one is given, to get "
+             "attention or check the connection. The message is only displayed there. To deliver a piece of text, "
+             "a web link or a file to the phone, use send_to_device.",
              object_schema({"device": device, "message": {"type": "string"}}), RISK_CHANGE, ping_device,
              summarize=lambda a: "Send a ping to the phone"),
-        Tool("send_to_device", "Send a file, a web link or some text to the user's phone.",
+        Tool("send_to_device", "Send a file, a web link or a piece of text to the user's phone through KDE "
+             "Connect's sharing, so the phone receives the item itself. Use this when asked to send or share "
+             "something to the phone; ping_device only pops up a notification.",
              object_schema({"device": device, "file_or_url": {"type": "string"}, "text": {"type": "string"}}),
              RISK_CHANGE, send_to_device,
              summarize=lambda a: f"Send {a.get('file_or_url') or 'text'} to the phone"),

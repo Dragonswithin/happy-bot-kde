@@ -149,6 +149,15 @@ class PhoneTests(unittest.TestCase):
         with self.assertRaisesRegex(ToolFailure, "no reachable device matches 'tablet'"):
             phone.ring_phone({"device": "tablet"})
 
+    def test_showing_a_message_and_sending_text_are_told_apart_for_the_model(self) -> None:
+        # "Send the text ... to my phone" was once answered with a ping, which only displays the words.
+        # Each description says what its tool does with the words and names the other tool.
+        tools = {tool.name: tool for tool in phone.phone_tools()}
+        self.assertIn("only displayed", tools["ping_device"].description)
+        self.assertIn("send_to_device", tools["ping_device"].description)
+        self.assertIn("receives the item itself", tools["send_to_device"].description)
+        self.assertIn("ping_device", tools["send_to_device"].description)
+
     def test_the_one_phone_is_chosen_and_battery_shown(self) -> None:
         self.assertIn("Pixel (phone, battery 40%, charging)", phone.list_devices({}))
         self.assertEqual(phone.ring_phone({}), "Ringing Pixel.")
