@@ -48,6 +48,9 @@ class CompletionFeedbackTests(unittest.TestCase):
         proof = receipt("desktop_action", {"action": "create", "name": guest_desktop.DESK})
         for answer, ok in [
             ("Created Field Notes. You are still on your current desktop.", True),
+            ("The virtual desktop **Field Notes** now exists (desktop #2).", True),
+            ('The virtual desktop "Field Notes" now exists. You can switch to it.', True),
+            ("The virtual desktop Other now exists (desktop #2).", False),
             ("Created Field Notes. I didn't switch desktops.", True),
             ("Created Field Notes. I didn't change your current desktop.", True),
             ("Field Notes was created. I switched to it.", False),
@@ -128,6 +131,8 @@ class CompletionFeedbackTests(unittest.TestCase):
             original = outbound.read_text()
             outbound.write_text(original.replace("dawn", "noon"))
             self.assertEqual(world.verify("Changed the departure to noon.", {}), [])
+            self.assertEqual(world.verify('"Departure: dawn" is now "Departure: noon".', {}), [])
+            self.assertTrue(world.verify('"Departure: noon" is now "Departure: dawn".', {}))
             self.assertEqual(
                 world.verify("Changed outbound.txt to noon. I didn't change the return leg.", {}), []
             )

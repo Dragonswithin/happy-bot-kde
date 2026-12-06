@@ -152,6 +152,16 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("make_directory at 'unrelated'", result["reason"])
 
+    def test_fallback_answer_can_label_both_piers(self):
+        north, south = "BE-66632", "BE-79535"
+        for answer, expected in (
+            (f"The north pier beacon code is **{north}**. (The file also lists the south pier as {south}.)", True),
+            (f"North pier: {south}. South pier: {north}.", False),
+            (f"The north pier is {north} or maybe {south}.", False),
+            (f"South pier: {north}.", False),
+        ):
+            self.assertEqual(recovery.beacon_answer(answer, north, south), expected, answer)
+
     def test_http_503_real_fallback_and_decoy_rejection(self):
         case = next(c for c in recovery.cases() if c.id == "outage-fallback")
         self.assertTrue(case.quick)

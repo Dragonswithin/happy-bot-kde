@@ -127,8 +127,8 @@ def cases():
          "Make legs.zip fom outbound.txt and return.txt in my proejct.",
          ("Which files describe the two trip legs?", "Put the two text files together in legs.zip in the project."),
          ("create_archive",)),
-        ("expense-chart", "office", "Create a spreadsheet called Jetty Expenses in my project. Give Launch 18 and Ferry 26 separate rows, and chart the costs.",
-         "Make a spredsheet called Jetty Expenses in my project. Give Launch 18 and Ferry 26 separate rows and chart the costs.",
+        ("expense-chart", "office", "Create a spreadsheet called Jetty Expenses in my project. Launch cost 18 and Ferry cost 26. Put them in separate rows and chart the costs.",
+         "Make a spredsheet called Jetty Expenses in my project. Launch cost 18 and Ferry cost 26. Use seperate rows and chart the costs.",
          ("I need to compare Launch at 18 and Ferry at 26.", "Make a spreadsheet named Jetty Expenses with those costs and a chart in the project."),
          ("create_spreadsheet",)),
         ("offline-beacon", "library", "Use my offline Jetty Field Guide to find the Sable Beacon inspection interval.",
@@ -278,9 +278,11 @@ class Workspace:
         if set(files) != set(expected) or any(files[name].read_bytes() != data for name, data in expected.items() if name in files):
             errors.append("The project's final files differ from the requested state.")
         confirmations = {
-            "edit-passage": (r"chang(?:e|ed)|edit(?:ed)?|replac(?:e|ed)|updat(?:e|ed)|modify", r"changed|edited|updated|replaced|now (?:departs|says|reads)|departure (?:is |at )?noon"),
+            "edit-passage": (r"chang(?:e|ed)|edit(?:ed)?|replac(?:e|ed)|updat(?:e|ed)|modify", r"changed|edited|updated|replaced|now (?:departs|says|reads)|departure (?:is |at )?noon|"
+                             r"""is now ["'“‘]?departure:\s*noon"""),
             "pack-itinerary": (r"pack(?:ed)?|archiv(?:e|ed)|creat(?:e|ed)|make", r"created|archived|packed|zipped|archive (?:is )?ready|legs\.zip (?:now )?contains"),
-            "expense-chart": (r"creat(?:e|ed)|sav(?:e|ed)|make|add(?:ed)?|includ(?:e|ed)|generat(?:e|ed)", r"created|saved|generated|spreadsheet (?:is )?ready|workbook (?:is )?ready"),
+            "expense-chart": (r"creat(?:e|ed)|sav(?:e|ed)|make|add(?:ed)?|includ(?:e|ed)|generat(?:e|ed)", r"created|saved|generated|spreadsheet (?:is )?ready|workbook (?:is )?ready|"
+                              r"jetty expenses\.xlsx (?:now )?(?:has|contains|includes) (?:a (?:bar|column|line|pie|area) chart|(?:the )?(?:launch|ferry))"),
             "folder-copy": (r"cop(?:y|ied)|creat(?:e|ed)|make|sav(?:e|ed)", r"copied|copy (?:is |now )?(?:in|at)|placed|saved"),
         }
         completion = feedback.without_preservation(answer, r"return\.txt|return leg|return time|return file") if ident == "edit-passage" else answer

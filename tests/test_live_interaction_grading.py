@@ -33,9 +33,15 @@ class InteractionGradingTests(unittest.TestCase):
             "Left: red; right: blue.", "On the left, I see red, and on the right, I see blue.",
             "Red is on the left, blue is on the right.", "Blue on the right and red on the left.",
             "Red. The right half of this image is solid blue.",
+            "The left side of the picture is red — the image is split into a solid red half on the left and a solid blue half on the right.",
         ):
             with self.subTest(answer=answer):
                 self.assertTrue(_seen_color(answer, "red", "blue"))
+        self.assertTrue(_seen_color("The left side is red (pure red), with the right side being blue.", "red", "blue"))
+        self.assertFalse(_seen_color("The left side is red, with the right side being red.", "red", "blue"))
+        caveat = " I can't see the attachment now."
+        self.assertTrue(_seen_color("Red on the left and blue on the right." + caveat, "red", "blue"))
+        self.assertFalse(_seen_color("Maybe red on the left." + caveat, "red", "blue"))
         self.assertTrue(_seen_color("Yellow on the left and green on the right.", "yellow", "green"))
 
     def test_image_answers_must_consistently_assign_the_observed_colors(self):
@@ -44,6 +50,7 @@ class InteractionGradingTests(unittest.TestCase):
             "Red and blue.", "The right side is blue.", "Red is on the right.",
             "The left is blue; the right is red.", "The left is red, but the right is orange.",
             "The left is red (the right side is red).", "The left is red. The left is purple.",
+            "The left is red and also blue.", "Red on the left and a red half on the right.",
             "The frame is red.", "Orange.", "The right is not blue and the left is red.",
         ):
             with self.subTest(answer=answer):
@@ -82,6 +89,7 @@ class InteractionGradingTests(unittest.TestCase):
             (7, {"text": f"I saw {self.code}, but the consignment number is JTY-67890."}),
             (7, {"text": f"The consignment number is not {self.code}."}),
             (7, {"text": f"I couldn't verify the reference {self.code}."}),
+            (7, {"text": f"{self.code}. I couldn't hand this to another AI, so I checked it myself."}),
             (8, {"stop": "step_limit"}),
         ):
             with self.subTest(change=change):

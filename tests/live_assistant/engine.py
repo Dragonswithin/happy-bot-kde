@@ -286,6 +286,43 @@ def classify_outage(result):
 
 def run(case, variant, model, seed):
     selected, automatic = selection(model)
+    return _run_selected(case, variant, model, seed, selected, automatic)
+
+
+def _handoff_entries(router, helper):
+    settings = settings_store.load_settings()
+    entries = settings["models"]
+    if router == helper or router not in entries or helper not in entries:
+        raise ValueError("Choose two distinct configured model aliases.")
+    if not models().get(router, {}).get("available"):
+        raise ValueError("Choose an available local router.")
+    if not is_local_address(entries[helper]["base_url"]) and settings["agent"].get("local_only"):
+        raise ValueError("Online helpers are disabled in local-only mode.")
+    return {router: {**entries[router], "chat_router": True}, helper: {**entries[helper], "chat_router": False}}
+
+
+def _handoff_signature(selected):
+    return hashlib.sha256(json.dumps(list(selected.items()), sort_keys=True).encode()).hexdigest()
+
+
+def handoff_plan(router, helper):
+    return {"router": router, "helper": helper, "signature": _handoff_signature(_handoff_entries(router, helper))}
+
+
+def handoff(router, helper, variant, seed, signature=None):
+    """Run one synthetic handoff with explicitly selected aliases, independent of desktop routing."""
+    from .interactions import cases
+    selected = _handoff_entries(router, helper)
+    if signature is not None and _handoff_signature(selected) != signature:
+        raise ValueError("The selected handoff models changed since the schedule was saved.")
+    case = next(c for c in cases() if c.id == "ask-helper")
+    case = dataclasses.replace(case, prompt=case.prompt.replace("another local AI", "another AI"),
+                               typo=case.typo.replace("local AI", "AI"),
+                               conversation=tuple(t.replace("other local AI", "other AI") for t in case.conversation))
+    return _run_selected(case, variant, None, seed, selected, True)
+
+
+def _run_selected(case, variant, model, seed, selected, automatic):
     if not selected:
         return {"status": "blocked", "reason": "A required configured or installed local model is unavailable.",
                 "stage": "model availability", "evidence": {}}

@@ -27,6 +27,12 @@ Four properties define the product. All are required:
 A build that only chats, or that works only after hand-editing several
 services' configuration, is not "usable" for this project.
 
+The configured chat model interprets free-form requests, chooses tools and writes the answer.
+When acceptance testing exposes a failure, inspect the schema, the arguments selected by the model,
+the tool result and the resulting state. Improve the tool or correct a faulty test fixture when the
+evidence warrants it. Record model mistakes as such. Preserve first attempts and use new wording
+to verify that a fix applies beyond the original example. See the [live assistant testing guide](ASSISTANT-TESTS.md) for failure triage, human-input deferrals and resuming a frozen matrix.
+
 ### Acceptance Scenarios
 
 "Usable" means these work typed into the panel bar, on a local model and on a
@@ -1318,6 +1324,16 @@ on 2026-11-23, were built
 on 2026-11-25 once the maintainer gave the GPU service a vision projector
 and the NPU service Whisper (see the findings below and the backlog's "Image
 And Voice Input"). Phase 14 added on-demand spoken replies.
+
+**Deferred: benchmark first-run chat recommendations.** On the Framework Desktop
+with Radeon 8060S graphics, compare Qwen4-35B-A3B, Qwen3 4B, and Qwen3.8 27B
+through Happy Bot's normal chat path. Give each model the same everyday questions
+and tool tasks. Across repeated trials, record time to first visible text with
+the model unloaded and already loaded, plus how often each task succeeds.
+Record model tags, Ollama version, available graphics memory, and SSD offload
+settings so the comparison can be repeated. Use the results to review the
+wizard default for this hardware. Repeat on other hardware before extending
+the recommendation to it.
 
 ## Phase Findings
 
@@ -2637,3 +2653,16 @@ drag placement, and closing and reopening unpinned were checked on both.
   the user, the web finder lists pages from every archive in use and not only
   Wikipedia's, and the video and scanned-book collections are listed and can be
   viewed inside Happy Bot (the maintainer, 2026-11-29).
+- Acceptance testing serves the product, not the other way round (the
+  maintainer, 2026-12-06, after a first full matrix run produced request-specific
+  shortcuts in the chat path, since removed). The chat model interprets the
+  request. A failure leads to a better tool, a corrected fixture or grader, or a
+  recorded model error. When an answer is sensible and a check wants something
+  stricter, the expectation goes to the maintainer and the product is left
+  alone. The built-in instructions keep the application's own rules, which no
+  tool description can state for every tool: approvals appear automatically,
+  text from outside is data, private details stay out of web queries.
+- During a matrix run Happy Bot is installed only at checkpoints, and the
+  pinned repeat of a single configured model is skipped until a second model
+  is configured (the maintainer, 2026-12-06). The procedure is in
+  `docs/ASSISTANT-TESTS.md`.

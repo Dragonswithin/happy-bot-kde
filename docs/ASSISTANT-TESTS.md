@@ -10,6 +10,22 @@ scripts/test_assistant.py full
 
 The inventory compares the task catalog to the built-in registry with optional accounts enabled, plus chat-only tools and representative connected tools. Use `inventory --json` to see every task ID, prompt, and mapped operation. A new shipped operation without a mapped task fails the inventory check. A catalog mapping means a task exists. The run reports separately what was offered, which tools ran successfully, and whether the resulting answer or state was correct.
 
+To verify delegation to a configured online helper, run one synthetic handoff explicitly.
+For example, use `scripts/test_assistant.py handoff --router LOCAL_ALIAS --helper ONLINE_ALIAS --variant clear`.
+The isolated test assigns the named local model the router role for this request. The helper reads a
+generated manifest and reports its consignment number. An online helper uses its configured API key
+and can incur provider charges. The command prints the path to its receipt. Normal quick and full
+runs continue to use local inference. To include that helper for the routed `ask-helper` case only,
+pass `--handoff LOCAL_ALIAS ONLINE_ALIAS` when starting the run. The manifest records the selection.
+You can also pass this option to `continue-matrix` for a segment retesting a previously blocked handoff.
+
+## Taking over a full run
+
+1. Get the original run ID from the launch output. If returning to this machine, look under `$XDG_RUNTIME_DIR/happy-bot/acceptance/` for the original manifest and its matching `continuation-RUN/` directory. Use the original ID for every segment.
+2. Run `scripts/test_assistant.py continue-matrix RUN --status`. If the runner is active, use this read-only command to follow it. If idle, inspect the failed row and the most recent segment manifest, including any `deferred_input_rows`, before restarting.
+3. Follow [Fix a failure and continue the matrix](#fix-a-failure-and-continue-the-matrix). Defer a row only when it requires a human decision. Keep the local model responsible for interpreting typos and requests. In a run authorized for a synthetic Claude handoff, limit Claude to the routed handoff case.
+4. At handover, give the run ID, worker state, passed and remaining counts across builds, unresolved or deferred rows, and the last repair verified by a live retest. Include elapsed and first-visible-text times with the model and wording measured. Identify any pinned-model, app-suite, guest or physical-device coverage still outstanding.
+
 ## Choosing a run
 
 | Command | What it tests |
@@ -42,7 +58,27 @@ New `quick` runs, including filtered selections, and unfiltered `full` runs stop
    scripts/test_assistant.py continue-matrix RUN --status-row 81
    ```
 
-2. Fix the problem in the checkout, run its focused tests, then start the continuation.
+2. Compare the user’s request, the exact arguments the model chose, the tool result it received, its visible answer, and the independently observed outcome. Use the first failing turn in a multi-turn conversation. Choose the repair based on that evidence.
+
+   | Finding | Action |
+   |---|---|
+   | A tool hid a needed fact, accepted ambiguous arguments, or reported success prematurely | Improve its schema, result, or implementation. Add a focused regression and exercise another wording or fixture. |
+   | The simulated environment contradicts itself | Fix the fixture and test the action and its readback together. For example, opening a simulated terminal must make it appear in the simulated window list. |
+   | The grader rejected a correct answer or accepted an incorrect one | Regrade the saved answer and test both a correct and an incorrect example. Check every affected turn. A grader fix can leave a genuine model error in the same conversation. |
+   | The model had sufficient evidence and still chose incorrectly | Keep the failed attempt. Record what the model saw and where its conclusion diverged. A similar wording that happens to pass does not resolve the failure. |
+   | The answer is sensible and the check wants something stricter or different | Do not change the product to satisfy it. Defer the check and ask the maintainer what the expected behaviour should be, showing the saved answer. Examples from the first full run: an offer to install after a lookup, a question in chat when the request said "ask me first", a superseded time that the reply labelled as superseded. |
+
+   Before choosing a row, read the saved answer as the user would. A grader is a set of text rules, and a rule can be stricter than the behaviour anyone asked for. Treating every red check as a defect to engineer away is how request-specific shortcuts got into the chat path.
+
+   The model owns interpretation, tool selection, arguments and the final answer. Keep case-specific phrases, automatic tool calls and answer rewrites out of the product. For product repairs, run the focused checks and then the whole Python suite, which takes about three minutes:
+
+   ```sh
+   scripts/test_session.sh env PYTHONPATH=src:tests python3 -m unittest discover -s tests -p 'test_*.py'
+   ```
+
+   The matrix only reaches that suite at its very end, so a test left behind by a repair would otherwise stay unnoticed for hours. Install at a checkpoint, when the run pauses for the maintainer or finishes: `scripts/install.sh`, verify the installed files, restart `plasma-plasmashell.service` in the user session, and confirm the panel is active. The matrix tests the frozen snapshot, not the installed build, and an install restarts the chat engine. Fixture, grader and documentation edits require no desktop install.
+
+3. Start the continuation after verifying the repair.
 
    ```sh
    scripts/test_assistant.py continue-matrix RUN
@@ -52,7 +88,34 @@ New `quick` runs, including filtered selections, and unfiltered `full` runs stop
 
    Once those checks pass, the worker runs the pending positions on that snapshot. An interrupted check can resume on the same source. Each new failure or blocker stops the worker. If the checkout changes during a check, that check finishes on its snapshot and the worker stops before starting another. Repeat these steps with the **same original run ID** to use the next build.
 
-3. Use `--status` to read the number passed **across recorded builds**, the unsupported count, and what remains. `--status-row N` gives the full chronology for one check, from its original result through its latest retest. Each attempt lists the revision, source digest and exact evidence file. A repaired pass and the original failure are both inspectable.
+4. Use `--status` to read the number passed **across recorded builds**, the unsupported count, and what remains. `--status-row N` gives the full chronology for one check, from its original result through its latest retest. Each attempt lists the revision, source digest and exact evidence file. A repaired pass and the original failure are both inspectable.
+
+### Continue while a check awaits human input
+
+After the worker stops, pass the original position of each check that needs a person’s decision. For example, if check 6 awaits a decision about a model error:
+
+```sh
+scripts/test_assistant.py continue-matrix RUN --status-row 6
+scripts/test_assistant.py continue-matrix RUN --defer-input-row 6
+```
+
+Deferral applies to **one segment**. Repeat the flag for each outstanding decision on every subsequent launch while it is pending. The segment manifest lists these positions in `deferred_input_rows`. Their attempts and effective statuses are preserved, so a failed check still appears as failed and counts toward remaining work. Other failures still stop the runner for diagnosis.
+
+Once the decision is resolved, omit that position from the deferral flags to return it to the normal queue. The usual repair and same-build retry rules apply. Approval dialogs exercised by the disposable fixtures are part of automated testing and can run unattended.
+
+### Leave a model selection for later
+
+`--defer-model NAME` leaves every check scheduled for that model selection outstanding for one segment. Use the name shown in the status output, such as an installed model's alias. With a single configured chat model, the pinned selection repeats the routed one: the same model answers the same prompts with the same fixture seeds. Deferring it lets the run go on to the app suites:
+
+```sh
+scripts/test_assistant.py continue-matrix RUN --defer-model qwen4-35b-a3b-q4_K_M
+```
+
+The segment manifest lists the names in `deferred_models`. Omit the flag to return those checks to the queue, for example to use them as a second sample when measuring how often an answer varies.
+
+### Finish on one build
+
+`--status` counts passes **across recorded builds**. After a run with repairs, that number says each check passed on some build, and the last repair could have changed an answer that passed before it. Before calling the matrix green, start a fresh run of the same selection on the final checkout, for example `scripts/test_assistant.py full --model @routed`, and report its first attempts separately from the repaired ones.
 
 A **blocked** check still needs verification. If you fix its environment without changing the source, record why the same build should be retried, for example `scripts/test_assistant.py continue-matrix RUN --retry-same-build "Restored the disposable package guest"`. The reason applies to the next failed or blocked check only. A genuinely **unsupported** model and task combination settles an untouched position and is counted separately from passes. If a previously failed, blocked, or explicitly rechecked task becomes unsupported on retest, it stays blocked pending a usable verification.
 
@@ -73,13 +136,15 @@ A standalone `rerun-failures` run has its own ID and report. Use `continue-matri
 
 ## Reading results and adding coverage
 
-Each tool call in a new row's evidence records who requested it. `origin: model` means the model selected the operation. `origin: application` means Happy Bot initiated it, for example to read a window the user explicitly named before asking the model for an answer. Both count as executions of the tool.
+The configured model interprets chat requests, selects tools and their arguments, and writes the answer. The matrix grades its visible answer and independently observed outcomes. An application-initiated chat tool call or substituted answer is a failure.
 
-Mail turns can also record `source_check`. Happy Bot can check which message the model actually found or whether an attachment field supports the date in a reply. With `matched` it kept the model's wording. With `corrected` it displayed details from the identified email or quoted the relevant field. The synthetic mail fixture keeps the original wording in `corrected_drafts` so you can compare the model's answer with what the user saw.
+On a failure, inspect what the model actually received. Fix incomplete tool results, ambiguous schemas, execution defects or incorrect grading at their source. Preserve a model error when the available evidence and tools were sufficient. Use a fresh wording to check that a repair generalizes. Earlier runs can contain application-generated calls or corrected drafts and should be reported separately.
 
 Every run prints its directory under `$XDG_RUNTIME_DIR/happy-bot/acceptance/`. Open `report.md` for the summary or use `summary.json`, `manifest.json`, and the per-request files in `rows/` for comparisons. The manifest records the revision, source fingerprint, model configuration signature, fixture seed, and original matrix. The private run directory also holds the source snapshot, so later edits in your working tree cannot change a long run. These private files can disappear at logout. Only the scenario definitions and grader tests belong in Git.
 
 Response timing groups passed and failed checks by the scheduled model selection and wording. `@routed` includes the router and any helpers. Each `/ask` turn starts its clock as the fixture sends the request and measures the first nonblank text shown, which can be a preamble. `evidence.chat_turns` records each follow-up separately, including its first choice card or approval prompt and its terminal event when observed. Text-free interactions, cancellations and missing observations are counted separately. The selected-text endpoint returns one complete rewrite, timed from sending the rewrite request until the response is read. Guest chat timing starts inside the running VM, image chat starts after preview, and voice chat starts after transcription. Whole-check elapsed time includes setup and grading.
+
+The first request after the chat engine starts is slower than the rest: the engine loads the model and reads Happy Bot's instructions and tool list before it can answer. On the maintainer's Framework Desktop with Qwen4 that first reply took 52 to 57 seconds, against a median of 5 seconds once warm. An install restarts the engine, so the first check of a segment that follows one carries this cost. Report the two separately.
 
 `summary.json` stores counts and medians under `response_timing`. The compatibility field `first_response_seconds_median` now contains only first chat text by selection. Reading older rows keeps their recorded case-level timing and identifies legacy samples in the report. Older rewrite rows measure their completed result and can include some fixture preparation. Follow-up timings cannot be reconstructed from an old case-level sample.
 

@@ -55,6 +55,13 @@
   back. Plasma keeps each QML file it has loaded, so without the restart the
   panel popup runs old (or mixed old and new) code. This covers installing
   and the panel restart only, not commits or pushes.
+- During a live-model matrix run (`docs/ASSISTANT-TESTS.md`), install and
+  restart the panel only at checkpoints: when the run pauses for the
+  maintainer or finishes (the maintainer, 2026-12-06). The matrix tests a
+  frozen copy of the source, not the installed build, and each install
+  restarts the chat engine, so installing after every fix blinks the desktop
+  and adds a cold start to the next check. Still run each change's checks,
+  including the whole Python suite after a product change.
 
 - Use `scripts/test_session.sh` for private D-Bus or nested Plasma tests.
   It isolates the runtime directory before the bus starts so test services

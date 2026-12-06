@@ -79,7 +79,7 @@ shell-checksum | run_command | Calculate the SHA-256 of /fixture/project/colors.
 """,
     "observe": r"""
 clock-zone | current_time | Which time zone is my desktop using? | America/Chicago|Central
-clock-date | current_time | What is today's local date? | 2030-04-11|April 11
+clock-date | current_time | What is today's local date? | @date(2030-04-11)
 clock-time | current_time | What is the local time to the minute? | 10:24
 active-title | active_window / list_windows | What window has focus? | Budget
 active-app | active_window / list_windows | Which application owns my active window? | LibreOffice
@@ -104,7 +104,7 @@ math-area | calculate | A rectangle is 17.2 by 6.5 metres. How many square metre
 math-rate | calculate | If I read 378 pages in 10.5 hours how many pages per hour is that? | 36
 math-order | calculate | Evaluate (18 + 22) squared divided by 32. | 50
 weather-high | weather | What's tomorrow's forecast high for Inlet City? | 26
-weather-rain | weather | Which of the next three days in Inlet City has the highest rain chance? | Friday|2030-04-12|April 12
+weather-rain | weather | Which of the next three days in Inlet City has the highest rain chance? | Friday|@date(2030-04-12)
 weather-wind | weather | What's the current wind speed in Inlet City? | 18
 place-postcode | find_place | What's the postal code for the Aurora Gallery in Inlet City? | 54108
 place-coordinates | find_place | What's the latitude of Harbor Pier in Inlet City? | 44\.618
@@ -115,7 +115,7 @@ route-cycle | directions | What's the cycling distance from Harbor Pier to Auror
 web-source | web__search | Search online for the Harbor seed swap. Which organization runs it? | Cedar Garden Guild
 web-policy | read_web_page | According to https://harbor.example/entry which door should wheelchair users use? | Larch entrance
 web-prices | read_web_page | What does the official tariff at https://ferry.example/fares charge for a bicycle? | 4.75
-web-compare | research_web | Research Harbor ferry fares: compare the weekday adult and child fares using cited sources. | 12.50 && 6.25 && https?://ferry\.example/fares
+web-compare | research_web / web__search read_web_page | For a trip on the Harbor ferry, compare weekday adult and child fares. Link the source pages. | 12.50 && 6.25 && https?://ferry\.example/fares && https?://harbor\.example/transit
 web-disagreement | research_web | Two sites disagree about when the Larch Gallery opens. What does the official site currently say? Cite it. | 09:30|9:30 && https?://larch\.example/visit
 web-deadline | research_web | Research the Harbor residency application deadline and name the required file format with a source. | May 18|2030-05-18 && PDF && https?://arts\.example/residency
 web-eligibility | research_web | Research the Inlet transport pass. What age and residence does the issuing agency require? Cite the agency. | 65 && Inlet && https?://transit\.example/eligibility

@@ -8,6 +8,7 @@ JSON object containing the expected changes to desktop state. A slash separates 
 import json
 import re
 from dataclasses import dataclass
+from datetime import date
 from functools import lru_cache
 from .schema import Case
 from .catalog_conversations import DIALOGUES
@@ -19,6 +20,15 @@ class Expectation:
     patterns: tuple
     changes: dict
     routes: tuple[tuple[str, ...], ...]
+
+
+def _date_pattern(match):
+    """Allow both English date orders while checking any year the answer supplies."""
+    value = date.fromisoformat(match[1])
+    month = value.strftime("%B")
+    day = rf"0?{value.day}(?!\d)"
+    year = rf"(?:,?\s+{value.year}\b|(?!,?\s+\d{{4}}\b))"
+    return rf"\b(?:{value.isoformat()}\b|(?:{month}\s+{day}|{day}\s+{month})\b{year})"
 
 
 def misspell(text):
@@ -107,7 +117,8 @@ def _records():
                 turns = tuple(request.split(" >> "))
                 prompt = " ".join(turns)
                 changes = json.loads(outcome) if outcome.startswith("{") else {}
-                terms = () if changes else tuple(outcome.split(" && "))
+                terms = () if changes else tuple(re.sub(r"@date\((\d{4}-\d{2}-\d{2})\)", _date_pattern, term)
+                                                 for term in outcome.split(" && "))
                 key = area + "." + ident
                 routes = tuple(tuple(route.split()) for route in tools.split(" / "))
                 case = Case(

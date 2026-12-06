@@ -1,95 +1,101 @@
-"""Apply model-issued changes to a private dictionary. Never execute a command or contact an app."""
+"""Apply model-issued changes to a private dictionary. Never execute a command or contact an app.
 
+apply() answers every change that World.read does not: windows and workspaces, widgets and panels,
+sound and media, devices and services, reminders, tasks, calendar, mail and the phone. File and
+document changes are handed to profiles_files.py; the changes that run production tool code are in
+profiles_backends.py and never reach apply().
+
+A change resolves its target the way the production tool does (a phone by part of its name, a service
+with or without its suffix, a player by part of its name) and is recorded under the target's own name.
+A target the fixture does not hold is refused in the production tool's words, so no state appears for
+something that does not exist. Receipts use the production wording. A refusal is a ValueError, or the
+ToolFailure of a production helper, which World.call reports the same way.
+"""
+
+import json
+import re
 from datetime import date, datetime, timedelta
 from pathlib import PurePosixPath
+from urllib.parse import urlsplit
 
+from . import profiles_files as files
+from .profiles_data import (APPLICATIONS, AUDIO_DEVICES, DEFAULT_PLAY_QUEUE, DOWNLOADS_FOLDER, DRIVES, FIXTURE_NOW,
+                            FLATPAK_APPS, MAIL, PHONES, PHONE_NOTIFICATIONS, PRINT_JOBS, PROCESSES, SERVICES,
+                            UNDOABLE, VPN_PROFILES)
+from .profiles_windows import controls, describe, element, opened, resolve, viewer
+from happy_bot.tools.apps import match_applications
+from happy_bot.tools.defaults import _mime_types
+from happy_bot.tools.media import AUDIO_SUFFIXES, microphone_mute_value
 from happy_bot.tools.reminders import parse_when
-from happy_bot.tools.registry import ToolFailure
 from happy_bot.tools.software import _PERMISSION
-from happy_bot.tools.widgets import resolve as resolve_widget
+from happy_bot.tools.widgets import _checked_settings, resolve as resolve_widget
 
+TODO_FIELDS = "text due group priority repeat parent reminder"
 # A setting is projected onto the same key for every request, regardless of the test case.
-SINGLE_FIELDS = {
-    "focus_window": ("focus", "window"),
-    "open_folder": ("opened.folder", "path"),
-    "open_terminal": ("opened.terminal", "folder"),
-    "open_location": ("opened.location", "location"),
-    "set_brightness": ("brightness.percent", "percent"),
-    "set_power_profile": ("power.profile", "profile"),
-    "set_night_light": ("display.night_light", "enabled"),
-    "do_not_disturb": ("notifications.quiet_minutes", "minutes"),
-    "set_keyboard_layout": ("keyboard.layout", "layout"),
-    "set_accent_color": ("appearance.accent", "color"),
-    "set_color_scheme": ("appearance.scheme", "scheme"),
-    "set_clipboard": ("clipboard.text", "text"),
-    "add_note": ("note.new", "text"),
-    "open_office_file": ("office.open", "path"),
-    "undo_change": ("undone", "id"),
-    "remember": ("memory.add", "fact"),
-    "forget": ("memory.forget", "about"),
-    "restore_layout": ("layout.active", "name"),
-    "refresh_app_menu": ("apps.menu_refreshed", "name"),
-    "play_music": ("music.query", "query"),
-    "connect_wifi": ("network.ssid", "ssid"),
-    "session_action": ("session.action", "action"),
-    "take_screenshot": ("capture.screenshot", "area"),
-    "record_screen": ("capture.record", "area"),
-    "close_other_windows": ("windows.keep", "keep"),
-}
 FIELD_GROUPS = {
-    "set_volume": ("audio", "percent mute", {}),
     "set_key_repeat": ("keyboard", "delay_ms rate", {}),
-    "set_wallpaper": ("wallpaper", "image folder interval_minutes", {}),
     "send_notification": ("notice", "title body", {}),
-    "set_reminder": ("reminder.new", "text at in_minutes kind", {}),
-    "add_todo": ("todo.new", "text due group priority repeat parent reminder", {}),
+    "add_todo": ("todo.new", TODO_FIELDS, {}),
     "open_in_editor": ("editor", "path line", {}),
     "download_media": ("download", "url audio_only", {}),
     "make_picture": ("picture", "prompt size edit", {}),
     "send_sms": ("sms", "phone_number message", {"phone_number": "number"}),
     "run_in_terminal": ("terminal", "command working_directory", {"working_directory": "cwd"}),
 }
-ENTITY_FIELDS = {
-    "move_resize_window": ("windows", "window", "x y width height"),
-    "set_window_state": ("windows", "window", "minimized fullscreen keep_above desktop"),
-    "arrange_window": ("windows", "window", "layout screen"),
-    "change_panel": ("panels", "panel", "alignment location height floating hiding lengthMode"),
-    "set_display_mode": ("display", "display", "scale resolution refresh_rate rotation"),
-    "set_input_device": ("input", "device", "pointer_speed natural_scroll tap_to_click"),
-    "media_control": ("media", "player", "action"),
-    "seek_media": ("media", "player", "position_seconds"),
-    "save_routine": (
-        "routine",
-        "name",
-        "request schedule watch_folder drive_label on_network battery_below on_device on_battery_power on_display at_login enabled",
-    ),
-    "edit_todo": ("todo", "id", "text due group priority repeat parent reminder"),
-    "change_event": ("event", "id", "title start end location"),
-    "create_document": ("document", "title", "text folder"),
-    "create_spreadsheet": ("spreadsheet", "title", "rows folder chart sheet"),
-}
+WINDOW_FIELDS = {"move_resize_window": "x y width height", "set_window_state": "minimized fullscreen keep_above desktop"}
+# The settings KDE describes in this session, with their choices (None is true or false).
+KDE_SETTINGS = {("kdeglobals", "KDE", "SingleClick"): None,
+                ("kwinrc", "Windows", "FocusPolicy"): ("ClickToFocus", "FocusFollowsMouse", "FocusUnderMouse",
+                                                       "FocusStrictlyUnderMouse")}
+
+
+def phone(a):
+    """The reachable KDE Connect device a request means: part of its name, or the only phone."""
+    wanted = str(a.get("device") or "").strip().casefold()
+    found = [name for name, (ident, kind, _) in PHONES.items()
+             if (wanted in name.casefold() or wanted == ident if wanted else kind == "phone")]
+    if len(found) != 1:
+        listing = ", ".join(f"{name} ({kind}, battery {battery})" for name, (_, kind, battery) in PHONES.items())
+        problem = f"no reachable device matches '{wanted}'" if wanted else "no reachable phone"
+        raise ValueError(f"{problem}. Reachable: {listing}. Name one with 'device'.")
+    return found[0]
+
+
+def player(a):
+    """Elisa, the one running player, when the request names none or part of its MPRIS name."""
+    wanted = str(a.get("player") or "").strip().casefold()
+    if wanted not in "org.mpris.mediaplayer2.elisa":
+        raise ValueError(f"no running player matches '{wanted}'. Running: elisa")
+    return "Elisa"
+
+
+def services(state):
+    """Each user unit's state and main PID after the start, stop and restart requests so far."""
+    found = {}
+    for number, (unit, (status, pid)) in enumerate(SERVICES.items()):
+        action = state.get(f"service.{unit}.action")
+        if action == "stop":
+            status, pid = "inactive", None
+        elif unit.endswith(".service") and (action == "restart" or (action == "start" and pid is None)):
+            status, pid = "active", 9200 + number  # A started service is a new process.
+        found[unit] = (status, pid)
+    return found
+
+
+def moment(value, name):
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError(f"{name} must be a date (2030-04-18) or a date and time (2030-04-18T10:00)") from error
+
+
+def event_line(ident, event):
+    where = f" at {event['location']}" if event.get("location") else ""
+    return f"{event['title']}: {event['start']} to {event['end']}{where} [event id {ident}]"
 
 
 def apply(world, name, a):
     state = world.state
-    if name == "set_reminder":
-        a = {"kind": "reminder", **a}
-        try:
-            parse_when(a, now=datetime(2026, 1, 1))
-        except ToolFailure as error:
-            raise ValueError(str(error)) from error
-    if name == "save_routine":
-        a = {"enabled": state.get(f"routine.{a['name']}.enabled", True), **a}
-    if name == "add_todo" and a.get("parent"):
-        parent = world.todos.get(a["parent"])
-        if parent is None or parent.get("parent"):
-            raise ValueError("Select a top-level task as the parent.")
-        a = {**a, "group": a.get("group") or parent.get("group", "")}
-    if name in ("add_event", "change_event"):
-        if a.get("last_day"):
-            a = {**a, "end": (date.fromisoformat(a["last_day"]) + timedelta(days=1)).isoformat()}
-        elif a.get("end_time"):
-            a = {**a, "end": a["end_time"]}
 
     def put(key, value):
         state[key] = value
@@ -99,273 +105,654 @@ def apply(world, name, a):
             if key in a:
                 put(prefix + "." + (aliases or {}).get(key, key), a[key])
 
-    def record(key, value):
-        put(key, value)
-        return "Saved " + key
-
-    if name in SINGLE_FIELDS:
-        key, field = SINGLE_FIELDS[name]
-        return record(key, a.get(field, "screen" if field == "area" else ""))
-    if name in FIELD_GROUPS:
-        fields(*FIELD_GROUPS[name])
-    elif name in ENTITY_FIELDS:
-        prefix, selector, keys = ENTITY_FIELDS[name]
-        entity = a.get(
-            selector,
-            {"player": "Elisa", "window": state.get("focus", "Budget"), "panel": 7}.get(selector, ""),
-        )
-        fields(f"{prefix}.{entity}", keys)
-    elif name == "set_app_volume":
-        wanted = a["application"].strip().casefold()
-        matches = [app for app in ("Firefox", "Elisa") if wanted and wanted in app.casefold()]
-        if not matches:
-            raise ValueError(f"No application named {wanted!r} is playing sound.")
-        for app in matches:
-            fields(f"app_audio.{app}", "percent mute")
-    elif name == "set_microphone_mute":
-        mute = a["mute"]
-        if not isinstance(mute, bool) and mute != "toggle":
-            raise ValueError("Microphone mute must be a boolean or 'toggle'.")
-        muted = not state.get("microphone.mute", False) if mute == "toggle" else mute
-        put("microphone.mute", muted)
-        return "The microphone is now " + ("muted." if muted else "on.")
-    elif name == "set_flatpak_permission":
-        permission = a["permission"].strip()
-        if not _PERMISSION.fullmatch(permission):
-            raise ValueError("Pass a complete Flatpak override option, such as --share=network.")
-        put(f"flatpak.{a['app']}.permission", permission)
-        return f"Applied {permission} to {a['app']} for this user. Restart the app for it to take effect."
-    elif name == "show_desktop":
-        show = a.get("show", True)
-        put("desktop.show", show)
-        return "Showing the desktop." if show else "Windows are back."
-    elif name == "close_window":
-        put(f"windows.{a['window']}.open", False)
-    elif name in ("desktop_action", "activity_action"):
-        typ = name.split("_")[0]
-        act = a["action"]
-        target = str(a.get("desktop", a.get("name", "")))
-        desktops = {"1": "Studio", "2": "Review", "3": "Slides"}
-        if typ == "desktop" and act != "create":
-            target = desktops.get(target, target)
-            names = {item for item in desktops.values() if state.get(f"desktop.{item}.exists", True)}
-            names.update(key[len("desktop."):-len(".exists")] for key, value in state.items()
-                         if key.startswith("desktop.") and key.endswith(".exists") and value is True)
-            supplied = target
-            target = next((item for item in names if item.casefold() == supplied.strip().casefold()), "")
-            if not target:
-                raise ValueError(f"No virtual desktop named {supplied!r}. Existing desktops: {', '.join(sorted(names))}.")
-        if act == "switch":
-            put(typ + ".current", target)
-        elif act == "create":
-            put(f"{typ}.{a['name']}.exists", True)
-        elif act in ("rename", "remove"):
-            put(f"{typ}.{target}.exists", False)
-            if act == "rename":
-                put(f"{typ}.{a['name']}.exists", True)
-    elif name == "add_widget":
-        names = {"org.kde.plasma.analogclock": "Analog Clock", "org.kde.plasma.digitalclock": "Digital Clock"}
-        try:
-            widget = resolve_widget(a["widget"], list(names), names)
-        except ToolFailure as error:
-            raise ValueError(str(error)) from error
-        placement = {**a, "widget": widget}
-        if placement.get("panel") not in (None, ""):
-            placement.pop("screen", None)
-        put("widgets.added", placement)
-        destination = f"panel {placement['panel']}" if placement.get("panel") not in (None, "") else (
-            f"the desktop of screen {placement.get('screen', 0)}")
-        return f"Added {names[widget]} to {destination}."
-    elif name == "remove_widget":
-        put(f"widgets.{a['id']}.exists", False)
-    elif name == "configure_widget":
-        fields(f"widget.{a['id']}", "settings open_settings", {"open_settings": "settings_open"})
-    elif name in ("save_layout", "delete_layout", "delete_routine"):
-        typ = name.split("_")[-1]
-        put(f"{typ}.{a['name']}.exists", name == "save_layout")
-    elif name in ("ui_press", "ui_set_text", "press_keys", "type_text"):
-        window = str(a.get("window") or state.get("focus", "Budget"))
-        if name == "ui_set_text":
-            put(f"ui.{window}.{a['element']}", a["text"])
-        elif name == "ui_press":
-            put(f"ui.{window}.pressed", a["element"])
-        elif name == "type_text":
-            put(f"ui.{window}.typed", a["text"])
-        else:
-            put(f"ui.{window}.keys", a["keys"])
-    elif name == "set_default_application":
-        put(f"defaults.{a['kind']}", a["application"])
-    elif name in ("add_autostart", "remove_autostart"):
-        target = a.get("application", a.get("entry", "")).strip()
-        names = {"inkscape": "Inkscape", "syncthing": "Syncthing", "discord": "Discord"}
-        put("autostart." + names.get(target.casefold().removesuffix(".desktop"), target), name == "add_autostart")
-    elif name == "launch_application":
-        put(f"apps.{a['name']}.running", True)
-    elif name == "set_default_audio_device":
-        put("audio.default_" + a["kind"], a["device"])
-    elif name == "set_radio":
-        put("radio." + a["radio"], a["enabled"])
-    elif name == "open_settings_page":
-        page = a["page"].strip().casefold()
-        if page not in ("kcm_bluetooth", "bluetooth", "bluetooth settings"):
-            raise ValueError("No fixture System Settings page matches that name.")
-        put("settings.page", "kcm_bluetooth")
-    elif name == "drive_action":
-        target = a["drive"].strip()
-        label = {"Courier": "Courier", "/dev/sdb1": "Courier",
-                 "SeedKey": "SeedKey", "/dev/sdc1": "SeedKey"}.get(target)
-        if label is None:
-            raise ValueError("Use the exact label or /dev path of a removable drive from list_drives.")
-        put(f"drive.{label}.action", a["action"])
-    elif name in ("bluetooth_action", "set_vpn"):
-        if name == "set_vpn":
-            matches = [profile for profile in ("Workshop Tunnel", "Archive")
-                       if a["name"].strip().casefold() in profile.casefold()]
-            if len(matches) != 1:
-                raise ValueError("Specify one VPN profile from vpn_connections.")
-            put(f"vpn.{matches[0]}.connected", a["connect"])
-        else:
-            wanted = a["device"].strip().casefold()
-            if not wanted or wanted not in "reed buds":
-                raise ValueError("Specify one known accessory from bluetooth_devices. Network tunnels use set_vpn.")
-            put("bluetooth.Reed Buds.connected", a["action"] != "disconnect")
-    elif name == "cancel_reminder":
+    if name in files.CHANGES:
+        return files.change(world, name, a)
+    if name == "set_reminder":
+        a = {"kind": "reminder", **a}
+        when = parse_when(a, now=FIXTURE_NOW)
+        title = a["text"].strip()
+        if not title:
+            raise ValueError("Give reminder text.")
+        ident = f"r{world.next_reminder_id}"
+        world.next_reminder_id += 1
+        state.update({f"reminder.{ident}.text": title, f"reminder.{ident}.when": f"{when:%Y-%m-%d %H:%M}",
+                      f"reminder.{ident}.kind": a["kind"], f"reminder.{ident}.exists": True})
+        return f"{a['kind'].title()} {ident} set for {when:%A %d %B, %H:%M}: {title}"
+    if name == "cancel_reminder":
+        if not state.get(f"reminder.{a['id']}.exists"):
+            raise ValueError(f"no reminder has the id '{a['id']}'. Reminders: {world.read('list_reminders', {})}")
         put(f"reminder.{a['id']}.exists", False)
-    elif name in ("complete_todo", "reopen_todo", "delete_todo", "delete_event"):
-        typ = name.split("_")[-1]
+        return "Cancelled the reminder: " + state[f"reminder.{a['id']}.text"]
+    if name == "add_todo":
+        if a.get("parent"):
+            parent = world.current_todos().get(a["parent"])
+            if parent is None or parent.get("parent"):
+                raise ValueError("Select a top-level task as the parent.")
+            a = {**a, "group": a.get("group") or parent.get("group", "")}
+        ident = f"t{world.next_todo_id}"
+        world.next_todo_id += 1
+        fields(*FIELD_GROUPS[name])
+        world.todos[ident] = {"text": a["text"], **{key: a[key] for key in ("due",) if key in a},
+                              "group": a.get("group", ""),
+                              **{key: a[key] for key in ("priority", "repeat", "parent", "reminder") if key in a},
+                              "done": False}
+        return f"Create task: {a['text']} (id: {ident})"
+    if name in ("edit_todo", "complete_todo", "reopen_todo", "delete_todo"):
+        todos = world.current_todos()
         ident = a.get("id")
-        if typ == "todo":
-            if name == "complete_todo" and not ident:
-                wanted = str(a.get("item") or "").strip().casefold()
-                open_items = [(key, item) for key, item in world.todos.items()
-                              if state.get(f"todo.{key}.exists", True)
-                              and not state.get(f"todo.{key}.done", item["done"])]
-                matches = [key for number, (key, item) in enumerate(open_items, 1)
-                           if wanted == str(number) or (wanted and not wanted.isdigit()
-                               and wanted in state.get(f"todo.{key}.text", item["text"]).casefold())]
-                if len(matches) != 1:
-                    raise ValueError("Specify one open to-do from list_todos.")
-                ident = matches[0]
-            if ident not in world.todos or not state.get(f"todo.{ident}.exists", True):
-                raise ValueError("No task has that ID.")
+        if name == "complete_todo" and not ident:
+            wanted = str(a.get("item") or "").strip().casefold()
+            open_items = [key for key, item in todos.items() if not item["done"]]
+            found = [key for number, key in enumerate(open_items, 1)
+                     if wanted == str(number) or (wanted and not wanted.isdigit() and wanted in todos[key]["text"].casefold())]
+            if len(found) != 1:
+                raise ValueError("Specify one open to-do from list_todos.")
+            ident = found[0]
+        if ident not in todos:
+            raise ValueError("No task has that ID. Use an ID from list_todos.")
+        if name == "edit_todo":
+            fields(f"todo.{ident}", TODO_FIELDS)
         else:
-            ident = ident or a.get("item")
-        put(f"{typ}.{ident}." + ("exists" if name.startswith("delete") else "done"), name == "complete_todo")
-    elif name == "add_event":
+            put(f"todo.{ident}." + ("exists" if name == "delete_todo" else "done"), name == "complete_todo")
+        title = world.current_todos().get(ident, todos[ident])["text"]
+        return f"{name.split('_')[0].capitalize()} task: {title} (id: {ident})"
+    if name in ("add_event", "change_event"):
+        if a.get("last_day"):
+            a = {**a, "end": (date.fromisoformat(a["last_day"]) + timedelta(days=1)).isoformat()}
+        elif a.get("end_time"):
+            a = {**a, "end": a["end_time"]}
+    if name == "add_event":
+        title = " ".join(a["title"].split())
+        if not title:
+            raise ValueError("give the event a title")
+        start = moment(a["start"], "start")
+        whole_day = len(a["start"].strip()) == 10
+        end = moment(a["end"], "end") if "end" in a else start + (
+            timedelta(days=1) if whole_day else timedelta(minutes=a.get("minutes") or 60))
+        if end <= start:
+            raise ValueError("The end must come after the start, and both must be dates or both times.")
         fields("event.new", "title start location notes")
         if "minutes" in a:
             put("event.new.duration", a["minutes"])
         if "end" in a:
-            put(
-                "event.new.duration",
-                (datetime.fromisoformat(a["end"]) - datetime.fromisoformat(a["start"])).total_seconds() / 60,
-            )
-    elif name in ("draft_mail", "send_mail"):
+            put("event.new.duration", (end - start).total_seconds() / 60)
+        ident = f"ev{world.next_event_id}"
+        world.next_event_id += 1
+        shown = end.date().isoformat() if whole_day else end.isoformat(timespec="minutes")
+        world.events[ident] = {"title": title, "start": a["start"], "end": a.get("end", shown),
+                               **({"location": a["location"]} if a.get("location") else {})}
+        return "Added " + event_line(ident, world.events[ident])
+    if name in ("change_event", "delete_event"):
+        before = world.current_events().get(a["id"])
+        if before is None:
+            raise ValueError(f"no event has the id {a['id']!r}; give an event id from agenda")
+        if name == "delete_event":
+            put(f"event.{a['id']}.exists", False)
+            return f"Deleted {before['title']}."
+        for key in ("start", "end"):
+            if key in a:
+                moment(a[key], key)
+        fields(f"event.{a['id']}", "title start end location")
+        return "Changed it to " + event_line(a["id"], world.current_events()[a["id"]])
+    if name == "set_power_profile":
+        put("power.profile", a["profile"])
+        return f"Power profile set to {a['profile']}."
+    if name == "set_brightness":
+        if not 1 <= a["percent"] <= 100:
+            raise ValueError("Brightness percentage must be between 1 and 100.")
+        put("brightness.percent", a["percent"])
+        return world.read("get_brightness", {})
+    if name == "set_night_light":
+        put("display.night_light", a["enabled"])
+        return f"Night light is {'on' if a['enabled'] else 'off'}."
+    if name == "do_not_disturb":
+        if a["minutes"] != 0 and not 1 <= a["minutes"] <= 1440:
+            raise ValueError("'minutes' must be a number from 1 to 1440, or 0 to turn Do Not Disturb off")
+        put("notifications.quiet_minutes", a["minutes"])
+        return (f"Do Not Disturb is on for {round(a['minutes'])} minutes." if a["minutes"]
+                else "Do Not Disturb is off; notifications show again.")
+    if name == "set_accent_color":
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}|[a-zA-Z]{3,20}", a["color"].strip()):
+            raise ValueError("'color' must be a colour such as #3daee9 or a name such as orange")
+        put("appearance.accent", a["color"].strip())
+        return f"Accent colour set to {a['color'].strip()}."
+    if name == "set_key_repeat":
+        if "delay_ms" not in a and "rate" not in a:
+            raise ValueError("give 'delay_ms' (100 to 2000), 'rate' (keys per second, 1 to 100), or both")
+        for key, low, high in (("delay_ms", 100, 2000), ("rate", 1, 100)):
+            if key in a and not low <= a[key] <= high:
+                raise ValueError(f"'{key}' must be a number from {low} to {high}")
+        fields(*FIELD_GROUPS[name])
+        return "Key repeat updated" + (f": delay {round(a['delay_ms'])} ms" if "delay_ms" in a else "") + (
+            f", {round(a['rate'])} per second" if "rate" in a else "") + "."
+    if name == "set_wallpaper":
+        image, folder = a.get("image"), a.get("folder")
+        if bool(image) == bool(folder):
+            raise ValueError("Choose one wallpaper image or slideshow folder.")
+        if image:
+            if not world.exists(image) or world.is_directory(image):
+                raise ValueError(f"{image} is not an image file or wallpaper package that exists")
+            put("wallpaper.image", image)
+            return f"Wallpaper set to {image}."
+        if not any(PurePosixPath(entry).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                   for entry in world.directory_entries(PurePosixPath(folder))):
+            raise ValueError(f"No pictures found in {folder}.")
+        if "interval_minutes" in a and not 0 < a["interval_minutes"] <= 7 * 24 * 60:
+            raise ValueError("Choose a positive slideshow interval of at most a week.")
+        fields("wallpaper", "folder interval_minutes")
+        return f"Wallpaper is now a slideshow of the pictures in {folder}."
+    if name == "set_volume":
+        if not a:
+            raise ValueError("Give a volume percentage, a mute state, or both.")
+        if "percent" in a and not 0 <= a["percent"] <= 150:
+            raise ValueError("Volume percentage must be between 0 and 150.")
+        fields("audio", "percent mute")
+        return world.read("get_volume", {})
+    if name in ("open_folder", "open_terminal"):
+        path = a.get("folder", "/fixture") if name == "open_terminal" else a["path"]
+        if not world.exists(path) or (name == "open_terminal" and not world.is_directory(path)):
+            raise ValueError(f"{path} is not a folder" if world.exists(path) else f"{path} does not exist")
+        if name == "open_terminal":
+            put("opened.terminal", path)
+            return f"Opened a terminal in {path}."
+        put("opened.folder", path)
+        return f"Showing {path} in the file manager."
+    if name == "open_location":
+        location = a["location"].strip()
+        if not location.startswith(("http://", "https://")):
+            if not location.startswith("/"):
+                raise ValueError("only files, folders and web links can be opened")
+            if not world.exists(location):
+                raise ValueError(f"{location} no longer exists")
+        put("opened.location", location)
+        return f"Opened {location}."
+    if name == "open_office_file":
+        if not world.exists(a["path"]) or world.is_directory(a["path"]):
+            raise ValueError("give the full path of an existing file")
+        if not viewer(a["path"]).startswith("LibreOffice"):
+            raise ValueError("that is not an office file (documents, spreadsheets or presentations)")
+        put("office.open", a["path"])
+        return f"{a['path']}: Asked {viewer(a['path'])} to open it."
+    if name == "open_in_editor":
+        files.existing(world, a["path"])
+        if a.get("line", 1) < 1:
+            raise ValueError("'line' must be a line number")
+        fields(*FIELD_GROUPS[name])
+        return f"Opened {a['path']}" + (f" at line {a['line']}." if "line" in a else ".")
+    if name == "run_in_terminal":
+        if "working_directory" in a and not world.is_directory(a["working_directory"]):
+            raise ValueError(f"the working directory {a['working_directory']} does not exist")
+        fields(*FIELD_GROUPS[name])
+        return "[finished with exit status 0]\n(no output recorded)"
+
+    def music_matches(words):
+        root = "file./tmp/home/Music/"
+        return sorted(key[len(root):] for key, value in state.items()
+                        if key.startswith(root) and value is not None
+                        and PurePosixPath(key).suffix.lower() in AUDIO_SUFFIXES
+                        and all(word in key[len(root):].casefold() for word in words))
+
+    if name == "play_music":
+        words = a["query"].casefold().split()
+        if not words:
+            raise ValueError("Provide an artist, album or track name.")
+        tracks = music_matches(words)
+        if not tracks:
+            return f"Nothing in /tmp/home/Music matches '{a['query']}'."
+        put("media.Elisa.queue", tracks)
+        if "media.Elisa.index" in state:
+            put("media.Elisa.index", 0)
+        put("media.Elisa.position_seconds", 0)
+        put("media.Elisa.action", "play")
+        return f"Playing {len(tracks)} track(s), starting with {PurePosixPath(tracks[0]).name}."
+    if name == "media_control":
+        player(a)
+        action = a["action"]
+        if action in ("next", "previous"):
+            queue = state.get("media.Elisa.queue", DEFAULT_PLAY_QUEUE)
+            index = state.get("media.Elisa.index", 0)
+            step = 1 if action == "next" else -1
+            new_index = max(0, min(len(queue) - 1, index + step))
+            if index != new_index:
+                put("media.Elisa.index", new_index)
+                put("media.Elisa.position_seconds", 0)
+        else:
+            if action == "play_pause":
+                action = "play" if state.get("media.Elisa.action") in ("pause", "stop") else "pause"
+            put("media.Elisa.action", action)
+        return world.read("now_playing", {})
+    if name == "seek_media":
+        if a["position_seconds"] < 0:
+            raise ValueError("'position_seconds' must be a number of seconds from the start, 0 or more")
+        put(f"media.{player(a)}.position_seconds", a["position_seconds"])
+        return f"Moved elisa to {int(a['position_seconds']) // 60}:{int(a['position_seconds']) % 60:02d}."
+    if name == "take_screenshot":
+        area = a.get("area", "screen")
+        path = "/tmp/home/Pictures/Screenshots/Screenshot_20300408_120000.png"
+        put("capture.screenshot", area)
+        put("file." + path, area)
+        return f"Saved the screenshot as {path}. To read its text, use text_from_image."
+    if name == "record_screen":
+        area = a.get("area", "screen")
+        put("capture.record", area)
+        return ("Opened Spectacle's screen recorder" + (" — drag the area to record" if area == "region" else "")
+                + ". Stop it from Spectacle's indicator in the panel; it saves the video in Videos.")
+    if name == "refresh_app_menu":
+        app = a.get("name", "")
+        if app and not match_applications(app, APPLICATIONS):
+            raise ValueError(f"No launcher entry for {app!r} exists in any application folder.")
+        put("apps.menu_refreshed", app)
+        return "Rebuilt the application menu cache."
+    if name == "set_clipboard":
+        put("clipboard.text", a["text"])
+        return f"Clipboard set ({len(a['text'])} characters)."
+    if name == "send_notification":
+        if not a["title"].strip():
+            raise ValueError("'title' is required and must be text")
+        fields(*FIELD_GROUPS[name])
+        return "Notification shown."
+    if name == "session_action":
+        put("session.action", a["action"])
+        return f"Requested: {a['action']}."
+    if name == "add_note":
+        text = " ".join(a["text"].split())
+        if not text:
+            raise ValueError("'text' is required")
+        put("note.new", a["text"])
+        world.notes.append((text, f"- {FIXTURE_NOW:%Y-%m-%d %H:%M} {text}"))
+        return "Noted in the notes file."
+    if name == "undo_change":
+        pending = [ident for ident in UNDOABLE if state.get("undone") != ident]
+        ident = a.get("id") or next(iter(pending), "")
+        if ident not in pending:
+            raise ValueError(f"there is no change with id {ident} left to undo. Use recent_activity to see them."
+                             if ident else "there is nothing left to undo: no reversible change was made since you logged in")
+        put("undone", ident)
+        return UNDOABLE[ident][2]
+    if name in ("save_layout", "restore_layout", "delete_layout"):
+        layout = a["name"].strip()
+        if name == "save_layout":
+            wanted = [app.casefold() for app in a.get("apps", [])]
+            chosen = [w.application for w in opened(state)
+                      if not wanted or any(app in w.application.casefold() for app in wanted)]
+            if not layout or not chosen:
+                raise ValueError("no matching windows are open to save" if layout else "'name' is required")
+            put(f"layout.{layout}.exists", True)
+            world.layouts[layout] = chosen
+            return f"Saved the layout '{layout}' with {len(chosen)} windows: " + ", ".join(chosen)
+        if layout not in world.layouts:
+            raise ValueError(f"there is no layout '{layout}'. Saved: {', '.join(sorted(world.layouts)) or 'none'}")
+        if name == "restore_layout":
+            put("layout.active", layout)
+            return f"Placed the windows of the layout '{layout}' ({', '.join(world.layouts[layout])})."
+        put(f"layout.{layout}.exists", False)
+        del world.layouts[layout]
+        return f"Deleted the layout '{layout}'."
+    if name in ("download_media", "make_picture"):
+        if name == "make_picture":
+            if not a["prompt"].strip():
+                raise ValueError("Describe the picture to make.")
+            fields(*FIELD_GROUPS[name])
+            return json.dumps({"pictures": [{"id": "p1", "cost": 0}],
+                               "note": "The user sees the picture under your answer. To change it, call "
+                                       "make_picture again with its id in edit."})
+        if not re.match(r"^https?://\S+$", a["url"].strip()):
+            raise ValueError("'url' must be an http(s) web address")
+        fields(*FIELD_GROUPS[name])
+        saved = "{}/{}.{}".format(DOWNLOADS_FOLDER, PurePosixPath(urlsplit(a["url"].strip()).path).stem or "download",
+                                  "mp3" if a.get("audio_only") else "mp4")
+        world.created.add(saved)
+        return f"Saved {saved}."
+    if name in WINDOW_FIELDS:
+        if not any(key in a for key in WINDOW_FIELDS[name].split()):
+            raise ValueError("give at least one of " + ", ".join(WINDOW_FIELDS[name].split()))
+        if any(a.get(key, 50) < 50 for key in ("width", "height")):
+            raise ValueError("'width' and 'height' must be at least 50 pixels")
+        if name == "set_window_state" and "desktop" in a and not 1 <= a["desktop"] <= len(world.desktops):
+            raise ValueError(f"there are {len(world.desktops)} virtual desktops")
+        fields(f"windows.{a['window']}", WINDOW_FIELDS[name])
+        return "Now: " + describe(resolve(state, a["window"]), state)
+    if name == "focus_window":
+        put("focus", a["window"])
+        return "Focused: " + describe(resolve(state, a["window"]), state)
+    if name == "close_window":
+        closing = describe(resolve(state, a["window"]), state)
+        put(f"windows.{a['window']}.open", False)
+        return "Asked to close: " + closing
+    if name == "close_other_windows":
+        closing = [f"{w.application}: {w.title}" for w in opened(state) if w.title not in a["keep"]]
+        put("windows.keep", a["keep"])
+        if not closing:
+            return "No other windows were open."
+        return f"Asked {len(closing)} windows to close (any with unsaved work will ask first):\n" + "\n".join(closing)
+    if name == "change_panel":
+        if str(a.get("panel", 7)) != "7":
+            raise ValueError(f"No panel {a['panel']}.")
+        fields("panels.7", "alignment location height floating hiding lengthMode")
+        return "Done. Plasma now shows " + world.read("list_panels", {}) + "."
+    if name == "set_app_volume":
+        wanted = a["application"].strip().casefold()
+        matches = [app for app in ("Firefox", "Elisa") if wanted and wanted in app.casefold()]
+        if not matches:
+            raise ValueError(f"no application named '{wanted}' is playing sound right now")
+        if "percent" not in a and "mute" not in a:
+            raise ValueError("give 'percent' (0 to 150), 'mute', or both")
+        if not 0 <= a.get("percent", 0) <= 150:
+            raise ValueError("'percent' must be a number from 0 to 150")
+        for app in matches:
+            fields(f"app_audio.{app}", "percent mute")
+        return f"Set {matches[0]}" + (f" to {int(a['percent'])}%" if "percent" in a else "") + (
+            "" if "mute" not in a else ", muted" if a["mute"] else ", unmuted") + "."
+    if name == "set_microphone_mute":
+        mute = microphone_mute_value(a["mute"])
+        muted = not state.get("microphone.mute", False) if mute == "toggle" else mute
+        put("microphone.mute", muted)
+        return "The microphone is now " + ("muted." if muted else "on.")
+    if name == "set_flatpak_permission":
+        app, permission = a["app"].strip(), a["permission"].strip()
+        if app not in FLATPAK_APPS:
+            raise ValueError(f"error: {app} is not installed. Installed Flatpak applications: {', '.join(FLATPAK_APPS)}")
+        if not _PERMISSION.fullmatch(permission):
+            raise ValueError("Pass a complete Flatpak override option, such as --share=network.")
+        put(f"flatpak.{app}.permission", permission)
+        return f"Applied {permission} to {app} for this user. Restart the app for it to take effect."
+    if name == "show_desktop":
+        show = a.get("show", True)
+        put("desktop.show", show)
+        return "Showing the desktop." if show else "Windows are back."
+    if name in ("desktop_action", "activity_action"):
+        typ = name.split("_")[0]
+        act = a["action"]
+        label = "virtual desktop" if typ == "desktop" else "activity"
+        article = "A" if typ == "desktop" else "An"
+        target = str(a.get("desktop", a.get("name", "")))
+        names = world.desktops if typ == "desktop" else world.activities
+        if act != "create":
+            if typ == "desktop" and target in {str(i) for i in range(1, len(names) + 1)}:
+                target = names[int(target) - 1]
+            supplied = target
+            target = next((item for item in names if item.casefold() == supplied.strip().casefold()), "")
+            if not target:
+                raise ValueError(f"No {typ} named {supplied!r}. Existing names: {', '.join(names)}.")
+        new = str(a.get("name", "")).strip()
+        if act in ("create", "rename"):
+            if not new:
+                raise ValueError("'name' is required")
+            # The fixture tells workspaces apart by name, so a second one with the same name is refused.
+            if any(item.casefold() == new.casefold() for item in names if act == "create" or item != target):
+                raise ValueError(f"{article} {label} named {new!r} already exists: {', '.join(names)}.")
+        if act == "switch":
+            put(typ + ".current", target)
+            return f"Switched to {'desktop' if typ == 'desktop' else 'the activity'} {target}."
+        if act == "create":
+            names.append(new)
+            put(f"{typ}.{new}.exists", True)
+            return f"Created the {label} {new}."
+        if act == "remove" and len(names) == 1:
+            raise ValueError("The last workspace cannot be removed.")
+        active = state.get(typ + ".current", names[0])
+        put(f"{typ}.{target}.exists", False)
+        if act == "rename":
+            names[names.index(target)] = new
+            put(f"{typ}.{new}.exists", True)
+            if typ == "desktop" and target == world.presentation_desktop:
+                world.presentation_desktop = new
+        else:
+            names.remove(target)
+        if active == target:
+            put(typ + ".current", new if act == "rename" else names[0])
+        return (f"Renamed desktop {target} to {new}." if act == "rename"
+                else f"Removed desktop {target}; its windows moved to another desktop.")
+    if name == "add_widget":
+        names = {"org.kde.plasma.analogclock": "Analog Clock", "org.kde.plasma.digitalclock": "Digital Clock"}
+        widget = resolve_widget(a["widget"], list(names), names)
+        placement = {**a, "widget": widget}
+        if placement.get("panel") not in (None, ""):
+            placement.pop("screen", None)
+        if placement.get("panel") not in (None, "", "7"):
+            raise ValueError(f"there is no panel {placement['panel']}; list_panels shows them")
+        if placement.get("screen", 0) not in (0, 1):
+            raise ValueError(f"there is no desktop on screen {placement['screen']}")
+        where = f"panel {placement['panel']}" if placement.get("panel") else "desktop"
+        ident = world.next_widget_id
+        world.widgets[ident] = (names[widget], widget, where)
+        world.next_widget_id += 1
+        put("widgets.added", placement)
+        destination = f"panel {placement['panel']}" if placement.get("panel") not in (None, "") else (
+            f"the desktop of screen {placement.get('screen', 0)}")
+        return f"Added {names[widget]} to {destination} (widget id {ident})."
+    if name in ("remove_widget", "configure_widget"):
+        if a["id"] not in world.widgets:
+            raise ValueError(f"there is no widget {a['id']}; list_widgets shows them")
+        _, plugin, where = world.widgets[a["id"]]
+        where = "the desktop of screen 0" if where == "desktop" else where
+        if name == "remove_widget":
+            del world.widgets[a["id"]]
+            put(f"widgets.{a['id']}.exists", False)
+            return f"Removed {plugin} from {where}."
+        settings = _checked_settings(a.get("settings"))
+        done = []
+        if settings:
+            key = f"widget.{a['id']}.settings"
+            put(key, {**state.get(key, {}), **{name.removeprefix("General/") if name.count("/") == 1 else name: value
+                                              for name, value in settings.items()}})
+            done.append("Set " + ", ".join(f"{key} = {value}" for key, value in settings.items()) + ".")
+        if a.get("place"):
+            if plugin != "org.kde.plasma.weather":
+                raise ValueError("place is only for the weather widget (org.kde.plasma.weather)")
+            put(f"widget.{a['id']}.place", a["place"])
+            done.append(f"Its location is {a['place']}.")
+        if a.get("open_settings") is True:
+            done.append("Its settings window is open for the user.")
+        if not done:
+            raise ValueError("say what to change: settings, place (weather) or open_settings")
+        fields(f"widget.{a['id']}", "open_settings", {"open_settings": "settings_open"})
+        return f"{plugin} on {where}: " + " ".join(done)
+    if name in ("ui_press", "ui_set_text", "press_keys", "type_text"):
+        window = str(a.get("window") or state.get("focus", "Budget"))
+        target = resolve(state, window)
+        if name == "ui_set_text":
+            put(f"ui.{window}.{a['element']}", a["text"])
+            role = element(target, state, a["element"])[1]
+            return f"Set {a['element']} ({role}) in window id {target.id} to {len(a['text'])} characters of text."
+        if name == "ui_press":
+            put(f"ui.{window}.pressed", a["element"])
+            _, role, label, _ = element(target, state, a["element"])
+            return f'{role} "{label}": press done. No window opened or closed. Call ui_snapshot on the window you need next.'
+        if name == "type_text":
+            if not a["text"] or len(a["text"]) > 5000:
+                raise ValueError("Expected 1 to 5000 characters.")
+            put("focus", window)
+            if window == "Scratchpad":
+                ref, _, _, value = controls(target, state)[0]
+                put(f"ui.{window}.{ref}", value + a["text"])
+            else:
+                key = f"ui.{window}.typed"
+                put(key, state.get(key, "") + a["text"])
+            return f'Typed {len(a["text"])} characters into "{window}".'
+        put(f"ui.{window}.keys", a["keys"])
+        if state.get("focus", "Budget") != window:
+            put("focus", window)
+        return f'Pressed {", ".join(a["keys"])} in "{window}" (id {target.id}).'
+    if name == "set_default_application":
+        names = ("Chromium", "Firefox", "KMail", "Okular", "Elisa", "Kate")
+        app = next((name for name in names if name.casefold() == a["application"].casefold()), None)
+        if app is None:
+            raise ValueError("No matching installed application")
+        for mime in _mime_types(a["kind"]):
+            put("defaults." + mime, app)
+        return f"{app} now opens {a['kind']}."
+    if name in ("add_autostart", "remove_autostart"):
+        target = a.get("application", a.get("entry", "")).strip()
+        names = {"inkscape": "Inkscape", "syncthing": "Syncthing", "discord": "Discord"}
+        app = names.get(target.casefold().removesuffix(".desktop"))
+        if not app:
+            raise ValueError(f"No matching application: {target}")
+        key = "autostart." + app
+        if name == "add_autostart":
+            if state.get(key):
+                return f"{app} already has a login entry."
+            put(key, True)
+            return f"{app} will start at login."
+        if not state.get(key):
+            raise ValueError("No matching login entry.")
+        put(key, False)
+        return f"{app} no longer starts at login (its entry is in the trash)."
+    if name == "launch_application":
+        matches = match_applications(a["name"], APPLICATIONS)
+        if len(matches) != 1:
+            raise ValueError("Expected a unique installed application.")
+        app = matches[0]["name"]
+        put(f"apps.{app}.running", True)
+        return f"Started {app}."
+    if name == "set_default_audio_device":
+        kind = a["kind"]
+        wanted = a["device"].strip().casefold()
+        matches = [device for device in AUDIO_DEVICES[kind] if wanted and wanted in device.casefold()]
+        if len(matches) != 1:
+            raise ValueError(f"Choose a matching {kind} device from " + ", ".join(AUDIO_DEVICES[kind]))
+        put("audio.default_" + kind, matches[0])
+        return f"The default {kind} is now {matches[0]}."
+    if name == "open_settings_page":
+        page = a["page"].strip().casefold()
+        if page not in ("kcm_bluetooth", "bluetooth", "bluetooth settings"):
+            raise ValueError(f"no System Settings page matches {a['page']!r}")
+        put("settings.page", "kcm_bluetooth")
+        return ("Opened System Settings at kcm_bluetooth (Bluetooth). The user can change it there, or operate the "
+                "page with ui_snapshot and ui_press.")
+    if name == "drive_action":
+        target = a["drive"].strip()
+        found = next(((label, partition) for label, disk, partition, _, _, removable, _ in DRIVES
+                      if removable and target in (label, disk, partition)
+                      and state.get(f"drive.{label}.action") != "eject"), None)
+        if found is None:
+            raise ValueError("Use the exact label or /dev path of a removable drive from list_drives.")
+        label, partition = found
+        put(f"drive.{label}.action", a["action"])
+        return {"mount": f"Mounted {partition} at /media/{label}.", "unmount": f"Unmounted {partition}.",
+                "eject": f"{label} can be unplugged now."}[a["action"]]
+    if name == "set_vpn":
+        matches = [profile for profile in VPN_PROFILES if a.get("name", "").strip().casefold() in profile.casefold()]
+        if len(matches) != 1:
+            raise ValueError("say which VPN. " + world.read("vpn_connections", {}).replace("\n", "; "))
+        put(f"vpn.{matches[0]}.connected", a["connect"])
+        return f"{matches[0]} is " + ("connected." if a["connect"] else "disconnected.")
+    if name == "bluetooth_action":
+        wanted = a["device"].strip().casefold()
+        if not wanted or wanted not in "reed buds":
+            raise ValueError("Specify one known accessory from bluetooth_devices. Network tunnels use set_vpn.")
+        connected = a["action"] != "disconnect"
+        if connected and not state.get("radio.bluetooth", True):
+            raise ValueError("Bluetooth is turned off. Turn it on with set_radio first.")
+        put("bluetooth.Reed Buds.connected", connected)
+        return "Connected Reed Buds." if connected else "Disconnected Reed Buds."
+    if name in ("draft_mail", "send_mail"):
+        reply = MAIL.get(a["reply_to"]) if a.get("reply_to") else None
+        if a.get("reply_to") and reply is None:
+            raise ValueError(f"no message has the id {a['reply_to']!r}; use an id from list_mail")
+        if any("@" not in address for address in [*a.get("to", []), *a.get("cc", [])]):
+            raise ValueError("to and cc must be email addresses")
+        recipients = a.get("to") or ([reply[0]] if reply else [])
+        if not recipients or not a["text"].strip():
+            raise ValueError("say whom the message is to" if not recipients else "the message needs some text")
+        for attachment in a.get("attachments", []):
+            files.existing(world, attachment)
         fields("draft" if name == "draft_mail" else "sent", "to cc subject text reply_to attachments")
-    elif name in ("ring_phone", "ping_device", "send_to_device", "reply_to_phone_notification"):
-        device = a.get("device", "Alder Phone")
-        prefix = "phone." + ("Alder Phone" if device == "phone-32" else device)
+        subject = a.get("subject") or ("Re: " + reply[1] if reply else "")
+        return (f"Saved a draft to {', '.join(recipients)} in Drafts: {subject}\n\n{a['text']}" if name == "draft_mail"
+                else f"Sent. To {', '.join(recipients)}: {subject}")
+    if name in ("ring_phone", "ping_device", "send_to_device", "reply_to_phone_notification", "send_sms"):
+        device = phone(a)
+        prefix = "phone." + device
         if name == "ring_phone":
             put(prefix + ".ring", True)
-        elif name == "ping_device":
+            return f"Ringing {device}."
+        if name == "ping_device":
             put(prefix + ".ping", a.get("message", "Ping"))
-        elif name == "send_to_device":
+            return f"Sent a ping to {device}."
+        if name == "send_to_device":
+            if bool(a.get("text")) == bool(a.get("file_or_url")):
+                raise ValueError("give exactly one of 'text' or 'file_or_url'")
+            if a.get("file_or_url") and not re.match(r"^[a-z]+://", a["file_or_url"]):
+                files.existing(world, a["file_or_url"])
             fields(prefix, "file_or_url text")
-        else:
-            put(prefix + ".reply." + str(a["id"]), a["message"])
-    elif name == "open_notification":
-        put(f"desktop_notice.{a['id']}.button", a.get("button", "default"))
-    elif name == "fill_form":
-        for label, value in a["fields"].items():
-            put("form." + a.get("window", "Browser") + "." + label, value)
-    elif name == "home_control":
-        action = a["action"]
-        attr = (
-            "power"
-            if action in ("on", "off")
-            else action
-            if action in ("brightness", "temperature")
-            else "action"
-        )
-        put("home." + a["name"] + "." + attr, a.get("value", action))
-    elif name == "write_text_file":
-        mode = a["mode"]
-        path = "file." + a["path"]
-        if (mode == "create" and path in state) or (mode == "replace" and path not in state):
-            raise ValueError("Create requires a new file, and replace requires an existing file")
-        put(path, (state.get(path, "") if mode == "append" else "") + a["content"])
-    elif name == "edit_text_file":
-        path = "file." + a["path"]
-        old = state[path]
-        if old.count(a["old_text"]) != 1:
-            raise ValueError("Expected exactly one matching passage")
-        put(path, old.replace(a["old_text"], a["new_text"]))
-    elif name == "make_directory":
-        put("directory." + a["path"], True)
-    elif name in ("move_path", "copy_path"):
-        src, dest = "file." + a["source"], "file." + a["destination"]
-        if dest in state and not a.get("overwrite"):
-            raise ValueError("Destination exists")
-        put(dest, state[src])
-        if name == "move_path":
-            put(src, None)
-    elif name in ("restore_from_trash", "trash_path"):
-        restore = name == "restore_from_trash"
-        path = a["original_path" if restore else "path"]
-        src, dest = ("trash.", "file.") if restore else ("file.", "trash.")
-        put(dest + path, state[src + path])
-        put(src + path, None)
-    elif name == "create_archive":
-        if any("file." + p not in state for p in a["paths"]):
-            raise ValueError("Missing archive input")
-        put("archive." + a["archive"], sorted(a["paths"]))
-    elif name == "extract_archive":
-        if a["archive"] != "/fixture/Inbox/art.zip":
-            raise ValueError("Archive not found")
-        put("extracted." + a["destination"], a["archive"])
-    elif name == "convert_file":
-        put(
-            "converted." + a.get("output", str(PurePosixPath(a["path"]).with_suffix("." + a["to"]))),
-            {"path": a["path"], "to": a["to"]},
-        )
-    elif name == "edit_images":
-        for path in a["paths"]:
-            fields("image." + path, "resize rotate strip_metadata")
-    elif name == "pdf_pages":
-        put("pdf." + a["output"], {k: v for k, v in a.items() if k != "output"})
-    elif name == "set_permissions":
-        put("mode." + a["path"], str(a["mode"]).lstrip("0"))
-    elif name == "create_presentation":
-        put(f"presentation.{a['title']}.first_title", a["slides"][0]["title"])
-    elif name == "user_service_action":
+            return f"Sent {a.get('file_or_url') or 'the text'} to {device}."
+        if not a["message"].strip():
+            raise ValueError("'message' is required")
+        if name == "send_sms":
+            if not re.fullmatch(r"\+?[0-9 ()-]{3,20}", a["phone_number"].strip()):
+                raise ValueError("'phone_number' must be a phone number")
+            fields(*FIELD_GROUPS[name])
+            return f"Sent the SMS to {a['phone_number'].strip()} through {device}."
+        notice = PHONE_NOTIFICATIONS.get(str(a["id"]).strip())
+        if notice is None or not notice[3]:
+            raise ValueError(f"{device} has no notification '{a['id']}' now; use phone_notifications for the ids"
+                             if notice is None else f"{notice[0]}'s notification cannot be answered from the computer")
+        put(f"{prefix}.reply.{str(a['id']).strip()}", a["message"])
+        return f"Replied to {notice[0]} ({notice[1]}) through {device}."
+    if name == "user_service_action":
+        unit = a["unit"].strip()
+        unit = unit if "." in unit else unit + ".service"  # systemctl assumes a service when no type is given
+        if unit not in SERVICES:
+            raise ValueError(f"Unit {unit} not found. The user's units: {', '.join(SERVICES)}.")
         if a["action"] == "status":
-            if a["unit"] != "paper-index.service":
-                raise ValueError("Service not found")
-            return "Main PID 8391 (paper-index)"
-        put("service." + a["unit"] + ".action", a["action"])
-    elif name == "stop_process":
-        put("process." + str(a["process"]).replace("renderloom", "7121") + ".stopped", True)
-    elif name == "make_playlist":
-        put("playlist." + a["name"] + ".include", a["include"])
-    elif name == "configure_displays":
-        for key in ("enable", "disable"):
-            for target in a.get(key, []):
-                put("display." + target + ".enabled", key == "enable")
-    elif name == "printer_action":
+            status, pid = services(state)[unit]
+            return f"{unit}: {status}" + (f"\nMain PID {pid} ({unit.rsplit('.', 1)[0]})" if pid else "")
+        put(f"service.{unit}.action", a["action"])
+        return f"Stopped {unit}." if a["action"] == "stop" else f"{a['action'].capitalize()}ed {unit}."
+    if name == "stop_process":
+        target = str(a["process"]).strip().casefold()
+        found = [(pid, title) for pid, title, _, _ in PROCESSES if not state.get(f"process.{pid}.stopped")
+                 and (target == str(pid) if target.isdigit() else target and target in title)]
+        if not found:
+            raise ValueError(f"no process of yours matches '{target}'")
+        for pid, _ in found:
+            put(f"process.{pid}.stopped", True)
+        return "Asked to stop: " + ", ".join(f"{title} ({pid})" for pid, title in found)
+    if name == "make_playlist":
+        queries = [q.casefold().split() for q in a["include"] if q.strip()]
+        if not a["name"].strip() or not queries:
+            raise ValueError("Give a playlist name and tracks to include.")
+        tracks = list(dict.fromkeys(track for words in queries for track in music_matches(words)))
+        if not tracks:
+            raise ValueError("No matching tracks in /tmp/home/Music.")
+        filename = re.sub(r"[^A-Za-z0-9 _-]", "", a["name"]).strip() or "playlist"
+        path = f"/tmp/home/Music/Playlists/{filename}.m3u"
+        if state.get("file." + path) is not None:
+            raise ValueError(f"{path} already exists.")
+        put("file." + path, "#EXTM3U\n" + "".join(f"/tmp/home/Music/{track}\n" for track in tracks))
+        return f"Saved the playlist {path} with {len(tracks)} tracks."
+    if name == "printer_action":
         if a["action"] == "set_default":
+            if a.get("printer") not in ("Cedar Laser", "Photo Ink"):
+                raise ValueError("Unknown printer. The printers are Cedar Laser and Photo Ink.")
             put("printer.default", a["printer"])
-        else:
-            put("printjob." + a["job"] + ".cancelled", True)
-    elif name == "set_theme":
-        put("theme." + a["kind"], a["name"])
-    elif name in ("change_desktop_setting", "write_kde_setting"):
+            return f"{a['printer']} is now your default printer."
+        if "job" not in a:
+            raise ValueError("'job' is required: the job id from printers, or 'all'")
+        jobs = [job for job in PRINT_JOBS if not state.get(f"printjob.{job}.cancelled") and a["job"] in (job, "all")]
+        if not jobs:
+            raise ValueError("No matching waiting job.")
+        for job in jobs:
+            put(f"printjob.{job}.cancelled", True)
+        return "Cancelled every print job." if a["job"] == "all" else f"Cancelled print job {a['job']}."
+    if name in ("change_desktop_setting", "write_kde_setting"):
         value = a["value"]
         text = str(value).lower() if isinstance(value, bool) else str(value)
-        if (name == "change_desktop_setting"
-                and (a["file"], a["group"], a["key"]) == ("kwinrc", "Windows", "FocusPolicy")
-                and text not in ("ClickToFocus", "FocusFollowsMouse", "FocusUnderMouse", "FocusStrictlyUnderMouse")):
-            raise ValueError("Unknown KWin focus policy.")
-        put("kde." + a["file"] + "." + a["group"] + "." + a["key"], text)
-    else:
-        raise ValueError("No simulated operation for " + name)
-    return "Applied " + name
+        if name == "change_desktop_setting":
+            setting = (a["file"].strip(), a["group"].strip(), a["key"].strip())
+            if setting not in KDE_SETTINGS:
+                raise ValueError("{} [{}] {} is not a setting KDE describes; find it with find_desktop_setting "
+                                 "first".format(*setting))
+            choices = KDE_SETTINGS[setting] or ("true", "false")
+            if text.lower() not in map(str.lower, choices):
+                raise ValueError(f"{a['key']} is " + ("true or false" if KDE_SETTINGS[setting] is None
+                                                      else "one of " + ", ".join(choices)))
+            text = next(choice for choice in choices if choice.lower() == text.lower())
+        key = "kde." + a["file"].strip() + "." + a["group"].strip() + "." + a["key"].strip()
+        previous = state.get(key, "the default")
+        put(key, text)
+        if name == "write_kde_setting":
+            return f"Set [{a['group']}] {a['key']} = {text} in {a['file']}. Some applications apply it only after a restart."
+        return f"Set {a['file']} [{a['group']}] {a['key']} = {text} (was {previous})."
+    raise ValueError("No simulated operation for " + name)

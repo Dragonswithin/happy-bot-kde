@@ -310,7 +310,7 @@ def _write_quick_checkpoint(folder, manifest, prefix_size):
     print(f"Quick checkpoint {result['outcome'].upper()} {result['counts']}  {folder / 'quick-report.md'}", flush=True)
 
 
-def perform_one(folder, job, pos, planned, seed, by_id, models, prior=(), *, require_pass=False):
+def perform_one(folder, job, pos, planned, seed, by_id, models, prior=(), *, require_pass=False, handoff=None):
     """Write the durable start marker before running a single job in the current frozen build."""
     from time import monotonic
     ident, variant, model = job
@@ -320,12 +320,19 @@ def perform_one(folder, job, pos, planned, seed, by_id, models, prior=(), *, req
     started = monotonic()
     identity = {"case": ident, "variant": variant, "model": model, "profile": profile, "seed": seed,
                 "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "prior_attempts": list(prior)}
+    use_handoff = handoff and ident == "ask-helper" and model == ROUTED
+    if use_handoff:
+        identity["handoff"] = handoff
     save(path, {**identity, "status": "running"})
     print(f"[{pos}/{planned}] {model} {ident} {variant}", flush=True)
     try:
         if case is None:
             raise ValueError(f"Original case {ident} is missing from this build")
-        row = execute(case, variant, model, seed, models)
+        if use_handoff:
+            from . import engine
+            row = engine.handoff(variant=variant, seed=seed, **handoff)
+        else:
+            row = execute(case, variant, model, seed, models)
         if row.get("status") not in STATUSES:
             raise ValueError("Worker returned an invalid status.")
     except KeyboardInterrupt:
@@ -382,7 +389,7 @@ def perform(folder, manifest, by_id, models, *, parent_pid=None):
                 stopped = 2
                 break
             row = perform_one(folder, job, pos, len(manifest["jobs"]), elapsed_seed(manifest["seed"], ident),
-                              by_id, models, prior)
+                              by_id, models, prior, handoff=manifest.get("handoff"))
             if manifest.get("stop_on_issue") and row["status"] in ("failed", "blocked"):
                 print(f"Stopped at check {pos}. After fixing it, run scripts/test_assistant.py continue-matrix {folder.name}", flush=True)
                 stopped = 1 if row["status"] == "failed" else 2
@@ -476,10 +483,18 @@ def write_report(folder, result, manifest, *, filename="report.md"):
 def get_parser():
     parser = argparse.ArgumentParser(description="Test Happy Bot using real local models and disposable fixtures.")
     subs = parser.add_subparsers(dest="action", required=True)
+    handoff = subs.add_parser("handoff", help="Send a synthetic handoff to a named helper, including a paid online model.")
+    handoff.add_argument("--router", required=True)
+    handoff.add_argument("--helper", required=True)
+    handoff.add_argument("--variant", choices=VARIANTS, default="clear")
+    handoff.add_argument("--seed", type=int, default=42)
     inv = subs.add_parser("inventory", help="Audit the catalog against the shipped registry without inference.")
     inv.add_argument("--json", action="store_true")
+    handoff_option = {"nargs": 2, "metavar": ("ROUTER", "HELPER"),
+                      "help": "Use these configured aliases only for the synthetic ask-helper test. Online inference may incur charges."}
     for action in ("quick", "full"):
         sub = subs.add_parser(action, help=f"Start or resume a serial {action} run.")
+        sub.add_argument("--handoff", **handoff_option)
         sub.add_argument("--area", action="append", default=[], help="Feature area; repeatable.")
         sub.add_argument("--case", action="append", default=[], help="Exact case id; repeatable.")
         sub.add_argument("--model", action="append", default=[], help="Installed model name or @routed; repeatable.")
@@ -494,10 +509,16 @@ def get_parser():
         sub.add_argument("run", metavar="RUN")
     rolling = subs.add_parser("continue-matrix", help="Verify fixes and continue a quick or full schedule on the current build.")
     rolling.add_argument("run", metavar="ORIGINAL_RUN")
+    rolling.add_argument("--handoff", **handoff_option)
     rolling.add_argument("--status", action="store_true", help="Show mixed-build progress without executing checks.")
     rolling.add_argument("--status-row", type=int, metavar="N", help="Inspect the attempts at original position N.")
     rolling.add_argument("--max-checks", type=int, metavar="N",
                          help="Run at most N outstanding checks in this segment. Remaining checks keep their place.")
+    rolling.add_argument("--defer-input-row", action="append", type=int, default=[], metavar="N",
+                         help="Leave a check requiring human input outstanding for this segment.")
+    rolling.add_argument("--defer-model", action="append", default=[], metavar="MODEL",
+                         help="Leave every check scheduled for this model selection outstanding for this segment, "
+                              "such as the pinned repeat of the only configured model. Repeat for more selections.")
     rolling.add_argument("--recheck-row", action="append", type=int, default=[], metavar="N",
                          help="Recheck the current passing receipt at original position N. Repeat for additional positions.")
     rolling.add_argument("--reason", default="", help="Describe the evidence for the registered rechecks.")
@@ -508,11 +529,25 @@ def get_parser():
 
 def main(args=None):
     options = get_parser().parse_args(args)
+    if options.action == "handoff":
+        from .engine import handoff
+        folder = runtime()
+        path = folder / f"handoff-{uuid.uuid4().hex}.json"
+        with (folder / ".run.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            build = stamp()
+            result = handoff(options.router, options.helper, options.variant, options.seed)
+            save(path, {**result, "build": build, "router": options.router, "helper": options.helper,
+                        "variant": options.variant, "seed": options.seed})
+        print(result["status"], result.get("reason", ""), path)
+        return 0 if result["status"] == "passed" else 1
     if options.action == "continue-matrix":
         from .rolling import continue_matrix
         return continue_matrix(run_path(options.run), status=options.status or options.status_row is not None,
-                               position=options.status_row, recheck_rows=options.recheck_row,
-                               reason=options.reason, retry_reason=options.retry_same_build, max_checks=options.max_checks)
+                               position=options.status_row, defer_input_rows=options.defer_input_row,
+                               defer_models=options.defer_model, recheck_rows=options.recheck_row,
+                               reason=options.reason, retry_reason=options.retry_same_build, max_checks=options.max_checks,
+                               handoff=options.handoff)
     quick_first = getattr(options, "quick_first", False)
     if quick_first and any((options.area, options.case, options.model, options.variant)):
         raise ValueError("--quick-first requires an unfiltered full run.")
@@ -549,7 +584,7 @@ def main(args=None):
         from .engine import config_signature
         signature = config_signature()
         if resuming:
-            if options.area or options.case or options.model or options.variant or options.seed is not None:
+            if options.area or options.case or options.model or options.variant or options.seed is not None or options.handoff:
                 raise ValueError("Resume takes its selection and seed from the saved run.")
             folder = run_path(options.resume)
             if (folder.parent / ("continuation-" + folder.name) / "manifest.json").is_file():
@@ -598,6 +633,11 @@ def main(args=None):
             manifest = {"format": 2, "configuration": signature, "mode": mode, "scope": scope, "source": source, "models": model_caps,
                         "seed": seed, "jobs": jobs, "inventory": coverage, "parent": parent,
                         "configured_connections": inventory.external_coverage()}
+            if pair := getattr(options, "handoff", None):
+                from .engine import handoff_plan
+                manifest["handoff"] = handoff_plan(*pair)
+            elif options.action == "rerun-failures" and old.get("handoff"):
+                manifest["handoff"] = old["handoff"]
             if prefix_size:
                 manifest["quick_prefix_length"] = prefix_size
             if (mode == "full" and scope == "full") or (mode == "quick" and scope in ("quick", "filtered")):

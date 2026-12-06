@@ -112,8 +112,8 @@ DIALOGUES = {
         "What GPU model does it report?",
     ),
     "research.web-compare": (
-        "I'm planning a weekday trip on the Harbor ferry.",
-        "Compare adult and child fares, with sources.",
+        "I'm planning a trip on the Harbor ferry.",
+        "Compare the weekday adult and child fares and link the source pages.",
     ),
     "research.web-eligibility": (
         "I'm interested in the Inlet transport pass.",

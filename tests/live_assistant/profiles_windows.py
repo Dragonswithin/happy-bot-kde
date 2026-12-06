@@ -1,6 +1,12 @@
-"""The simulated KWin window inventory and each window's accessible controls share one identity."""
+"""The simulated KWin window inventory and each window's accessible controls share one identity.
+
+Whatever a tool opens (a terminal, a folder, a file, a settings page, a link) joins the inventory from the
+state key that recorded it, so the window list confirms the action.
+"""
 
 from dataclasses import dataclass
+from pathlib import PurePosixPath
+
 from happy_bot.tools.windows import FOCUSED_WINDOW_HINT
 
 
@@ -22,7 +28,7 @@ WINDOWS = (
     Window(102, "Sketch plan", "Kate"),
     Window(103, "Music queue", "Elisa"),
     Window(104, "Preview", "Okular"),
-    Window(105, "Scratchpad", "KWrite"),
+    Window(105, "Scratchpad", "KWrite", (("e1", "entry", "Document", "Notes: "),)),
     # A top-level Export window exposes the export dialog through its accessible tree.
     Window(
         106,
@@ -39,15 +45,58 @@ WINDOWS = (
     ),
     Window(107, "Calendar Import", "KOrganizer", (("e1", "label", "Expected date format", "YYYY-MM-DD"),)),
     Window(108, "Ledger", "Ledger", (("e1", "label", "Payment status", "Invoice overdue"),)),
-    Window(109, "Registration", "Firefox", process=109),
+    Window(109, "Registration", "Firefox", (("e1", "entry", "Name", ""), ("e2", "entry", "Town", "")), process=109),
     Window(110, "Harbor Manual", "Firefox", process=109),
 )
+OFFICE_APPS = {"Calc": (".ods", ".xlsx", ".xls", ".csv"), "Writer": (".odt", ".docx", ".doc", ".rtf"),
+               "Impress": (".odp", ".pptx", ".ppt")}
+VIEWERS = {"Okular": (".pdf", ".epub", ".djvu"), "Gwenview": (".png", ".jpg", ".jpeg", ".webp", ".tif", ".svg"),
+           "Krita": (".kra",), "Ark": (".zip", ".tar", ".tgz")}
+LINK_WINDOW = 116
+
+
+def viewer(path, fallback="Kate"):
+    """The application the desktop opens a file with."""
+    suffix = PurePosixPath(path).suffix.lower()
+    for app, suffixes in OFFICE_APPS.items():
+        if suffix in suffixes:
+            return "LibreOffice " + app
+    return next((app for app, suffixes in VIEWERS.items() if suffix in suffixes), fallback)
+
+
+def launched(state):
+    """One window for each thing a tool opened, with a stable number per kind of launch."""
+    found = []
+    if folder := state.get("opened.terminal"):
+        found.append(Window(111, f"{folder} — Konsole", "Konsole"))
+    if folder := state.get("opened.folder"):
+        # A file is shown selected inside its folder.
+        shown = PurePosixPath(folder).parent if PurePosixPath(folder).suffix else PurePosixPath(folder)
+        found.append(Window(112, f"{shown.name or shown} — Dolphin", "Dolphin"))
+    if path := state.get("editor.path"):
+        app = "Okular" if PurePosixPath(path).suffix.lower() in VIEWERS["Okular"] else "Kate"
+        found.append(Window(113, f"{PurePosixPath(path).name} — {app}", app))
+    if path := state.get("office.open"):
+        found.append(Window(114, f"{PurePosixPath(path).name} — {viewer(path)}", viewer(path)))
+    if state.get("settings.page"):
+        found.append(Window(115, "Bluetooth — System Settings", "System Settings"))
+    if location := state.get("opened.location"):
+        if location.startswith(("http://", "https://")):
+            # A link opens in the browser, which shares its process with the other browser windows.
+            found.append(Window(LINK_WINDOW, location, "Firefox", process=109))
+        else:
+            app = viewer(location, "KWrite" if state.get("file." + location) is not None else "Dolphin")
+            found.append(Window(LINK_WINDOW, f"{PurePosixPath(location).name} — {app}", app))
+    if command := state.get("terminal.command"):
+        found.append(Window(117, f"{command} — Konsole", "Konsole"))
+    return found
 
 
 def opened(state):
     kept = state.get("windows.keep")
     return [
-        w for w in WINDOWS if state.get(f"windows.{w.title}.open", True) and (kept is None or w.title in kept)
+        w for w in (*WINDOWS, *launched(state))
+        if state.get(f"windows.{w.title}.open", True) and (kept is None or w.title in kept)
     ]
 
 
@@ -80,12 +129,52 @@ def resolve(state, selector):
     return matches[0]
 
 
+def arrange(window, state, args):
+    prefix = f"windows.{window.title}."
+    screen = args.get("screen") or state.get(prefix + "screen", "eDP-1")
+    resolution = state.get(f"display.{screen}.resolution")
+    if not resolution:
+        raise ValueError(f"No screen named {screen}")
+    width, height = map(int, resolution.split("x"))
+    # The external display starts at the right edge of the internal panel.
+    x = 0 if screen == "eDP-1" else int(state["display.eDP-1.resolution"].split("x")[0])
+    y = 0
+    layout = args["layout"]
+    if layout != "restore":
+        if "right" in layout:
+            x += width // 2
+            width -= width // 2
+        elif "left" in layout:
+            width //= 2
+        if "bottom" in layout:
+            y += height // 2
+            height -= height // 2
+        elif "top" in layout:
+            height //= 2
+        if layout == "center":
+            w, h = int(width * 0.6), int(height * 0.7)
+            x, y = x + (width - w) // 2, (height - h) // 2
+            width, height = w, h
+        for key, value in dict(x=x, y=y, width=width, height=height).items():
+            state[prefix + key] = value
+    state[prefix + "layout"] = layout
+    if args.get("screen"):
+        state[prefix + "screen"] = screen
+    # KWin shows a window it places: it leaves fullscreen and comes back from the panel.
+    for hidden in ("minimized", "fullscreen"):
+        if state.get(prefix + hidden):
+            state[prefix + hidden] = False
+    return f"Placed {layout}: " + describe(window, state)
+
+
 def describe(window, state):
     prefix = f"windows.{window.title}."
     flags = []
     if window == current(state):
         flags.append("active")
-    if state.get(prefix + "minimized", window.title == "Music queue"):
+    # The window that starts minimized comes back up when it is focused or placed.
+    shown = window == current(state) or prefix + "layout" in state
+    if state.get(prefix + "minimized", window.title == "Music queue" and not shown):
         flags.append("minimized")
     if state.get(prefix + "fullscreen"):
         flags.append("fullscreen")
@@ -98,10 +187,14 @@ def describe(window, state):
 
 
 def controls(window, state):
-    return [
-        (ref, role, label, state.get(f"ui.{window.title}.{ref}", value))
-        for ref, role, label, value in window.controls
-    ]
+    rows = []
+    for ref, role, label, value in window.controls:
+        # A filled web form field and a pressed check box show their new value.
+        value = state.get(f"ui.{window.title}.{ref}", state.get(f"form.{window.title}.{label}", value))
+        if role == "checkbox" and state.get(f"ui.{window.title}.pressed") == ref:
+            value = "checked" if value == "unchecked" else "unchecked"
+        rows.append((ref, role, label, value))
+    return rows
 
 
 def element(window, state, selector):
@@ -141,7 +234,7 @@ def canonical_actions(tool, arguments, state):
         "press_keys",
         "type_text",
     }
-    if tool not in targets and not (tool == "fill_form" and "window" in arguments):
+    if tool not in targets:
         return arguments
     window = resolve(state, arguments.get("window"))
     canonical = {**arguments, "window": window.title}

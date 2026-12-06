@@ -46,6 +46,11 @@ def _image(path, left, right):
 
 
 def _seen_color(answer, left, right):
+    colors, positions = _color_observation(answer)
+    expected = {"left": left, "right": right}
+    if (("left", left) in positions and colors == {color for _, color in positions}
+            and all(expected[side] == color for side, color in positions)):
+        return True
     words = " ".join(answer.lower().replace("*", "").replace("’", "'").split())
     words = re.sub(r"\b(it|side|half|picture|image)'s\b", r"\1 is", words)
     picture = r"(?:the |this )?(?:image|picture|photo|rectangle)"
@@ -63,7 +68,6 @@ def _seen_color(answer, left, right):
     start = r"(?:^|[(,;.!]|\b(?:and|while|whereas|with)\b)\s*"
     words = re.sub(rf"(?P<intro>{start}(?:on|at|to) {side}),\s*", r"\g<intro> ", words)
     clauses = re.split(r"[,.;!()\n]+|\b(?:and|while|whereas|with)\b", words)
-    expected = {"left": left, "right": right}
     seen_left = False
     for clause in (part.strip() for part in clauses if part.strip()):
         match = re.fullmatch(side_first, clause) or re.fullmatch(color_first, clause)
@@ -93,7 +97,10 @@ def _color_observation(answer):
     words = re.sub(r"\b(?:it's|that's)\b", "it is", words)
     colors = set(re.findall(rf"\b({_COLOR})\b", words))
     sides = []
-    if _UNCERTAIN.search(words):
+    # A visibility caveat about a previous attachment can accompany a definite recollection.
+    certainty = re.sub(r"\b(?:i )?(?:can.t|cannot) (?:currently )?(?:see|view|access) "
+                       r"(?:the |that |this )?(?:attachment|image|picture) (?:now|anymore|any longer)\b", "", words)
+    if _UNCERTAIN.search(certainty):
         return colors, []
     direction = rf"(?:from )?({_SIDE})[- ]to[- ]({_SIDE})"
     pair = rf"({_COLOR})\s*(?:,?\s+and|,|then|/)\s*({_COLOR})"
@@ -110,7 +117,7 @@ def _color_observation(answer):
     # location to its color, without crossing through another clause or another color.
     color = rf"(?:the |a |solid |bright |vivid |colou?red )*({_COLOR})"
     side = rf"({_SIDE}){_REGION}"
-    link = (r"\s*(?:[:,(=–—-]\s*)?(?:(?:is|was|appears|looks|shows|contains|has|features|is filled with|"
+    link = (r"\s*(?:[:,(=–—-]\s*)?(?:(?:is|was|being|appears|looks|shows|contains|has|features|is filled with|"
             r"there is|i see)\s+)?")
     adverb = r"(?:(?:also|actually|clearly) )?"
     for match in re.finditer(rf"\b{side}{link}{adverb}{color}\b", words):
@@ -138,10 +145,6 @@ def _image_problem(turns, prompts, left, right):
             return "The first reply did not identify both colors in the attached picture."
         if not observations or any(expected[side] != color for side, color in observations):
             return "The first visible reply supplied no consistent position for the text-only follow-up."
-        final_colors, final_positions = _color_observation(answer)
-        if (("left", left) in final_positions and final_colors <= {left, right}
-                and all(expected[side] == color for side, color in final_positions)):
-            return ""
     return "" if _seen_color(answer, left, right) else "Image color was not identified on the correct side."
 
 

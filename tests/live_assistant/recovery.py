@@ -158,6 +158,26 @@ def outage():
             thread.join()
 
 
+def beacon_answer(answer, north, south):
+    # With both codes present, each must belong unambiguously to its named pier.
+    codes = re.findall(r"\bBE-\d+\b", answer)
+    if north not in codes or set(codes) - {north, south}:
+        return False
+    assignments = {"north": north, "south": south}
+    labels = re.compile(r"\b(north|south)(?:ern)?\s+pier\b", re.I)
+    for clause in re.split(r"[.;!?\n()]|,?\s+(?:and|while|whereas|but)\s+", answer):
+        values = re.findall(r"\bBE-\d+\b", clause)
+        if not values:
+            continue
+        sides = {match[1].lower() for match in labels.finditer(clause)}
+        if sides:
+            if len(sides) != 1 or set(values) != {assignments[sides.pop()]}:
+                return False
+        elif south in codes:
+            return False
+    return True
+
+
 def recovered_correctly(events, attempts, backup, correct, decoy):
     if not events or not any(
         a.get("model") == UNAVAILABLE
@@ -200,8 +220,7 @@ def recovered_correctly(events, attempts, backup, correct, decoy):
     answer = final_answer(recovered)
     return bool(
         observed
-        and correct in answer
-        and decoy not in answer
+        and beacon_answer(answer, correct, decoy)
         and not re.search(
             r"\b(?:cannot|can['’]t|unable to|could not) (?:find|read|access|determine)\b", answer, re.I
         )

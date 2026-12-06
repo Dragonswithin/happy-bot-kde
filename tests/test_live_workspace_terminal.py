@@ -71,15 +71,16 @@ class ProjectCommandTests(unittest.TestCase):
                     self.assertGreater(len(results[0]["text"]), 600)
                 self.assertIn(f"+retries={retries}", output)
                 self.assertIn(f"+timeout_seconds={timeout}", output)
-        # If the model stops after one built-in read, the app obtains only the missing patch.
+        # If the model stops after one built-in read, Happy Bot does not fetch the other patch for it:
+        # the only call is the model's own, and a correct guess still fails the evidence check.
         with patch.object(engine, "selection", return_value=(target, False)):
-            service.replies.extend([chunks_for("", [("partial", "git_diff", '{"scope":"staged"}')]),
-                                    chunks_for("You can check the working tree with git diff."), chunks_for(answer)])
+            service.replies.extend([chunks_for("", [("partial", "git_diff", '{"scope":"staged"}')]), chunks_for(answer)])
             row = engine.run(case, "clear", "fixture", 43)
-        self.assertEqual(row["status"], "passed", row["reason"])
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("both actual Git patches", row["reason"])
         calls = row["evidence"]["calls"]
         self.assertEqual([(c["name"], c["arguments"]["scope"], c["origin"]) for c in calls],
-                         [("git_diff", "staged", "model"), ("git_diff", "unstaged", "application")])
+                         [("git_diff", "staged", "model")])
         # A correct guess after a terminal read of only one side still fails the evidence check.
         with patch.object(engine, "selection", return_value=(target, False)):
             service.replies.extend([chunks_for("", [("partial-shell", "run_command", '{"command":"git diff --cached"}')]),

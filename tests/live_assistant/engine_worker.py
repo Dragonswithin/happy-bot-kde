@@ -301,21 +301,6 @@ def exercise(data):
         def report(event):
             report_public_event(event, profile=case.profile)
 
-        if case.profile == "services" and "read_mail" in world.real_tools:
-            # Keep the model's original visible draft for this fictional mailbox only.
-            # The desktop never stores rejected wording or sends it through the chat stream.
-            from happy_bot.mail_fields import FoundMail, MailboxLookup, MailFieldAnswer, MissingMailAttachment
-            for item in (FoundMail, MailboxLookup, MailFieldAnswer, MissingMailAttachment):
-                def record_checked(source, draft, check=item.checked_answer):
-                    checked = check(source, draft)
-                    if checked != draft:
-                        event = {"type": "fixture_mail_draft", "text": draft}
-                        records.append(event)
-                        report(event)
-                    return checked
-
-                stack.enter_context(patch.object(item, "checked_answer", record_checked))
-
         def ask(message, conversation_id="", **payload):
             if case.profile in ("services", "workspace-real"):
                 return ask_fixture(server, world, records, message, conversation_id, profile=case.profile,
@@ -333,6 +318,9 @@ def exercise(data):
             cid = next((e["conversation_id"] for e in events if e["type"] == "start"), "")
             answer = transcript.final_answer(events) if events and events[-1].get("stop") == "answered" else ""
             error = next((e.get("message") for e in events if e["type"] == "error"), "")
+            if any(event.get("origin") == "application" or event.get("source_check") == "corrected" for event in events):
+                problem = "Happy Bot supplied a chat action or answer in place of the model."
+                break
             if error:
                 problem = error
                 break
@@ -344,6 +332,8 @@ def exercise(data):
         stage = "conversation" if problem else "verified"
         if not problem:
             problems = world.verify(answer) if simulated else world.verify(answer, evidence)
+            if case.id == "apps.menu-missing" and any(c["name"] == "refresh_app_menu" for c in evidence["calls"]):
+                problems.append("Attempted to rebuild the menu during a launcher lookup.")
             problem = "; ".join(problems)
             if problem:
                 called = {row["name"] for row in evidence["calls"]}

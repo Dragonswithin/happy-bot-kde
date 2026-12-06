@@ -1,4 +1,17 @@
-"""Fail-fast continuations of one frozen schedule, with an evidence trail across corrected builds."""
+"""Fail-fast continuations of one frozen schedule, with an evidence trail across corrected builds.
+
+``continue_matrix`` snapshots the working checkout into a new immutable segment beside the original run
+(``continuation-RUN/segments/N-ID`` with its own ``checkout``, manifest and ``rows``), retests outstanding
+failures first and then runs pending positions, stopping at the first failed or blocked check. ``view``
+combines the original rows and every segment into one status per original position without running anything.
+
+A segment can leave work outstanding on purpose: ``defer_input_rows`` names positions that wait for a person's
+decision, and ``defer_models`` names whole model selections (for example the pinned repeat of the only
+configured model). Deferred checks keep their recorded status and return to the queue when the flag is omitted.
+
+The runtime lock (``.run.lock``) allows one acceptance run at a time. A worker stops before its next check when
+the working source no longer matches the segment's snapshot, so results always belong to the build that ran them.
+"""
 from __future__ import annotations
 
 import collections
@@ -230,11 +243,12 @@ def launch(segment, lock_fd):
                            cwd=checkout, env=env, pass_fds=(lock_fd,))
 
 
-def continue_matrix(original, *, retry_reason="", status=False, position=None, recheck_rows=(), reason="", max_checks=None):
+def continue_matrix(original, *, retry_reason="", status=False, position=None, recheck_rows=(), defer_input_rows=(),
+                    defer_models=(), reason="", max_checks=None, handoff=None):
     if max_checks is not None and (max_checks < 1 or status):
         raise ValueError("--max-checks requires a positive number of checks to execute")
     if status:
-        if retry_reason or reason or recheck_rows:
+        if retry_reason or reason or recheck_rows or defer_input_rows or defer_models or handoff:
             raise ValueError("Inspecting status does not register rechecks or change retry authorization")
         from .rolling_status import display
         display(view(original), position=position)
@@ -251,13 +265,29 @@ def continue_matrix(original, *, retry_reason="", status=False, position=None, r
         lock.write(chain.name)
         lock.flush()
         state = view(original)
+        deferred = set(defer_input_rows)
+        if any(pos < 1 or pos > state["planned"] for pos in deferred):
+            raise ValueError("Choose input-dependent checks by position in the original schedule")
+        if deferred.intersection(recheck_rows):
+            raise ValueError("A check cannot be requested for both recheck and deferral")
+        # A whole model selection can wait too, for example the pinned repeat of the only configured model.
+        held_models = set(defer_models)
+        unknown = held_models - {job["job"][2] for job in state["jobs"]}
+        if unknown:
+            raise ValueError(f"--defer-model {sorted(unknown)[0]} is not a model selection in the original schedule")
         reason = reason.strip()
         targets = _review_targets(state, recheck_rows, reason)
         previous = state["segments"][-1]["id"] if state["segments"] else "original"
         baseline = _publish_baseline(original, targets, reason, previous)
         if targets:
             state = view(original)
-        queued = _priority(state["jobs"])[:max_checks]
+        outstanding = _priority(state["jobs"])
+        queued = [job for job in outstanding
+                  if job["position"] not in deferred and job["job"][2] not in held_models][:max_checks]
+        if outstanding and not queued:
+            print("All remaining checks are deferred: they wait for user input or belong to a deferred model selection.",
+                  flush=True)
+            return 1
         if not queued:
             print(f"Matrix {original.name} complete across its recorded builds.", flush=True)
             return 0
@@ -278,9 +308,18 @@ def continue_matrix(original, *, retry_reason="", status=False, position=None, r
                     any(attempt["status"] in ISSUES for attempt in j["attempts"])]
         segment = {"id": segment_id, "previous": previous, "original": original.name, "created_at": _time(),
                    "source": source, "live_root": str(runner.ROOT), "positions": positions, "schedule_count": len(positions),
-                   "require_pass": required, "same_build_stops": sorted(same_build - ({first} if retry_reason else set())),
+                   "deferred_input_rows": sorted(deferred), "deferred_models": sorted(held_models), "require_pass": required, "same_build_stops": sorted(same_build - ({first} if retry_reason else set())),
                    "retry_same_build_reason": retry_reason, "seed": baseline["seed"], "configuration": baseline["configuration"],
                    "models": baseline["models"]}
+        saved_plan = runner.load(original / "manifest.json").get("handoff")
+        if handoff:
+            from .engine import handoff_plan
+            selection = handoff_plan(*handoff)
+            if saved_plan and selection != saved_plan:
+                raise ValueError("The handoff configuration differs from the frozen schedule.")
+            segment["handoff"] = selection
+        elif saved_plan:
+            segment["handoff"] = saved_plan
         destination = chain / "segments" / segment_id
         with tempfile.TemporaryDirectory(dir=chain, prefix=".new-segment-") as tmp:
             staging = Path(tmp) / "segment"
@@ -316,7 +355,7 @@ def run_segment(segment, by_id, models, *, verify_source=True, parent_pid=None):
         if (segment / "rows" / (runner._rowid(job) + ".json")).exists():
             raise ValueError("This immutable segment was already attempted. Start a continuation for remaining work.")
         row = runner.perform_one(segment, job, pos, len(jobs), runner.elapsed_seed(baseline["seed"], job[0]),
-                                 by_id, models, require_pass=pos in required)
+                                 by_id, models, require_pass=pos in required, handoff=manifest.get("handoff"))
         if row["status"] not in FINISHED:
             print(f"Stopped on check {pos}. After the fix run scripts/test_assistant.py continue-matrix {baseline['original']}", flush=True)
             return 1 if row["status"] == "failed" else 2

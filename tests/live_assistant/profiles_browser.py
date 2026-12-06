@@ -1,4 +1,8 @@
-"""The same selected page supplies the browser tab list and read_page's title, address and body."""
+"""The same selected page supplies the browser tab list and read_page's title, address and body.
+
+A link opened by a tool is one more browser window showing that address, and a filled form field is
+recorded under the page's own field label.
+"""
 
 from . import profiles_windows as windows
 
@@ -28,8 +32,8 @@ def ordered_windows(state):
 
 
 def window_tabs(window, state):
-    if window.title == "Registration":
-        return ["Registration"], "Registration"
+    if window.title == "Registration" or window.number == windows.LINK_WINDOW:
+        return [window.title], window.title
     return state.get("browser.tabs", INITIAL_TABS), state.get("browser.active", "Harbor Manual")
 
 
@@ -50,8 +54,35 @@ def page_window(state, selector=""):
 def read_page(state, selector):
     window = page_window(state, selector)
     _, title = window_tabs(window, state)
-    address, body = PAGES[title]
+    # The fixture holds no copy of a page that a tool opened by its address.
+    address, body = PAGES.get(title, (title, "(no text)"))
     return f"Page: {caption(title)}\nAddress: {address}\n\n{body}"
+
+
+def fill_form(state, args):
+    """Type into the form fields of the page a browser window shows; labels come from that page."""
+    values = args["fields"]
+    if not values:
+        raise ValueError("'fields' must map field labels to the text for each")
+    window = page_window(state, args.get("window", ""))
+    labels = [label for _, role, label, _ in window.controls if role == "entry"]
+    filled, missing, ambiguous = [], [], []
+    for wanted, value in values.items():
+        # As the browser tool does: the whole label in any case, else part of exactly one label.
+        key = " ".join(wanted.split()).casefold()
+        close = [label for label in labels if label.casefold() == key] or [
+            label for label in labels if key and key in label.casefold()]
+        if len(close) != 1:
+            (ambiguous if close else missing).append(wanted)
+            continue
+        state[f"form.{window.title}.{close[0]}"] = value
+        filled.append(close[0])
+    parts = ["Filled " + ", ".join(filled) if filled else "Filled nothing"]
+    if missing:
+        parts.append("no field called " + ", ".join(missing))
+    if ambiguous:
+        parts.append(f"several fields match {', '.join(ambiguous)}; use their full labels")
+    return "; ".join(parts) + ". Nothing was sent: the user checks the form and sends it."
 
 
 def list_tabs(state):

@@ -27,6 +27,22 @@ class RunnerTests(unittest.TestCase):
         pinned = runner.schedule(self.cases, self.models, "full", ids=[self.cases[0].id], selected_models=["big"])
         self.assertEqual(pinned, [(self.cases[0].id, v, "big") for v in VARIANTS])
 
+    def test_only_the_routed_handoff_can_use_explicit_online_helper(self):
+        by_id = {c.id: c for c in runner.all_cases()}
+        pair = {"router": "small", "helper": "online", "signature": "fixture"}
+        with (tempfile.TemporaryDirectory() as tmp,
+              contextlib.redirect_stdout(io.StringIO()),
+              patch("live_assistant.engine.handoff", return_value={"status": "passed"}) as remote,
+              patch.object(runner, "execute", return_value={"status": "passed"}) as normal):
+            folder = Path(tmp)
+            (folder / "rows").mkdir()
+            for job in (("ask-helper", "clear", runner.ROUTED), ("ask-helper", "clear", "small"),
+                        ("trip-details", "clear", runner.ROUTED)):
+                row = runner.perform_one(folder, job, 1, 1, 42, by_id, self.models, handoff=pair)
+                self.assertEqual("handoff" in row, job == ("ask-helper", "clear", runner.ROUTED))
+            remote.assert_called_once_with(variant="clear", seed=42, **pair)
+            self.assertEqual(normal.call_count, 2)
+
     def test_unknown_and_empty_filters_are_errors(self):
         with self.assertRaisesRegex(ValueError, "Unknown"):
             runner.schedule(self.cases, self.models, "quick", ids=["tpyo"])

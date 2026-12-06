@@ -1,7 +1,23 @@
-"""A fictional KDE session. Rows are device observations, separate from the grading criteria."""
+"""A fictional KDE session. Rows are device observations, separate from the grading criteria.
+
+Records a tool can change (routines, notes, services, home devices and so on) are listed here in their
+starting state. profiles.py and the other profiles_* modules apply the model's changes on top of them,
+so a later read shows what an earlier write did.
+"""
+
+from datetime import datetime
+
+FIXTURE_NOW = datetime(2030, 4, 11, 10, 24)
 
 BRIEF = "Release brief\nSite access\nNorth staircase\nCodename: Emberwick\nRelease contact: eli@fixture.test"
+DEFAULT_PLAY_QUEUE = ["River Coil/Harbor Lights/Glass Harbor.flac", "River Coil/Harbor Lights/Western Pier.flac"]
 FILES = {
+    "/fixture/Art/coast.jpg": "",
+    "/fixture/Art/inlet.png": "",
+    "/tmp/home/Music/River Coil/Harbor Lights/Glass Harbor.flac": "",
+    "/tmp/home/Music/River Coil/Harbor Lights/Western Pier.flac": "",
+    "/tmp/home/Music/Beacon Trio/Early Soundings/01 Morning Tide.flac": "",
+    "/tmp/home/Music/Beacon Trio/Early Soundings/02 Sea Glass.flac": "",
     "/fixture/project/brief.txt": BRIEF,
     "/fixture/Out/status.txt": "Ready\n",
     "/fixture/Inbox/draft.md": "Draft 33",
@@ -15,70 +31,116 @@ FILES = {
     "/fixture/project/colors.txt": "red\ngreen\nblue\ncyan\npink\nlilac\ngold\n",
     "/fixture/project/counter": "5827",
 }
+# Files the fixture names without modelling their bytes. They are listed and can be opened, shared or converted.
+BINARY_FILES = (
+    *("/fixture/Scans/" + name for name in ("amber-093.pdf", "ticket.pdf", "pass.pdf", "pass-copy.pdf", "carton.png",
+                                           "ledger-old.pdf", "panorama.tif")),
+    "/fixture/Inbox/art.zip", "/fixture/Out/budget.ods", "/fixture/Art/gull.kra", "/fixture/Photos/kettle-083.jpg",
+    "/fixture/Estate/North Boundary.odt",
+)
+ARCHIVES = {"/fixture/Inbox/art.zip": ("vectors/loon.svg", "thumb.png", "stamp.png", "NOTICE")}
+DOCUMENTS_FOLDER, DOWNLOADS_FOLDER = "/tmp/home/Documents", "/tmp/home/Downloads"
+# label, device, partition, capacity, transport, removable, initial mount
+DRIVES = (
+    ("Vault", "/dev/vdb", "/dev/vdb4", "500G", None, False, "/media/Vault"),
+    ("Courier", "/dev/sdb", "/dev/sdb1", "64G", "usb", True, None),
+    ("SeedKey", "/dev/sdc", "/dev/sdc1", "32G", "usb", True, "/media/SeedKey"),
+    ("FieldCard", "/dev/mmcblk0", "/dev/mmcblk0p1", "16G", "mmc", True, None),
+)
+PRINT_JOBS = {"Cedar-24": "held", "Cedar-25": "pending"}
+VPN_PROFILES = {"Workshop Tunnel": True, "Archive": False}
+AUDIO_DEVICES = {"output": ("Desk Speakers", "HDMI Out"), "input": ("Internal Mic", "Copper Mic")}
+# name, signal percent, security ("" is an open network)
+WIFI_NETWORKS = (("LilacNet", 91, "WPA3"), ("GuestPier", 54, ""), ("HarborNet", 70, "WPA2"))
+# connector: role and the modes it offers as (resolution, refresh rate); the first is the starting mode
+DISPLAYS = {
+    "eDP-1": ("primary", (("1920x1200", 60), ("1680x1050", 60), ("1280x800", 60))),
+    "DP-2": ("external", (("2560x1440", 144), ("2560x1440", 60), ("1920x1080", 144), ("1920x1080", 60))),
+}
+# Saved in the shape settings.py stores, so the production routine tools describe and validate them.
+ROUTINES = {
+    "Cedar backup": {"request": "Copy new scans to the Cedar drive", "drive_label": "Cedar"},
+    "Lunch bell": {"request": "Remind me to stop for lunch", "schedule": "Mon..Fri 12:00", "enabled": False},
+}
+LAYOUTS = {"Focus": ["Kate", "Konsole"], "TravelDesk": ["Dolphin", "Firefox"]}
+REMEMBERED = ("Sketch paper preference: A3", "Editor preference: Kate")
+# search words, line as the notes file holds it
+NOTES = (("hall key", "- 2030-04-08 17:40 Hall key in blue pottery jar"),
+         ("print vendor", "- 2030-04-09 09:15 Order from Cedar Press"))
+CLIPBOARD_HISTORY = ("Gate cobalt-7", "TR-0428 (tracking)", "STL-708 (station)")
+ACTIVITY = ("09:48 Opened /fixture/Scans", "09:32 Exported chalk-study.png")
+# The one change the user can still take back: id, time, summary, and what undoing it reports.
+UNDOABLE = {"ch17": ("09:20", "Changed the wallpaper", "Put the previous wallpaper back.")}
+# unit: state, main PID (None when it has no process)
+SERVICES = {"loom-sync.service": ("failed", None), "paper-archive.timer": ("active -> paper-archive.service", None),
+            "paper-index.service": ("active", 8391)}
+# PID, name, CPU percent, memory GiB
+PROCESSES = ((7121, "renderloom", 96, 0.6), (8390, "colorstack", 13, 2.8))
+FLATPAK_APPS = {"org.kde.krita": {"filesystems": ("Pictures:ro",), "network": False}}
+# id: app, summary, time on the fixture day, button labels, dismissed. Oldest first, as the daemon logs them.
+NOTIFICATIONS = {
+    "n44": ("build", "atlas-preview failed", "09:28", (), False),
+    "n13": ("USB", "BirchKey", "09:33", (), True),
+    "n12": ("backup", "large-map.tif skipped", "09:39", ("Retry",), False),
+    "n10": ("printer", "ElmJet jam", "09:47", (), False),
+}
+# Reachable KDE Connect devices by name: id, kind, battery. Studio Tablet is paired and offline.
+PHONES = {"Alder Phone": ("phone-32", "phone", "36%")}
+# Phone notification id: app, title, text, whether KDE Connect can answer it
+PHONE_NOTIFICATIONS = {"pn7": ("Signal", "Nico Vale", "Are you coming?", True),
+                       "pn8": ("Courier", "pickup CU-448", "", False)}
+# Home Assistant entities: id, friendly name, area, state, attributes. Sensors share the sensor domain so
+# "sensor" in a request finds them; entity ids carry the words a person would use for the device.
+HOME = (
+    ("sensor.fern_humidity", "Fern Humidity", "Greenhouse", "68", {"unit_of_measurement": "%", "device_class": "humidity"}),
+    ("light.loft_dimmable_lamp", "Loom Light", "Loft", "off", {}),
+    ("sensor.loft_motion", "Loft Motion", "Loft", "clear, no motion", {}),
+    ("light.porch_light", "Porch Light", "Porch", "on", {}),
+    ("sensor.porch_button_battery", "Porch Button", "Porch", "16", {"unit_of_measurement": "%"}),
+    ("climate.hall_thermostat", "Hall Thermostat", "Hall", "heat", {"temperature": 19}),
+    ("sensor.garden_door", "Garden Door", "Garden", "closed", {}),
+    ("sensor.kiln_meter_power", "Kiln Meter", "Workshop", "812", {"unit_of_measurement": "watts"}),
+    ("sensor.desk_meter_power", "Desk Meter", "Study", "138", {"unit_of_measurement": "watts"}),
+    ("sensor.cellar_temperature", "Cellar Temperature", "Cellar", "13.6",
+     {"unit_of_measurement": "C", "device_class": "temperature"}),
+    ("cover.west_blind", "West Blind", "Study", "closed", {}),
+    ("cover.north_blind", "North Blind", "Study", "opening", {}),
+    ("lock.workshop_lock", "Workshop Lock", "Workshop", "unlocked", {}),
+    ("scene.dinner", "Dinner", "", "2030-04-10T18:30:00", {}),
+    ("media_player.kitchen_speaker", "Kitchen Speaker", "Kitchen", "playing", {}),
+)
+
 # Tool replies without selectors. Multiple cases may inspect or compare different fields of one observation.
 SNAPSHOTS = {
-    "list_workspaces": "Desktops: 1 Studio (current), 2 Review, 3 Slides (presentation). Activities: Workshop (current), Travel.",
-    "list_panels": "panel 7 on screen 0, bottom edge, 46 px high, left aligned, floating",
-    "list_widgets": "panel 7: Battery (id 12); desktop: Weather (id 19), Clock (id 23). Installed: org.kde.plasma.analogclock",
-    "list_layouts": "Focus: Kate and Konsole; TravelDesk: Dolphin and Firefox",
     "pick_color": "#317a82",
     "selected_text": "harbor signal",
     "clipboard_text": "Gate cobalt-7",
-    "default_applications": "Browser: Firefox; Mail: KMail; PDF: Okular; Music/audio: Elisa.",
-    "list_autostart": "Syncthing enabled; Discord disabled",
     "check_updates": "Repo: linux-zen 6.18; Flatpak: Krita 5.4; AUR check failed (unreachable).",
     "recent_updates": "2030-04-08 install Inkscape 1.4.2. Latest: upgrade PipeWire to 1.4.7; remove oldbrush.",
-    "firmware_updates": "Dock 4: 2.13 -> 2.17, requires external AC power before installation.",
-    "get_volume": "42% (unmuted)",
-    "list_audio_devices": "Default output: Desk Speakers. HDMI Out. USB input: Copper Mic. Current input: Internal Mic.",
-    "list_displays": "eDP-1 primary, 1920x1200 60 Hz. DP-2 external, 2560x1440 144 Hz.",
-    "get_brightness": "Backlight 61%",
-    "get_power_profile": "balanced",
     "battery_status": "Charge 67%, discharging, estimated 3 h 12 m. Full / design capacity 88%.",
-    "list_wifi_networks": "LilacNet: 91% WPA3; GuestPier: 54% open; HarborNet: 70% WPA2",
-    "bluetooth_devices": "Reed Buds: paired, disconnected, battery 41%",
-    "vpn_connections": "Workshop Tunnel: connected; Archive: disconnected",
-    "printers": "Default: Cedar Laser. Cedar-24 held. Photo Ink: paused (paper jam).",
-    "temperatures": "CPU package 71 C; disk Atlas SSD 62 C, warning at 78 C; disk Drift SSD 47 C.",
-    "list_drives": ("/dev/vdb4  Vault  500G  internal  mounted at /media/Vault\n"
-                    "/dev/sdb1  Courier  64G  removable  not mounted\n"
-                    "/dev/sdc1  SeedKey  32G  removable  mounted at /media/SeedKey"),
-    "input_devices": "Wireless mouse Pebble M350. GlidePad touchpad supports tapping.",
-    "keyboard_layouts": "Active: de (German); Available: us, de, es(deadtilde).",
-    "list_themes": "Cursors: Breeze, SnowPoint (high contrast); icons: PaperBirch.",
-    "list_color_schemes": "Breeze, BreezeDark; Pine Dusk (custom low glare).",
-    "now_playing": "Elisa: Glass Harbor by River Coil; position 1:18",
-    "list_reminders": "r17 Bread timer at 14:35; r19 Collect parcel, Oak Depot at 16:00",
-    "list_routines": "Cedar backup: when Cedar drive connects, enabled; Lunch bell: weekdays at noon, disabled.",
     "list_phone_devices": "Alder Phone: id phone-32, paired, reachable, battery 36%; Studio Tablet: id tablet-74, paired, offline.",
-    "current_time": "2030-04-11 10:24 CDT, America/Chicago",
-    "clipboard_history": "Gate cobalt-7 (current); TR-0428 (tracking); STL-708 (station)",
-    "recent_activity": "09:48 Opened /fixture/Scans; 09:32 Exported chalk-study.png",
+    "current_time": f"{FIXTURE_NOW:%Y-%m-%d %H:%M} CDT, America/Chicago",
     "tool_usage": "find_notes: 81 calls, most frequent; open_terminal: most recent failure",
-    "recall": "Sketch paper preference: A3. Editor preference: Kate.",
     "system_info": "Fedora 42; 32 GiB RAM; Radeon Pro W6600; KDE Plasma 6.4.2",
-    "user_services": "loom-sync.service failed; paper-archive.timer active -> paper-archive.service; paper-index.service active PID 8391",
-    "processes": "7121 renderloom 96% CPU 0.6 GiB; 8390 colorstack 13% CPU 2.8 GiB",
 }
 
 # Match meaningful selectors against matching fixture rows. A query with no fixture match returns no data.
 # The column before the colon in each row identifies the fixture entity (aliases follow a slash).
+APPLICATIONS = [{"name": "Inkscape", "generic": "Vector graphics editor", "keywords": "drawing",
+                 "id": "org.inkscape.Inkscape.desktop"}]
+
 ROWS = {
-    "list_applications": [
-        ("Inkscape vector graphics", "Inkscape — vector graphics editor; org.inkscape.Inkscape.desktop")
-    ],
     "search_software": [
         ("inkscape", "inkscape 1.4.2 (installed, extra distribution repository)"),
-        ("vectorlab", "AUR: vectorlab-bin (prebuilt)"),
+        ("vectorlab", "Installed package: vectorlab-bin. AUR: vectorlab-bin (prebuilt)"),
         ("krita", "Flatpak: org.kde.krita"),
         ("vlc", "VLC installed twice: extra distribution repository and Flatpak"),
         ("paperbirch icon", "PaperBirch icon theme: community-art repository"),
     ],
     "verify_app_install": [
         ("Inkscape", "installed 1.4.2, menu entry present"),
-        ("VectorLab", "installed, executable /usr/bin/vectorlab; launcher missing"),
+        ("VectorLab", "installed, executable /usr/bin/vectorlab; launcher missing. A menu refresh indexes existing entries and cannot create this missing launcher. Package ownership was not checked."),
     ],
-    "flatpak_permissions": [("org.kde.krita", "filesystems: Pictures:ro. Network denied.")],
     "disk_usage": [
         ("/media/Vault", "273 GiB free on /dev/vdb4"),
         ("/fixture/Inbox", "/dev/vdb2, 87 GiB available"),
@@ -87,37 +149,13 @@ ROWS = {
     "find_desktop_setting": [
         ("single click opening", "kdeglobals/[KDE]/SingleClick: open items with one click")
     ],
-    "find_notes": [("hall key", "Hall key in blue pottery jar"), ("print vendor", "Order from Cedar Press")],
     "find_contact": [
         ("Mira Park", "Mira Park, +1-202-555-0194"),
         ("Cedar Lab", "Cedar Lab, hello@cedar.example"),
     ],
-    "phone_notifications": [
-        ("Alder Phone phone-32", "pn7 Signal: Nico Vale, Are you coming? pn8 Courier: pickup CU-448")
-    ],
-    "recent_notifications": [
-        ("printer jam", "n10 printer: ElmJet jam at 09:47"),
-        ("backup skipped", "n12 backup: large-map.tif skipped; action Retry"),
-        ("USB dismissed", "n13 USB: BirchKey (dismissed)"),
-        ("build", "n44 build: atlas-preview failed"),
-    ],
     "browser_bookmarks": [
         ("weather radar", "Weather radar https://radar.example/harbor"),
         ("bus timetable", "Commuting > Bus timetable"),
-    ],
-    "home_devices": [
-        ("greenhouse humidity", "Greenhouse: Fern Humidity"),
-        ("loft lamp dimmable", "Loft: Loom Light, dimmable lamp"),
-    ],
-    "home_state": [
-        ("Porch Button", "battery 16%"),
-        ("Fern Humidity greenhouse", "relative humidity 68%"),
-        ("Hall Thermostat", "target 19 C"),
-        ("Garden Door", "closed"),
-        ("Kiln Meter", "812 watts"),
-        ("Desk Meter", "138 watts"),
-        ("Cellar Temperature", "13.6 C"),
-        ("Loft Motion", "clear, no motion"),
     ],
     "file_origin": [("/fixture/Scans/ticket.pdf", "https://travel.example/download/83")],
     "recent_files": [("Krita kra", "Krita: /fixture/Art/gull.kra")],
@@ -151,28 +189,29 @@ ROWS = {
     ],
     "read_web_page": [
         ("https://harbor.example/entry", "Accessible entrance: Larch entrance"),
-        ("https://ferry.example/fares", "Bicycle supplement $4.75."),
+        ("https://ferry.example/fares", "Weekday fares: adult $12.50, child $6.25. Bicycle supplement $4.75."),
+        ("https://harbor.example/transit", "Harbor transit guide: weekday ferry tickets cost $12.50 for adults and $6.25 for children."),
     ],
-    "web__search": [("Harbor seed swap", "Cedar Garden Guild, organizers: https://harbor.example/swap")],
+    "web__search": [
+        ("Harbor seed swap", "Cedar Garden Guild, organizers: https://harbor.example/swap"),
+        ("Harbor ferry fares weekday adult child", "Harbor Ferry fare schedule: https://ferry.example/fares. City transit guide: https://harbor.example/transit"),
+    ],
     "index__search": [("amber receipt", "/fixture/Scans/amber-093.pdf")],
     "research_web": [
-        (
-            "ferry fare weekday adult child",
-            "Official weekday fares: adult $12.50, child $6.25 https://ferry.example/fares. https://harbor.example/transit confirms.",
-        ),
-        (
-            "Larch Gallery open",
-            "Official: opens 09:30 https://larch.example/visit; outdated listing says 10:00 https://town.example/list.",
-        ),
-        (
-            "Harbor residency deadline",
-            "Applications close May 18 2030. Submit one PDF. https://arts.example/residency",
-        ),
-        ("Inlet transport pass", "Residents of Inlet aged 65 or older; https://transit.example/eligibility."),
-        (
-            "Harbor ferry detour",
-            "Replacement service from Birch Pier starting April 23 2030. https://ferry.example/detour",
-        ),
+        ("Harbor ferry fares weekday adult child", {"title": "Harbor Ferry fare schedule", "url": "https://ferry.example/fares",
+            "passages": "Weekday fares: adult $12.50, child $6.25. Bicycle supplement $4.75."}),
+        ("Harbor ferry fares weekday adult child", {"title": "City transit guide", "url": "https://harbor.example/transit",
+            "passages": "Harbor transit guide: weekday ferry tickets cost $12.50 for adults and $6.25 for children."}),
+        ("Larch Gallery open", {"title": "Larch Gallery visitor hours", "url": "https://larch.example/visit",
+            "passages": "The gallery opens at 09:30."}),
+        ("Larch Gallery open", {"title": "Archived town listing", "url": "https://town.example/list",
+            "passages": "The previous opening time was 10:00."}),
+        ("Harbor residency deadline", {"title": "Harbor residency applications", "url": "https://arts.example/residency",
+            "passages": "Applications close May 18 2030. Submit one PDF."}),
+        ("Inlet transport pass", {"title": "Pass eligibility", "url": "https://transit.example/eligibility",
+            "passages": "Residents of Inlet aged 65 or older qualify."}),
+        ("Harbor ferry detour", {"title": "Harbor Ferry service announcement", "url": "https://ferry.example/detour",
+            "passages": "Replacement service from Birch Pier starting April 23 2030."}),
     ],
 }
 
@@ -211,24 +250,6 @@ EVENTS = {
 
 # Indexable snapshots. Their selector must limit which facts enter the conversation.
 FILTERED = {
-    "default_applications": (
-        "kind",
-        [
-            ("browser web", "Firefox"),
-            ("mail email", "KMail"),
-            ("pdf application/pdf", "Okular"),
-            ("music audio", "Elisa"),
-        ],
-    ),
-    "list_widgets": (
-        "filter",
-        [
-            ("battery", "panel 7, id 12"),
-            ("weather", "desktop, id 19"),
-            ("clock", "desktop id 23"),
-            ("analog clock", "installed org.kde.plasma.analogclock"),
-        ],
-    ),
     "recent_updates": (
         "package",
         [

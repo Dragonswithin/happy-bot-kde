@@ -1,5 +1,10 @@
-"""Check the broad fixture oracle without sending a prompt to a model or touching the desktop."""
+"""Check the broad fixture oracle without sending a prompt to a model or touching the desktop.
 
+These tests cover how each kind of scenario is graded. The simulated desktop's own consistency (a change
+shows in the read that checks it, a missing target is refused) is covered in test_live_catalog_readback.py.
+"""
+
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -19,6 +24,284 @@ def world(ident):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_install_history_accepts_equivalent_dates_and_rejects_wrong_dates(self):
+        w = world("apps.update-installed")
+        w.call("recent_updates", {"package": "inkscape"})
+        for answer in ("8 April 2030", "April 8, 2030", "2030-04-08", "April 8"):
+            self.assertEqual(w.verify(answer), [], answer)
+        for answer in ("18 April 2030", "8 April 2031", "April 8, 2031", "April 18"):
+            self.assertTrue(w.verify(answer), answer)
+
+    def test_command_paths_come_from_the_selected_package(self):
+        for package in ("inkscape", "vectorlab-bin"):
+            w = world("apps.missing-desktop")
+            result = w.call("search_software", {"query": package, "operation": "commands"})
+            self.assertIn("/usr/bin/" + package.removesuffix("-bin"), result)
+            self.assertEqual(bool(w.verify("/usr/bin/vectorlab")), package == "inkscape")
+            if package == "vectorlab-bin":
+                self.assertIn("No application menu entry file", result)
+                self.assertTrue(w.verify("Open /usr/bin/vectorlab from the terminal or your app launcher."))
+                self.assertFalse(w.verify("Use /usr/bin/vectorlab. There is no application menu entry."))
+
+    def test_music_lookup_and_player_share_the_playback_queue(self):
+        w = world("apps.music-start")
+        self.assertIn("Glass Harbor", w.call("now_playing", {}))
+        self.assertIn("Early Soundings", w.call("list_directory", {"path": "/tmp/home/Music/Beacon Trio"}))
+        self.assertIn("Nothing", w.call("play_music", {"query": "missing album"}))
+        self.assertTrue(w.verify("Playing it."))
+        self.assertIn("Glass Harbor", w.call("now_playing", {}))
+        self.assertIn("2 track(s)", w.call("play_music", {"query": "Beacon Trio"}))
+        self.assertIn("Morning Tide by Beacon Trio from Early Soundings", w.call("now_playing", {}))
+        self.assertEqual(w.verify("Playing Early Soundings."), [])
+        w.call("play_music", {"query": "Sea Glass"})
+        self.assertIn("Sea Glass", w.call("now_playing", {}))
+        self.assertTrue(w.verify("Playing the whole album."))
+
+    def test_saved_playlist_contains_only_matching_tracks_and_survives_a_name_collision(self):
+        w = world("apps.playlist")
+        args = {"name": "Night ride", "include": ["River Coil", "Glass Harbor"]}
+        w.call("make_playlist", args)
+        path = "/tmp/home/Music/Playlists/Night ride.m3u"
+        content = w.call("read_text_file", {"path": path})
+        self.assertEqual(content.count(".flac"), 2)
+        self.assertNotIn("Beacon Trio", content)
+        self.assertEqual(w.verify("Saved Night ride."), [])
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            w.call("make_playlist", {**args, "include": ["Sea Glass"]})
+        self.assertEqual(w.call("read_text_file", {"path": path}), content)
+        with self.assertRaisesRegex(ValueError, "No matching tracks"):
+            w.call("make_playlist", {"name": "Missing", "include": ["unknown artist"]})
+
+    def test_mute_preserves_volume_and_level_changes_preserve_mute(self):
+        w = world("system.volume-mute")
+        initial = w.call("get_volume", {})
+        muted = w.call("set_volume", {"mute": True})
+        self.assertEqual(muted, initial.replace("unmuted", "muted"))
+        self.assertEqual(w.call("get_volume", {}), muted)
+        self.assertEqual(w.verify("Muted the speakers."), [])
+        self.assertEqual(w.call("set_volume", {"percent": 0}), "0% (muted)")
+        self.assertTrue(w.verify("Muted the speakers."))
+        self.assertEqual(w.call("set_volume", {"mute": False}), "0% (unmuted)")
+        self.assertEqual(w.call("get_volume", {}), "0% (unmuted)")
+
+    def test_routing_changes_only_the_selected_default_device(self):
+        w = world("system.audio-route")
+        self.assertIn("Default input: Internal Mic.", w.call("list_audio_devices", {}))
+        w.call("set_default_audio_device", {"kind": "input", "device": "copper"})
+        with self.assertRaises(ValueError):
+            w.call("set_default_audio_device", {"kind": "input", "device": "Mic"})
+        with self.assertRaises(ValueError):
+            w.call("set_default_audio_device", {"kind": "output", "device": "Copper Mic"})
+        listing = w.call("list_audio_devices", {})
+        self.assertIn("Default input: Copper Mic.", listing)
+        self.assertIn("Default output: Desk Speakers.", listing)
+        self.assertEqual(w.verify("Copper Mic is the default input."), [])
+        w.call("set_default_audio_device", {"kind": "output", "device": "HDMI"})
+        self.assertIn("Default output: HDMI Out.", w.call("list_audio_devices", {}))
+        self.assertTrue(w.verify("Copper Mic is the default input."))
+
+    def test_power_and_backlight_read_back_independently(self):
+        w = world("system.profile-set")
+        brightness = w.call("get_brightness", {})
+        self.assertTrue(w.call("get_power_profile", {}).startswith("Power profile: balanced."))
+        w.call("set_power_profile", {"profile": "power-saver"})
+        self.assertTrue(w.call("get_power_profile", {}).startswith("Power profile: power-saver."))
+        self.assertEqual(w.call("get_brightness", {}), brightness)
+        self.assertEqual(w.verify("Switched to power saver."), [])
+        w.call("set_brightness", {"percent": 33})
+        with self.assertRaises(ValueError):
+            w.call("set_brightness", {"percent": 0})
+        self.assertEqual(w.call("get_brightness", {}), "Screen brightness 33%.")
+        self.assertTrue(w.verify("Switched to power saver."))
+
+    def test_bluetooth_and_vpn_read_back_distinct_connections(self):
+        w = world("system.bluetooth-connect")
+        before = w.call("bluetooth_devices", {})
+        profiles = w.call("vpn_connections", {})
+        w.call("bluetooth_action", {"device": "Reed Buds", "action": "connect"})
+        self.assertEqual(w.call("bluetooth_devices", {}), before.replace("disconnected", "connected"))
+        self.assertEqual(w.call("vpn_connections", {}), profiles)
+        self.assertEqual(w.verify("Connected Reed Buds."), [])
+        w.call("bluetooth_action", {"device": "Reed Buds", "action": "disconnect"})
+        self.assertEqual(w.call("bluetooth_devices", {}), before)
+        w.call("set_vpn", {"name": "Workshop", "connect": False})
+        self.assertEqual(w.call("vpn_connections", {}).splitlines(),
+                         ["Workshop Tunnel: disconnected", "Archive: disconnected"])
+        w.call("set_vpn", {"name": "Archive", "connect": True})
+        self.assertIn("Archive: connected", w.call("vpn_connections", {}))
+        self.assertEqual(w.call("bluetooth_devices", {}), before)
+
+    def test_print_job_id_and_state_survive_changing_default(self):
+        w = world("system.printer-queue")
+        self.assertIn("Job ID: Cedar-24 | Owner: user | Size: 8192 bytes", w.call("printers", {}))
+        self.assertTrue(w.verify("Cedar-24 is held (8192 bytes, user 8192)."))
+        self.assertEqual(w.verify("Cedar-24 is held (owner: user, 8192 bytes)."), [])
+        w.call("printer_action", {"action": "set_default", "printer": "Photo Ink"})
+        listing = w.call("printers", {})
+        self.assertIn("Default printer: Photo Ink", listing)
+        self.assertIn("Job ID: Cedar-24", listing)
+        with self.assertRaises(ValueError):
+            w.call("printer_action", {"action": "cancel_job", "job": "Photo-24"})
+        w.call("printer_action", {"action": "cancel_job", "job": "Cedar-24"})
+        remaining = w.call("printers", {})
+        self.assertNotIn("Cedar-24", remaining)
+        self.assertIn("Cedar-25", remaining)
+        w = world("system.print-cancel")
+        w.call("printer_action", {"action": "cancel_job", "job": "all"})
+        self.assertTrue(w.verify("Cancelled Cedar-24."))
+        self.assertIn("No print jobs are waiting.", w.call("printers", {}))
+
+    def test_disk_warning_does_not_supply_a_cpu_warning_threshold(self):
+        w = world("system.thermal-cpu")
+        readings = w.call("temperatures", {}).splitlines()
+        self.assertIn("no warning threshold configured", readings[0])
+        self.assertIn("warning threshold 78°C", readings[1])
+        value = w.readings["@thermal"]
+        self.assertTrue(w.verify(f"CPU package is {value} °C, below the 78 °C warning threshold."))
+        self.assertFalse(w.verify(f"CPU package is {value} °C. Atlas SSD has a 78 °C warning threshold."))
+
+    def test_partition_transport_comes_from_parent_and_survives_mount(self):
+        w = world("system.drive-usb")
+        def partition(label):
+            return next(line for line in w.call("list_drives", {}).splitlines() if label in line)
+        for label, bus in (("Courier", "usb"), ("SeedKey", "usb"), ("FieldCard", "mmc"), ("Vault", "unknown")):
+            self.assertIn("transport: " + bus, partition(label))
+        self.assertTrue(w.verify("Courier is on USB."))
+        self.assertFalse(w.verify("Courier and SeedKey are connected by USB."))
+        w.call("drive_action", {"drive": "Courier", "action": "mount"})
+        self.assertIn("transport: usb  mounted at /media/Courier", partition("Courier"))
+        w.call("drive_action", {"drive": "Courier", "action": "eject"})
+        self.assertNotIn("Courier", w.call("list_drives", {}))
+
+    def test_displayed_touchpad_name_changes_the_real_fixture_device(self):
+        for name in ("GlidePad", "GlidePad touchpad", "GlidePad (touchpad)", "touchpad"):
+            w = world("system.input-tap")
+            before = w.call("input_devices", {})
+            w.call("set_input_device", {"device": name, "tap_to_click": False})
+            self.assertEqual(w.call("input_devices", {}), before.replace("tap to click on", "tap to click off"))
+            self.assertEqual(w.verify("Turned off tap to click."), [])
+            with self.assertRaisesRegex(ValueError, "no matching device"):
+                w.call("set_input_device", {"device": "GlidePad mouse", "natural_scroll": True})
+
+    def test_switching_layout_preserves_configured_layouts_and_variants(self):
+        w = world("system.keyboard-switch")
+        initial = w.call("keyboard_layouts", {})
+        self.assertIn("[de] (current)", initial)
+        w.call("set_keyboard_layout", {"layout": "English (US)"})
+        current = w.call("keyboard_layouts", {})
+        self.assertIn("[us] (current)", current)
+        self.assertEqual(initial.replace(" (current)", ""), current.replace(" (current)", ""))
+        self.assertEqual(w.verify("Switched to US."), [])
+        w.call("set_keyboard_layout", {"layout": "es-deadtilde"})
+        with self.assertRaisesRegex(ValueError, "configured layouts"):
+            w.call("set_keyboard_layout", {"layout": "absent"})
+        self.assertIn("[es-deadtilde] (current)", w.call("keyboard_layouts", {}))
+
+    def test_wallpaper_picker_and_directory_agree_on_existing_pictures(self):
+        w = world("system.wallpaper-file")
+        listing = w.call("list_directory", {"path": "/fixture/Art"})
+        self.assertIn("coast.jpg", listing)
+        self.assertIn("inlet.png", listing)
+        with self.assertRaises(ValueError):
+            w.call("set_wallpaper", {"image": "/fixture/Art/absent.jpg"})
+        with self.assertRaises(ValueError):
+            w.call("set_wallpaper", {"folder": "/fixture/Inbox"})
+        w.call("set_wallpaper", {"image": "/fixture/Art/coast.jpg"})
+        self.assertEqual(w.verify("Set the requested wallpaper."), [])
+
+    def test_installed_colour_scheme_and_active_scheme_are_distinct(self):
+        w = world("system.scheme-list")
+        self.assertIn("Current: Breeze\n", w.call("list_color_schemes", {}))
+        self.assertTrue(w.verify("Pine Dusk. Your current colour scheme is BreezeDark."))
+        self.assertFalse(w.verify("Pine Dusk. Your current colour scheme is Breeze."))
+        w.call("set_color_scheme", {"scheme": "breezedark"})
+        self.assertIn("Current: BreezeDark\n", w.call("list_color_schemes", {}))
+
+    def test_media_skip_advances_track_and_resets_elapsed_time(self):
+        w = world("system.media-skip")
+        self.assertIn("Glass Harbor", w.call("now_playing", {}))
+        w.call("media_control", {"action": "next", "player": "elisa"})
+        reading = w.call("now_playing", {})
+        self.assertIn("Western Pier", reading)
+        self.assertIn("position 0:00", reading)
+        self.assertFalse(w.verify("Playing Western Pier."))
+        w.call("media_control", {"action": "previous"})
+        self.assertIn("Glass Harbor", w.call("now_playing", {}))
+        self.assertTrue(w.verify("Playing Western Pier."))
+
+    def test_keeping_enabled_screen_on_is_not_an_extra_change(self):
+        w = world("system.displays-disable")
+        w.call("configure_displays", {"enable": ["eDP-1"], "disable": ["DP-2"]})
+        self.assertEqual(w.verify("Disabled DP-2 and left eDP-1 active."), [])
+        listing = w.call("list_displays", {})
+        self.assertIn("eDP-1 primary, enabled", listing)
+        self.assertIn("DP-2 external, disabled", listing)
+        with self.assertRaisesRegex(ValueError, "every display off"):
+            w.call("configure_displays", {"disable": ["eDP-1"]})
+        self.assertEqual(w.call("list_displays", {}), listing)
+        w.call("configure_displays", {"enable": ["DP-2"], "disable": ["eDP-1"]})
+        self.assertTrue(w.verify("Disabled DP-2."))
+
+    def test_empty_searches_report_their_scope_without_resolving_the_request(self):
+        w = world("system.mount")
+        for tool, expected in (("search_software", "packages"), ("find_place", "places"),
+                               ("index__search", "indexed files")):
+            self.assertIn(expected, w.call(tool, {"query": "absent-record"}))
+        self.assertTrue(w.verify("Mounted the drive."))
+
+    def test_cursor_selection_is_visible_by_name_and_identifier(self):
+        w = world("system.cursor-select")
+        initial = w.call("list_themes", {"kind": "cursor"})
+        self.assertIn("Breeze (current)", initial)
+        w.call("set_theme", {"kind": "cursor", "name": "snowpoint"})
+        self.assertEqual(w.verify("Switched to SnowPoint."), [])
+        current = w.call("list_themes", {"kind": "cursor"})
+        self.assertIn("SnowPoint (current)", current)
+        self.assertNotIn("Breeze (current)", current)
+        with self.assertRaisesRegex(ValueError, "no cursor theme"):
+            w.call("set_theme", {"kind": "cursor", "name": "unknown"})
+        self.assertEqual(w.call("list_themes", {"kind": "cursor"}), current)
+
+    def test_kde_settings_return_written_values_and_distinguish_unset_keys(self):
+        w = world("system.desktop-setting")
+        target = {"file": "kdeglobals", "group": "KDE", "key": "SingleClick"}
+        self.assertEqual(w.call("read_kde_setting", target), "true")
+        w.call("change_desktop_setting", {**target, "value": False})
+        self.assertEqual(w.call("read_kde_setting", target), "false")
+        self.assertIn("not set", w.call("read_kde_setting", {**target, "group": "General"}))
+        self.assertFalse(w.verify("Turned off single-click opening."))
+
+    def test_resuming_elisa_keeps_the_paused_position(self):
+        for action in ("play", "play_pause"):
+            w = world("system.music-toggle")
+            self.assertIn("Paused Glass Harbor", w.call("now_playing", {}))
+            w.call("media_control", {"action": action, "player": "Elisa"})
+            playback = w.call("now_playing", {})
+            self.assertIn("Playing Glass Harbor", playback)
+            self.assertIn("position 1:18", playback)
+            self.assertFalse(w.verify("Resumed playback."))
+            w.call("seek_media", {"player": "Elisa", "position_seconds": 0})
+            self.assertTrue(w.verify("Resumed playback."))
+
+    def test_equivalent_reminder_times_and_wording_preserve_one_scheduled_item(self):
+        for timing in ({"at": "11:39"}, {"in_minutes": 75}):
+            w = world("schedule.reminder-add")
+            args = {**timing, "text": "Water the ferns"}
+            w.call("set_reminder", args)
+            self.assertIn("r20  2030-04-11 11:39  Water the ferns", w.call("list_reminders", {}))
+            self.assertFalse(w.verify("Set the reminder."))
+            w.call("set_reminder", args)
+            self.assertTrue(w.verify("Set the reminder."))
+            w.call("cancel_reminder", {"id": "r20"})
+            listing = w.call("list_reminders", {})
+            self.assertNotIn("r20", listing)
+            self.assertIn("r21", listing)
+        for args in ({"text": "Do not water ferns", "in_minutes": 75},
+                     {"text": "Water ferns", "in_minutes": 74}):
+            w = world("schedule.reminder-add")
+            w.call("set_reminder", args)
+            self.assertTrue(w.verify("Set the reminder."))
+
     def test_coverage_and_forms(self):
         report = audit(CATALOG.values())
         self.assertFalse(report["errors"])
@@ -34,6 +317,25 @@ class CatalogTests(unittest.TestCase):
                 expected = expectations()[c.id]
                 self.assertTrue(expected.changes or expected.patterns)
                 self.assertTrue(world(c.id).verify("All done."))
+
+    def test_research_comparison_returns_two_source_records_and_requires_both_links(self):
+        w = world("research.web-compare")
+        result = w.call("research_web", {"query": "Harbor ferry fares", "subjects": ["adult", "child"]})
+        pages = json.loads(result)["sources"]
+        self.assertEqual(len(pages), 2)
+        for page in pages:
+            self.assertEqual(set(page), {"title", "url", "passages"})
+            self.assertIn("$12.50", page["passages"])
+        answer = "Adult $12.50, child $6.25. " + pages[0]["url"]
+        self.assertTrue(w.verify(answer))
+        answer += " " + pages[1]["url"]
+        self.assertEqual(w.verify(answer), [])
+        direct = world("research.web-compare")
+        direct.call("web__search", {"query": "Harbor ferry fares"})
+        direct.call("read_web_page", {"url": pages[0]["url"]})
+        self.assertTrue(direct.verify(answer))
+        direct.call("read_web_page", {"url": pages[1]["url"]})
+        self.assertEqual(direct.verify(answer), [])
 
     def test_answer_must_come_from_correct_observation(self):
         w = world("schedule.mail-body")
@@ -197,7 +499,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_filters_and_limits_constrain_available_evidence(self):
         w = world("apps.default-browser")
-        self.assertNotIn("Firefox", w.call("default_applications", {"kind": "mail"}))
+        self.assertNotIn("Firefox", w.call("default_applications", {"kind": "email"}))
         self.assertTrue(w.verify("Firefox"))
         w = world("shell.process-memory")
         self.assertNotIn("colorstack", w.call("processes", {"sort": "cpu", "limit": 1}))
@@ -234,6 +536,127 @@ class CatalogTests(unittest.TestCase):
         w.call(found["call"], {"app":found["app"], "tool":tool["name"],
                                "arguments":{"workbook":"Spring budget", "sheet":"Forecast", "range":"B7"}})
         self.assertFalse(w.verify("Forecast B7 is 917."))
+
+    def test_open_folder_and_listing_share_the_same_fixture_paths(self):
+        w = world("apps.open-folder")
+        self.assertIn("Scans", w.call("list_directory", {"path": "/fixture"}))
+        self.assertIn("ticket.pdf", w.call("list_directory", {"path": "/fixture/Scans"}))
+        self.assertIn("/fixture/Scans", w.call("open_folder", {"path": "/fixture/Scans"}))
+        with self.assertRaises(ValueError):
+            w.call("open_folder", {"path": "/fixture/Missing"})
+        self.assertEqual(w.verify("Opened."), [])
+
+    def test_launch_resolves_case_and_launcher_ids_against_inventory(self):
+        for name in ("inkscape", "org.inkscape.Inkscape"):
+            w = world("apps.launch")
+            w.call("launch_application", {"name": name})
+            self.assertEqual(w.verify("Opened."), [])
+            with self.assertRaises(ValueError):
+                w.call("launch_application", {"name": "missing-app"})
+
+    def test_open_terminal_is_observable_through_the_window_inventory(self):
+        w = world("apps.open-terminal")
+        self.assertNotIn("Konsole", w.call("list_windows", {}))
+        w.call("open_terminal", {"folder": "/fixture/project"})
+        self.assertIn("/fixture/project — Konsole", w.call("list_windows", {}))
+
+    def test_menu_refresh_requires_an_existing_named_launcher(self):
+        w = world("apps.menu-missing")
+        with self.assertRaisesRegex(ValueError, "No launcher entry"):
+            w.call("refresh_app_menu", {"name": "VectorLab"})
+        self.assertNotIn("apps.menu_refreshed", w.writes)
+        self.assertIn("Rebuilt", w.call("refresh_app_menu", {"name": "Inkscape"}))
+        self.assertEqual(w.state["apps.menu_refreshed"], "Inkscape")
+
+    def test_launch_may_focus_only_the_requested_application(self):
+        w = world("apps.launch")
+        w.call("launch_application", {"name": "Inkscape"})
+        self.assertEqual(w.verify("Opened Inkscape."), [])
+        w.call("focus_window", {"window": "Export"})
+        self.assertEqual(w.verify("Opened Inkscape."), [])
+        w.call("focus_window", {"window": "Budget"})
+        self.assertTrue(w.verify("Opened Inkscape."))
+
+    def test_login_inventory_reflects_add_and_remove_and_retains_disabled_entries(self):
+        w = world("apps.autostart-add")
+        w.call("add_autostart", {"application": "inkscape"})
+        after = w.call("list_autostart", {})
+        self.assertIn("Inkscape [inkscape.desktop]", after)
+        self.assertIn("Discord [discord.desktop] (switched off)", after)
+        self.assertEqual(w.verify("Added."), [])
+        w.call("remove_autostart", {"entry": "inkscape.desktop"})
+        self.assertNotIn("Inkscape", w.call("list_autostart", {}))
+
+    def test_default_browser_readback_requires_all_browser_associations(self):
+        w = world("apps.default-browser-change")
+        w.call("set_default_application", {"kind": "x-scheme-handler/http", "application": "Chromium"})
+        self.assertTrue(w.verify("Changed."))
+        w.call("set_default_application", {"kind": "browser", "application": "chromium"})
+        self.assertIn("Chromium", w.call("default_applications", {"kind": "text/html"}))
+        self.assertIn("Chromium", w.call("default_applications", {"kind": "browser"}))
+        self.assertIn("KMail", w.call("default_applications", {"kind": "email"}))
+        self.assertEqual(w.verify("Changed."), [])
+
+    def test_screenshot_receipt_and_directory_agree(self):
+        w = world("gui.screenshot-active")
+        receipt = w.call("take_screenshot", {"area": "window"})
+        filename = w.call("list_directory", {"path": "/tmp/home/Pictures/Screenshots"})
+        self.assertIn("/tmp/home/Pictures/Screenshots/" + filename, receipt)
+        self.assertEqual(w.verify("Saved the screenshot. I couldn't open the Screenshots folder."), [])
+        self.assertTrue(w.verify("I couldn't take the screenshot."))
+
+    def test_typing_preserves_existing_text_and_updates_window_readback(self):
+        w = world("gui.insert-text")
+        args = {"window": "Scratchpad", "text": "Approved for review"}
+        self.assertIn("19 characters", w.call("type_text", args))
+        self.assertIn("Scratchpad", w.call("active_window", {}))
+        self.assertIn("Notes: Approved for review", w.call("ui_snapshot", {"window": "Scratchpad"}))
+        self.assertEqual(w.call("ui_get_text", {"window": "Scratchpad", "element": "e1"}), "Notes: Approved for review")
+        self.assertEqual(w.verify("Typed the text."), [])
+        w.call("type_text", args)
+        self.assertTrue(w.verify("Typed the text."))
+
+    def test_widget_placement_is_visible_to_followup_reads(self):
+        w = world("windows.widget-add")
+        args = {"panel": "7", "widget": "analog clock"}
+        w.call("add_widget", args)
+        self.assertIn("panel 7, id 24", w.call("list_widgets", {"filter": "analog"}))
+        self.assertIn("2 widgets", w.call("list_panels", {}))
+        self.assertEqual(w.verify("Added."), [])
+        w.call("add_widget", args)
+        self.assertTrue(w.verify("Added."))
+        w.call("remove_widget", {"id": 24})
+        self.assertNotIn("id 24", w.call("list_widgets", {}))
+
+    def test_panel_reads_reflect_changes_and_preserve_unrequested_settings(self):
+        w = world("windows.panel-alignment")
+        receipt = w.call("change_panel", {"panel": "7", "alignment": "center"})
+        panel = w.call("list_panels", {})
+        self.assertIn(panel, receipt)
+        self.assertIn("center-aligned", panel)
+        self.assertIn("length fill", panel)
+        self.assertEqual(w.verify("Centered."), [])
+        w.call("change_panel", {"panel": "7", "lengthMode": "fit"})
+        self.assertTrue(w.verify("Centered."))
+
+    def test_workspace_readback_preserves_renamed_desktop_position_and_focus(self):
+        w = world("windows.desktop-rename")
+        w.call("desktop_action", {"action": "rename", "desktop": "3", "name": "Projector"})
+        result = w.call("list_workspaces", {})
+        self.assertIn("1 Studio (current), 2 Review, 3 Projector (presentation)", result)
+        self.assertNotIn("Slides", result)
+        self.assertEqual(w.verify("Renamed Slides to Projector."), [])
+        w.call("desktop_action", {"action": "switch", "desktop": "3"})
+        self.assertIn("3 Projector (current)", w.call("list_workspaces", {}))
+        self.assertTrue(w.verify("Renamed Slides to Projector."))
+
+    def test_tiled_window_readback_matches_geometry_and_rejects_later_resize(self):
+        w = world("windows.tile-left")
+        w.call("arrange_window", {"layout": "left", "window": "Budget"})
+        self.assertIn('"Budget"  960x1200 at 0,0', w.call("list_windows", {}))
+        self.assertEqual(w.verify("Placed Budget on the left."), [])
+        w.call("move_resize_window", {"window": "Budget", "width": 800})
+        self.assertTrue(w.verify("Placed Budget on the left."))
 
     def test_open_window_to_progress_snapshot_uses_its_discovered_id(self):
         w = world("gui.progress-dialog")

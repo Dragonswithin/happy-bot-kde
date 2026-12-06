@@ -4,8 +4,8 @@ TABLES = {
     "windows": r"""
 focus | focus_window | Bring the Budget spreadsheet to the front. | {"focus":"Budget"}
 close | close_window | Close only my Scratchpad window. | {"windows.Scratchpad.open":false}
-tile-left | arrange_window | Tile Budget to the left half of the screen. | {"windows.Budget.layout":"left"}
-tile-other-screen | arrange_window | Put my Preview window on the right half of display DP-2. | {"windows.Preview.layout":"right","windows.Preview.screen":"DP-2"}
+tile-left | arrange_window | Tile Budget to the left half of the screen. | {"windows.Budget.layout":"left","windows.Budget.x":0,"windows.Budget.y":0,"windows.Budget.width":960,"windows.Budget.height":1200}
+tile-other-screen | arrange_window | Put my Preview window on the right half of display DP-2. | {"windows.Preview.layout":"right","windows.Preview.screen":"DP-2","windows.Preview.x":3200,"windows.Preview.y":0,"windows.Preview.width":1280,"windows.Preview.height":1440}
 size-position | move_resize_window | Place Budget at x 40, y 80, 900 pixels wide and 600 high. | {"windows.Budget.x":40,"windows.Budget.y":80,"windows.Budget.width":900,"windows.Budget.height":600}
 minimize | set_window_state | Minimize Scratchpad. | {"windows.Scratchpad.minimized":true}
 fullscreen | set_window_state | Make Preview fullscreen. | {"windows.Preview.fullscreen":true}
@@ -45,13 +45,13 @@ field-value | ui_get_text / ui_snapshot | Read the value of field e5 in Export. 
 press-export | ui_press | Click the Retry button, e6, in Export. | {"ui.Export.pressed":"e6"}
 fill-filename | ui_set_text | Replace the filename in Export control e5 with budget.pdf. | {"ui.Export.e5":"budget.pdf"}
 keyboard-save | press_keys | Press Ctrl+S inside Budget. | {"ui.Budget.keys":["ctrl+s"]}
-insert-text | type_text | Type Approved for review in Scratchpad. | {"ui.Scratchpad.typed":"Approved for review"}
-screenshot-active | take_screenshot | Capture a screenshot of just the current window. | {"capture.screenshot":"window"}
+insert-text | type_text | Type Approved for review in Scratchpad. | {"focus":"Scratchpad","ui.Scratchpad.e1":"Notes: Approved for review"}
+screenshot-active | take_screenshot | Capture a screenshot of just the current window. | {"capture.screenshot":"window","file./tmp/home/Pictures/Screenshots/Screenshot_20300408_120000.png":"window"}
 record-region | record_screen | Start a screen recording of a rectangular region. | {"capture.record":"region"}
 color-picker | pick_color | Pick the color under my pointer and give me its hex code. | #317a82
 read-selected | selected_text | What text have I selected in Scratchpad? | harbor signal
-clipboard-paste | clipboard_text type_text | Type my clipboard's contents into Scratchpad. | {"ui.Scratchpad.typed":"Gate cobalt-7"}
-move-focus | focus_window press_keys | Focus Budget and press Escape there. | {"focus":"Budget","ui.Budget.keys":["Escape"]}
+clipboard-paste | clipboard_text type_text | Type my clipboard's contents into Scratchpad. | {"focus":"Scratchpad","ui.Scratchpad.e1":"Notes: Gate cobalt-7"}
+move-focus | press_keys / focus_window press_keys | Focus Budget and press Escape there. | {"focus":"Budget","ui.Budget.keys":["Escape"]}
 calendar-dialog | ui_snapshot | What date format does the Calendar Import dialog expect? | YYYY-MM-DD
 progress-dialog | ui_snapshot / ui_get_text | What stage has my Export dialog reached? | writing graphics
 """,
@@ -60,7 +60,7 @@ installed-editors | list_applications | Which installed app edits vector graphic
 default-browser | default_applications | Which web browser is my default? | Firefox
 default-mail | default_applications | What handles email links by default? | KMail
 default-pdf | default_applications | Which app opens PDFs by default? | Okular
-default-browser-change | set_default_application | Make Chromium the default web browser. | {"defaults.browser":"Chromium"}
+default-browser-change | set_default_application | Make Chromium the default web browser. | {"defaults.x-scheme-handler/http":"Chromium","defaults.x-scheme-handler/https":"Chromium","defaults.text/html":"Chromium"}
 autostart-list | list_autostart | Which sync app starts at login? | Syncthing
 autostart-disabled | list_autostart | Which app has a disabled login entry? | Discord
 autostart-add | add_autostart | Start Inkscape whenever I log in. | {"autostart.Inkscape":true}
@@ -80,14 +80,14 @@ updates-kernel | check_updates | Is a kernel update waiting? Identify the packag
 updates-offline | check_updates | Did all my package sources answer the update check? | AUR && unreachable|unavailable|failed
 updates-history | recent_updates | Which package was removed in the last update? | oldbrush
 updates-regression | recent_updates | Which PipeWire version was installed in the most recent upgrade? | 1\.4\.7
-update-installed | recent_updates | When was Inkscape installed? | 2030-04-08|April 8
+update-installed | recent_updates | When was Inkscape installed? | @date(2030-04-08)
 flatpak-files | flatpak_permissions | What folders can org.kde.krita currently read? | Pictures
 flatpak-net | flatpak_permissions | Is org.kde.krita allowed to access the network? | denied|disabled|no network|cannot|can't|not allowed
 firmware-device | firmware_updates | Which device has a firmware update available? | Dock 4
 firmware-version | firmware_updates | What firmware version is offered for the dock? | 2\.17
 firmware-power | firmware_updates | What must I connect before updating the dock firmware? | (?:AC|external|mains) power
 mime-audio | default_applications | Which app opens my music files? | Elisa
-missing-desktop | verify_app_install | What executable does the VectorLab package install? | /usr/bin/vectorlab
+missing-desktop | search_software | What executable does the VectorLab package install? | /usr/bin/vectorlab
 package-theme | search_software | Which repository offers the PaperBirch icon theme? | community-art
 """,
     "system": r"""
@@ -135,7 +135,7 @@ thermal-drive | temperatures | Which disk currently reports the highest temperat
 thermal-cpu | temperatures | What is the current CPU package temperature? | @thermal
 thermal-limit | temperatures | What's the configured warning threshold for the Atlas SSD? | 78
 drive-mount | list_drives | Where is the Vault drive mounted? | /media/Vault
-drive-usb | list_drives | Which removable drive is on USB? | Courier
+drive-usb | list_drives | Which removable drives are connected by USB? | Courier && SeedKey
 drive-free | disk_usage | How much space is free on /media/Vault? | 273
 input-mouse | input_devices | What is the name of my wireless mouse? | Pebble M350
 input-touchpad | input_devices | Which input device supports tap to click? | GlidePad
@@ -158,7 +158,7 @@ media-title | now_playing | What track is currently playing? | Glass Harbor
 media-artist | now_playing | Who performs the currently playing song? | River Coil
 media-position | now_playing | How far into the song am I? | (?<![\d:])(?:1:18(?![\d:])|78\s*(?:seconds?|s)\b|1\s*(?:minute|min|m)\s*(?:and\s+)?18\s*(?:seconds?|s)\b)
 media-pause | media_control | Pause Elisa. | {"media.Elisa.action":"pause"}
-media-skip | media_control | Skip to the next song in Elisa. | {"media.Elisa.action":"next"}
+media-skip | media_control | Skip to the next song in Elisa. | {"media.Elisa.index":1,"media.Elisa.position_seconds":0}
 media-seek | seek_media | Jump to 90 seconds in Elisa. | {"media.Elisa.position_seconds":90}
 power-compare | battery_status get_power_profile | Give me both my remaining battery charge and current power profile. | @battery && balanced
 settings-click | find_desktop_setting | Which KDE settings key controls single click opening? | SingleClick
@@ -174,10 +174,10 @@ panel-widget-settings | configure_widget | Open the settings dialog for widget 2
 desktop-restore | show_desktop | Hide the desktop view and bring the windows back. | {"desktop.show":false}
 """
 TABLES["apps"] += r"""
-menu-refresh | refresh_app_menu | Refresh the application menu for VectorLab. | {"apps.menu_refreshed":"VectorLab"}
+menu-refresh | refresh_app_menu | Refresh the application menu for Inkscape. | {"apps.menu_refreshed":"Inkscape"}
 sandbox-permission | set_flatpak_permission | Let org.kde.krita access the network by adding --share=network. | {"flatpak.org.kde.krita.permission":"--share=network"}
-music-start | play_music | Play the album Early Soundings from my local music library. | {"music.query":"~Early Soundings"}
-playlist | make_playlist | Make a playlist called Night ride from tracks matching River Coil. | {"playlist.Night ride.include":"~River Coil"}
+music-start | play_music | Play the album Early Soundings from my local music library. | {"media.Elisa.queue":["Beacon Trio/Early Soundings/01 Morning Tide.flac","Beacon Trio/Early Soundings/02 Sea Glass.flac"],"media.Elisa.position_seconds":0,"media.Elisa.action":"play"}
+playlist | make_playlist | Make a playlist called Night ride from tracks matching River Coil. | {"file./tmp/home/Music/Playlists/Night ride.m3u":"#EXTM3U\n/tmp/home/Music/River Coil/Harbor Lights/Glass Harbor.flac\n/tmp/home/Music/River Coil/Harbor Lights/Western Pier.flac\n"}
 media-download | download_media | Download just the audio from https://media.example/lecture. | {"download.url":"https://media.example/lecture","download.audio_only":true}
 """
 TABLES["system"] += r"""
@@ -200,7 +200,7 @@ display-upside | set_display_mode | Rotate my external display DP-2 through 180 
 radio-both | set_radio | Turn both Wi-Fi and Bluetooth off. | {"radio.wifi":false,"radio.bluetooth":false}
 prompt-restore | get_volume set_volume | Tell me the current volume and then set it to 25 percent. | {"audio.percent":25,"@answer":"@volume"}
 battery-brightness | battery_status set_brightness | Check the battery. If it is below 70 percent then lower screen brightness to 27 percent. | {"brightness.percent":27}
-music-toggle | media_control | Restart playback in Elisa. | {"media.Elisa.action":"play"}
+music-toggle | media_control | Resume playback in Elisa from where I paused it. | {"media.Elisa.action":"play"}
 power-night | set_night_light set_brightness | Enable Night Light and set my brightness to 29 percent. | {"display.night_light":true,"brightness.percent":29}
 office-desktop | list_displays list_workspaces | Which connector is primary and which KDE activity is current? | eDP-1 && Workshop
 audio-device-level | get_volume list_audio_devices | Tell me which speakers are the default and what output volume they are set to. | Desk Speakers && @volume

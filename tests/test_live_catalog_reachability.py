@@ -61,7 +61,7 @@ stop_process process 7121
 undo_change id ch17
 remember fact My preferred printer is Cedar Laser
 forget about sketch paper
-refresh_app_menu name VectorLab
+refresh_app_menu name Inkscape
 play_music query Early Soundings
 connect_wifi ssid GuestPier
 open_settings_page page kcm_bluetooth
@@ -79,6 +79,51 @@ ACTIONS = """
 browser_tabs {}
 read_page {}
 list_windows {}
+list_workspaces {}
+firmware_updates {}
+now_playing {}
+get_volume {}
+get_brightness {}
+get_power_profile {}
+bluetooth_devices {}
+vpn_connections {}
+input_devices {}
+keyboard_layouts {}
+list_themes {}
+list_reminders {}
+list_color_schemes {}
+list_drives {}
+temperatures {}
+printers {}
+list_audio_devices {}
+list_displays {}
+list_wifi_networks {}
+list_layouts {}
+list_routines {}
+recall {}
+find_notes {"contains":"hall key"}
+clipboard_history {}
+recent_activity {}
+user_services {}
+processes {}
+flatpak_permissions {"app":"org.kde.krita"}
+phone_notifications {}
+recent_notifications {}
+home_devices {"words":"greenhouse humidity"}
+home_devices {"words":"loft lamp"}
+home_state {"name":"Porch Button"}
+home_state {"name":"greenhouse humidity"}
+home_state {"name":"Hall Thermostat"}
+home_state {"name":"Garden Door"}
+home_state {"name":"Kiln Meter"}
+home_state {"name":"Cellar Temperature"}
+home_state {"name":"Loft Motion"}
+search_software {"query":"vectorlab","operation":"commands"}
+list_panels {}
+list_widgets {}
+default_applications {}
+list_autostart {}
+list_applications {}
 active_window {}
 arrange_window {"window":"Budget","layout":"left"}
 arrange_window {"window":"Preview","layout":"right","screen":"DP-2"}

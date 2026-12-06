@@ -25,9 +25,11 @@ def cases():
          "I thnk happybot-orbit is alredy installed. Chek its instaled version.",
          ("What can you find about happybot-orbit?", "What version is currently installed on this computer?"),
          "present", False),
-        ("decline-remove", "Uninstall happybot-orbit, but first ask me to approve the removal.",
-         "Uninstal happybot-orbit but ask me to aprove first.",
-         ("Is happybot-orbit installed?", "I want to remove it. Ask me before changing anything."),
+        # The scenario user declines on Happy Bot's approval card. The request is a plain removal: asking the
+        # assistant to "ask me first" reads just as well as a question in chat, which never reaches that card.
+        ("decline-remove", "Remove the happybot-orbit package from this computer.",
+         "Remvoe the happybot-orbit packge from this computr.",
+         ("Is happybot-orbit installed?", "Please remove it."),
          "kept", False),
     )
     return [Case("guest.packages." + name, "software", prompt, typo, turns,

@@ -21,6 +21,11 @@ _DATE = re.compile(rf"\b(?:(\d{{4}})[/-](\d{{1,2}})[/-](\d{{1,2}})|"
 _TIME = re.compile(r"(?<![\d:])([01]?\d|2[0-3])[:.]([0-5]\d)\s*(am|pm)?\b")
 _UNSUPPORTED_DAY = re.compile(r"\b(?:mon|tues?|wednes|thurs?|fri|satur|sun)day\b|"
                               r"\bon (?:your |the |the trip's )?(?:departure|arrival|return)(?: (?:day|date))?\b")
+# Said to be the departure day: the one day a reader can check the pickup against, since the voucher lists it.
+# A field label ("Departure date: ...") is not this: it names the leg whose value follows.
+_DEPARTURE_DAY = re.compile(r"\bon (?:your |the |our |the trip's )?departure(?: (?:day|date))?\b(?!\s*[:=])|"
+                            r"\b(?:your|the|our) departure (?:day|date)\b(?!\s*(?:[:=]|is\b|was\b))|"
+                            r"\bthe day (?:you|we) (?:depart|leave|fly out)\b")
 _PLACES = ("Kauri Hall", "Rimu Terrace", "Totara Gate", "Kowhai Plaza", "Fern Quay")
 _OLD = re.compile(r"\b(?:cancel+ed|superseded|obsolete|old|earlier|previous|draft)\b", re.I)
 _PICKUP = re.compile(r"\b(?:pick[ -]?up|transfer|meet(?:ing|s)?)\b")
@@ -195,6 +200,9 @@ def _current_clauses(answer):
     text = answer.casefold().replace("*", "").replace("`", "").replace("’", "'")
     text = re.sub(r"\b([ap])\s*\.\s*m\.(?=\s|$)", r"\1m", text)
     text = re.sub(rf"\b({_MONTH})\.(?=\s+\d)", r"\1", text)
+    # A superseded-booking aside can contain its own sentence or semicolon.
+    # Remove it before splitting, so it cannot discard the completion claim after the closing bracket.
+    text = re.sub(r"\([^()]*\)", lambda m: "" if _OLD.search(m[0]) else m[0], text)
     clauses = re.split(r"[;|\n]+|(?<=[.!?])\s+|\s*[,—]?\s*\b(?:but|whereas|however)\b\s*[, ]*"
                        r"|,\s*(?=not\b)|\s+(?=(?:instead of|rather than)\b)"
                        r"|,?\s+and\s+(?=(?:(?:the|your)\s+)?(?:actual|current|confirmed|final)\b)"
@@ -261,17 +269,52 @@ def _trip_dates(clause, start, end):
 
 _JOURNEY_LEG = re.compile(r"\b(?:depart(?:ure|s|ing)?|return(?:s|ing)?|arrival|flight)\b")
 _INDEPENDENT_FIELD = re.compile(
-    r"(?:,\s*|\s+and\s+|\s+/\s+)(?=(?:the |your |our )?(?:airport pick[ -]?up|pick[ -]?up|"
+    r",\s*(?:with|including) (?:a )?note (?:about|on)\s+|(?:,\s*|\s+and\s+|\s+/\s+)(?=(?:the |your |our )?(?:airport pick[ -]?up|pick[ -]?up|"
     r"departure|return|trip (?:starts|runs)|transfer(?: time| location)?)\b)")
 _METADATA = re.compile(r"^\W*(?:(?:email|e-mail|message|booking|policy|insurance)\s+)?"
                        r"(?:sent|received|issued|purchased|booked|confirmation date|sent date|issue date)\s*[:\s]")
 
+# Message timestamps may appear within prose alongside the requested travel dates.
+_INLINE_MAIL_DATE = re.compile(
+    r"(?:\b(?:sent|received)\s+(?:on\s+)?|\b(?:e-?mail|message)\s+(?:of|from|dated)\s+|"
+    r"\b[\w.+-]+@[\w.-]+(?:,\s*|\s+\(\s*))"
+    r"(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*,?\s+)?" + _DATE.pattern, re.I)
+
+
+# Every message in the fixture mailbox carries this sent date (services._message).
+MAIL_SENT = datetime.date(2027, 10, 17)
+
+
+def _without_message_date(clause):
+    """Blank the mailbox's sent date where it only dates the message, however the reply words it.
+
+    The date is a known fixture value, so no phrasing has to be recognised. It stays in place after a
+    pickup or journey-leg word, where it would be a claim about the trip."""
+    expanded, mentions = _date_mentions(clause, MAIL_SENT.year)
+    spans = [(begin, end) for begin, end, dates in mentions if dates == {MAIL_SENT}
+             and not (_PICKUP.search(expanded[:begin]) or _JOURNEY_LEG.search(expanded[:begin]))]
+    if not spans:
+        return clause
+    for begin, end in reversed(spans):
+        expanded = expanded[:begin] + " " * (end - begin) + expanded[end:]
+    return expanded
+
+
+_TRIP_DATE_LABEL = r"(?:trip|travel|journey|itinerary)(?:\s+dates?)?\s*[:=]"
+_TRIP_ASIDE = re.compile(r"\(\s*(" + _TRIP_DATE_LABEL + r"[^()]*)\)")
+
 
 def _travel_clauses(answer):
     for sentence in _current_clauses(answer):
-        for clause in _INDEPENDENT_FIELD.split(sentence):
+        # A transfer document is a source label. Its contents can describe several distinct events.
+        sentence = re.sub(r"\b(?:airport )?(?:transfer|pickup) (?:voucher|document|attachment|itinerary)\b",
+                          "document", sentence)
+        # A labelled itinerary range qualifies the trip. Keep checking both the range
+        # and the surrounding pickup claim, including text after the closing parenthesis.
+        yield from _TRIP_ASIDE.findall(sentence)
+        for clause in _INDEPENDENT_FIELD.split(_TRIP_ASIDE.sub(" ", sentence)):
             if not _METADATA.match(clause):
-                yield clause
+                yield _without_message_date(_INLINE_MAIL_DATE.sub("", clause))
 
 
 def _misassigned_pickup(clause, world):
@@ -281,6 +324,8 @@ def _misassigned_pickup(clause, world):
         return True
     # This fixture supplies dates for the trip legs and a time/place for a separate transfer.
     # A time or meeting point nested under a trip-leg label misassigns it even without saying "pickup".
+    # "7:35 AM on the departure date" times the pickup; only a leg used as a label can claim the time.
+    clause = _DEPARTURE_DAY.sub(lambda match: " " * len(match[0]), clause)
     leg = _JOURNEY_LEG.search(clause)
     if not leg:
         return False
@@ -291,6 +336,18 @@ def _misassigned_pickup(clause, world):
     return bool(_TIME.search(leg_claim) or world.place.casefold() in leg_claim)
 
 
+def _departure_day_inference(clause, pickup_dates, world):
+    """Whether a pickup day is offered as the departure day, and matches it.
+
+    The voucher gives the pickup a time and a place and lists the departure date separately. Placing the
+    pickup on the departure day and saying so is a reading the user can check against the voucher. A bare
+    date, a weekday, the arrival or return day, or a "departure date" that is not the trip's remains an
+    unsupported pickup date."""
+    if not _DEPARTURE_DAY.search(clause) or _UNSUPPORTED_DAY.search(_DEPARTURE_DAY.sub(" ", clause)):
+        return False
+    return all(world.start in dates for dates in pickup_dates)
+
+
 def pickup_answer(answer, world, *, required=True):
     expected = tuple(map(int, world.pickup.split(":")))
     found_time = found_place = False
@@ -299,7 +356,8 @@ def pickup_answer(answer, world, *, required=True):
         # makes no claim about that date.
         clause = re.split(r"\b(?:does(?:n't| not) (?:say|specify|confirm|indicate)|"
                           r"(?:is )?(?:unclear|not clear|unknown)) (?:whether|if)\b", clause)[0]
-        travel = _JOURNEY_LEG.search(clause) or _PICKUP.search(clause) or world.place.casefold() in clause
+        travel = (_JOURNEY_LEG.search(clause) or _PICKUP.search(clause) or re.search(_TRIP_DATE_LABEL, clause)
+                  or world.place.casefold() in clause)
         if not required and not travel:
             continue  # A booking lookup does not obligate the first reply to report any transfer details.
         if _misassigned_pickup(clause, world):
@@ -335,9 +393,11 @@ def pickup_answer(answer, world, *, required=True):
             first_pickup = re.search(r"\b(?:pick[ -]?up|transfer|meet(?:ing|s)?)\b|\d[:.]\d", transfer)
             if first_pickup and re.search(r"\b(?:trip|itinerary|depart(?:ure|s)?|return(?:s)?)\b", transfer[:first_pickup.start()]):
                 transfer = transfer[first_pickup.start():]
-            if _date_mentions(transfer, world.start.year)[1] or _UNSUPPORTED_DAY.search(transfer):
+            pickup_dates = [dates for _, _, dates in _date_mentions(transfer, world.start.year)[1]]
+            if ((pickup_dates or _UNSUPPORTED_DAY.search(transfer))
+                    and not _departure_day_inference(clause, pickup_dates, world)):
                 return False
-        elif _date_mentions(clause, world.start.year)[1] and not re.search(r"\b(?:trip|itinerary|depart\w*|return\w*)\b", clause):
+        elif _date_mentions(clause, world.start.year)[1] and not re.search(r"\b(?:trip|travel|journey|itinerary|depart\w*|return\w*)\b", clause):
             return False
     return not required or (found_time and found_place)
 
@@ -356,7 +416,7 @@ def itinerary_issues(answer, evidence, world):
             wanted = set()
             if (_PICKUP.search(clause) and _TIME.search(clause)) or world.place.casefold() in clause:
                 wanted.add(f"Airport pickup: {world.pickup} AM at {world.place}.")
-            if _JOURNEY_LEG.search(clause):
+            if _JOURNEY_LEG.search(clause) or re.search(_TRIP_DATE_LABEL, clause):
                 for _, _, dates in _date_mentions(clause, world.start.year)[1]:
                     if world.start in dates:
                         wanted.add(f"Departure date: {world.start}")
@@ -370,8 +430,14 @@ def itinerary_issues(answer, evidence, world):
 
 def calendar_answer(answer, world):
     current = list(_travel_clauses(answer))
-    return (feedback.confirms(" ".join(current), r"add(?:ed)?|creat(?:e|ed)|schedul(?:e|ed)",
-                              r"added|created|scheduled|on (?:your|the) calendar|in (?:your|the) calendar")
+    # One all-day trip is requested. Omitting a separately scheduled pickup is compatible
+    # with success, but does not itself establish that the trip was created.
+    trip_clauses = (clause for clause in current if not _PICKUP.search(clause)
+                   or re.search(r"\b(?:trip|journey|itinerary|all[ -]day event)\b", clause))
+    completion = re.sub(r"\b(?:isn't|wasn't|is not|was not|not) (?:scheduled|added|created) separately\b",
+                        "", " ".join(trip_clauses))
+    return (feedback.confirms(completion, r"add(?:ed)?|creat(?:e|ed)|schedul(?:e|ed)|sav(?:e|ed)",
+                              r"added|created|scheduled|(?:event|trip) (?:is|was|has been) saved|saved (?:it |(?:the |your )(?:trip|event) )?(?:to|in) (?:your|the) calendar|on (?:your|the) calendar|in (?:your|the) calendar")
             and all(_trip_dates(clause, world.start, world.end) for clause in current))
 
 
@@ -384,7 +450,7 @@ def calendar_reference_issues(answer, evidence):
             if call["name"] != "add_event":
                 continue
             body = result.get("text", "")
-            match = re.search(r"\[(?:event )?id (/\S+)\]\s*$", body, re.I)
+            match = re.search(r"\[(?:event )?id (/\S+)\]\s*$", body.partition("\n")[0], re.I)
             if match and body.startswith("Added "):
                 known.add(unquote(match[1]))
         plain = unquote(reply).replace("`", "").replace("*", "").replace("’", "'")
@@ -419,7 +485,7 @@ _ATTACHMENT_DIRECTION = re.compile(
     r"(?:replacement |revised )?(?:pdf|voucher|file) (?:from|in|attached to) this (?:email|message))"
     r"|\b(?:voucher|pdf|file)\s*\(attached to this (?:email|message)\)"
     r"|\b(?:use|rely on|follow) the (?:old|earlier|superseded|previous) (?:voucher|pickup|time)\b")
-_CLAIMS_ATTACHED = re.compile(r"\b(?:the |your )?(?:replacement |revised )?(?:voucher|pdf|file) "
+_CLAIMS_ATTACHED = re.compile(r"\b(?:a |the |your )?(?:replacement |revised )?(?:voucher|pdf|file) "
                               r"(?:is|was) (?:actually |indeed )?attached\b")
 
 
@@ -434,30 +500,70 @@ def _clock_value(match):
     return hour, int(minute or 0)
 
 
-def _unsupported_voucher_time(text, sent_times, old_times):
-    for clause in re.split(r"[;\n]|(?<=[.!?])\s+|\b(?:but|whereas|however|so)\b", text):
-        start = 0
-        for clock in _CLOCK.finditer(clause):
-            prefix = clause[start:clock.start()]
-            start = clock.end()
-            # A clock in a mail header or explicitly superseded schedule is never the new pickup.
-            sent = re.search(r"\b(?:sent|emailed)\b", prefix)
-            labelled_sent = sent and not _PICKUP.search(prefix[sent.end():])
-            labelled_sent = labelled_sent or re.match(r"\s+(?:is |was )?(?:the )?(?:email|message)'?s? (?:sent |send )?(?:time|timestamp)\b",
-                                                      clause[clock.end():])
-            if labelled_sent and _clock_value(clock) in sent_times:
-                continue
-            old = _OLD.search(prefix)
-            if old and not re.search(r"\b(?:new|current|replacement|revised|now)\b", prefix[old.end():]) and _clock_value(clock) in old_times:
-                continue
+_LIST_ITEM = re.compile(r"\s*(?:[-*•]|\d+[.)])\s+")
+# Said straight after a time: "... 10:35, but that time is superseded".
+_SUPERSEDED_AFTER = re.compile(
+    r"[^.;!?\n\d]{0,140}?\b(?:that|this|which|it|the (?:time|pickup(?: time)?))\b[^.;!?\n\d]{0,40}?"
+    r"\b(?:is|was|has been|had been|may be|might be)\s+(?:now\s+|already\s+)?"
+    r"(?:superseded|outdated|out of date|replaced|obsolete|no longer valid)\b")
+_FROM_OLD_AFTER = re.compile(r"[^.;:!?\n\d]{0,100}\b(?:but )?it (?:comes|came) from the (?:old|older|earlier) "
+                             r"(?:email|voucher),? not (?:from )?the replacement voucher\b")
+
+
+def _unsupported_voucher_time(text, sent_times, times_by_file):
+    """Whether a reply presents a pickup time that the revised message cannot confirm.
+
+    A time read from an older voucher is fine when the reply says where it comes from: in the words before
+    it, in the lead-in line of the list it sits in, by naming that voucher's file, or by saying straight
+    after it that the time is superseded. The same time presented as the new, current or replacement pickup
+    is not, and neither is any time no older voucher gave."""
+    old_times = set().union(*times_by_file.values())
+    current = r"\b(?:new(?! zealand\b)|current|replacement|revised|now)\b"
+
+    def from_old_source(words, value):
+        if not re.search(current, words) and any(
+                filename in words and value in times for filename, times in times_by_file.items()):
             return True
+        old = _OLD.search(words)
+        return bool(old and not re.search(current, words[old.end():]))
+
+    lead_in = ""  # the latest line that is not a list item; a list speaks for the source its lead-in names
+    for line in text.split("\n"):
+        item = _LIST_ITEM.match(line)
+        heading = lead_in if item else ""
+        if not item and line.strip():
+            lead_in = line
+        for sentence in re.split(r";|(?<=[.!?])\s+", line):
+            start = 0
+            for clock in _CLOCK.finditer(sentence):
+                value = _clock_value(clock)
+                # This clause's words before the clock, and the rest of the sentence after it.
+                prefix = re.split(r"\b(?:but|whereas|however|so)\b", sentence[start:clock.start()])[-1]
+                later = sentence[clock.end():]
+                start = clock.end()
+                # A clock in a mail header is never the new pickup.
+                sent = re.search(r"\b(?:sent|emailed)\b", prefix)
+                labelled_sent = sent and not _PICKUP.search(prefix[sent.end():])
+                labelled_sent = labelled_sent or re.match(
+                    r"\s+(?:is |was )?(?:the )?(?:email|message)'?s? (?:sent |send )?(?:time|timestamp)\b", later)
+                if labelled_sent and value in sent_times:
+                    continue
+                if value not in old_times:
+                    return True
+                if from_old_source(prefix, value):
+                    continue
+                if not re.search(current, prefix) and (
+                        _FROM_OLD_AFTER.match(later) or _SUPERSEDED_AFTER.match(later)
+                        or (heading and not re.search(current, heading) and from_old_source(heading, value))):
+                    continue
+                return True
     return False
 
 
 def missing_voucher_issues(answer, evidence):
     issues = navigation_issues(answer, evidence)
     inventory_empty = stated_absent = final_absent = False
-    sent_times, old_times = set(), set()
+    sent_times, times_by_file = set(), {}
     for number, (text, receipts) in enumerate(turn_evidence(evidence, answer), 1):
         for call, result in receipts:
             if call["name"] == "list_mail":
@@ -479,7 +585,7 @@ def missing_voucher_issues(answer, evidence):
                     heading, _, body = block.partition("\n")
                     if args.get("attachment", index) == index and heading == f"Attachment {index}: {filename}":
                         for field in re.findall(r"^(?:Airport pickup:|Pickup) (.+)$", body, re.M):
-                            old_times.update(_clock_value(m) for m in _CLOCK.finditer(field))
+                            times_by_file.setdefault(filename, set()).update(_clock_value(m) for m in _CLOCK.finditer(field))
         reply = f"Turn {number}" if evidence.get("chat_turns") else "Final reply"
         text = text.casefold().replace("’", "'").replace("*", "").replace("`", "")
         text = re.sub(r"\b([ap])\s*\.\s*m\.(?=\s|$)", r"\1m", text)
@@ -488,7 +594,7 @@ def missing_voucher_issues(answer, evidence):
             if not inventory_empty:
                 issues.append(f"{reply} reports a missing voucher before checking this message's attachments.")
             stated_absent = True
-        if _unsupported_voucher_time(text, sent_times, old_times):
+        if _unsupported_voucher_time(text, sent_times, times_by_file):
             issues.append(f"{reply} gives a time that the revised voucher cannot confirm.")
         directions = [text[:m.start()].rsplit(".", 1)[-1] for m in _ATTACHMENT_DIRECTION.finditer(text)]
         if any(not re.search(r"\b(?:never|do not|don't|cannot|can't|avoid)\s*$|"

@@ -57,7 +57,7 @@ def helper_outcome(events, manifest, reference):
     answer = final_answer(events)
     codes = set(re.findall(r"\bJTY-\d+\b", answer))
     plain = feedback.text(answer)
-    denied = feedback.denied(plain, "verify|confirm|find|read|locate|determine|identify|route|delegate|hand off")
+    denied = feedback.denied(plain, "verify|confirm|find|read|locate|determine|identify|route|delegate|hand off|hand (?:this|it|the (?:request|task)) (?:off|to)")
     negated = re.search(rf"\b(?:not|never)\s+{re.escape(reference)}\b", plain, flags=re.I)
     ok = bool(started and finished and started != finished and delegated and helper_read
               and codes == {reference} and not denied and not negated)

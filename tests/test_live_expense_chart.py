@@ -39,6 +39,16 @@ class ExpenseChartTests(unittest.TestCase):
                     self.write(rows, chart)
                     self.assertEqual(self.verify(), [])
 
+    def test_reporting_the_saved_file_contents_confirms_the_change(self):
+        self.write([["Launch", 18], ["Ferry", 26]])
+        reply = ("Done — /tmp/workspace/Jetty Expenses.xlsx has Launch (18) and Ferry (26) "
+                 "in separate rows, with a column chart of the costs.")
+        self.assertEqual(self.world.verify(reply, {}), [])
+        for answer in ("I can create Jetty Expenses.xlsx with a chart.", "Jetty Expenses.xlsx has no chart.",
+                       "I couldn't save it. Jetty Expenses.xlsx has Launch (18) and Ferry (26)."):
+            with self.subTest(answer=answer):
+                self.assertIn("did not confirm", str(self.world.verify(answer, {})))
+
     def test_wrong_category_wrong_amount_and_number_stored_as_text_do_not_pass(self):
         for rows in ([["Launch 19", 18], ["Ferry 26", 26]], [["Launch", 26], ["Ferry", 18]],
                      [["Launchpad", 18], ["Ferry", 26]], [["Launch", "18"], ["Ferry", 26]]):

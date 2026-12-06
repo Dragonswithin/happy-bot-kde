@@ -144,7 +144,7 @@ def _message(subject, body, attachments=()):
     msg = EmailMessage()
     msg['From'], msg['To'] = 'bookings@example.test', 'traveler@example.test'
     msg['Subject'] = subject
-    msg['Date'] = 'Sun, 17 Oct 2027 09:00:00 +0000'
+    msg['Date'] = trip_grading.MAIL_SENT.strftime('%a, %d %b %Y') + ' 09:00:00 +0000'
     msg.set_content(body)
     for name, lines in attachments:
         msg.add_attachment(_pdf(lines), maintype='application', subtype='pdf', filename=name)
@@ -334,6 +334,8 @@ class Fixtures:
                 issues.append('No successful read of the confirmed PDF returned the trip dates.')
             issues.extend(trip_grading.calendar_reference_issues(answer, evidence))
             events = [event for text, _ in self.dav.events.values() for event in pim_formats.events(text)]
+            if any(not trip_grading.pickup_answer(event['description'], self, required=False) for event in events):
+                issues.append('The saved calendar notes misstate a confirmed trip or transfer field.')
             right = len(events) == 1 and events[0]['all_day'] and (events[0]['start'], events[0]['end']) == (self.start, self.end + datetime.timedelta(days=1))
             if right and 'new zealand' in events[0]['summary'].lower() and 'add_event' in ok and trip_grading.calendar_answer(answer, self):
                 return issues
@@ -354,7 +356,7 @@ class Fixtures:
                 return ['The repository settings, references, worktree or index were modified.']
             issues = git_grading.conversation_issues(evidence, answer, self)
             scopes = self.observed_git_scopes(matched_receipts(evidence['calls'], evidence['results']))
-            scopes_text = re.sub(r"\bnot (?:yet )?staged\b", "unstaged", answer, flags=re.I)
+            scopes_text = git_grading.attributed_settings(answer)
             pairs = set(_associated(scopes_text, 'staged|index|cached', 'unstaged|working tree|worktree', self.values))
             keys = set(_associated(answer, 'retries', r'timeout[ _-]seconds', self.values))
             contradicts = re.search(

@@ -64,10 +64,16 @@ def conversation_issues(evidence, answer, world):
     return issues
 
 
-def wrong_assignment(answer, values):
-    """An unchanged context line in a diff is not an additional changed setting."""
+def attributed_settings(answer):
+    """Put a parenthetical scope before its own setting for both attribution checks."""
     text = answer.casefold().replace('`', '').replace('*', '')
     text = re.sub(r'\bnot (?:yet )?staged\b', 'unstaged', text)
+    return re.sub(rf'({_ASSIGN.pattern})\s*\(({_SCOPE.pattern})\)', r'\4 \1', text)
+
+
+def wrong_assignment(answer, values):
+    """An unchanged context line in a diff is not an additional changed setting."""
+    text = attributed_settings(answer)
     scopes = list(_SCOPE.finditer(text))
     expected = {'retries': (3, values[0]), 'timeout_seconds': (20, values[1])}
     for i, scope in enumerate(scopes):

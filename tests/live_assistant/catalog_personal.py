@@ -4,8 +4,8 @@ TABLES = {
     "schedule": r"""
 alarm-list | list_reminders | What time is my bread timer set for? | 14:35|2:35
 reminder-place | list_reminders | Which reminder mentions a place to pick up a parcel? | Oak Depot
-alarm-add | set_reminder | Set an alarm for Stretch in 20 minutes. | {"reminder.new.text":"Stretch","reminder.new.in_minutes":20,"reminder.new.kind":"alarm"}
-reminder-add | set_reminder | Remind me to water ferns in 75 minutes. | {"reminder.new.text":"water ferns","reminder.new.in_minutes":75,"reminder.new.kind":"reminder"}
+alarm-add | set_reminder | Set an alarm for Stretch in 20 minutes. | {"reminder.r20.text":"~^Stretch[.!]?$","reminder.r20.when":"2030-04-11 10:44","reminder.r20.kind":"alarm","reminder.r20.exists":true}
+reminder-add | set_reminder | Remind me to water ferns in 75 minutes. | {"reminder.r20.text":"~^water (?:the )?ferns[.!]?$","reminder.r20.when":"2030-04-11 11:39","reminder.r20.kind":"reminder","reminder.r20.exists":true}
 cancel-timer | list_reminders cancel_reminder | Cancel only the bread timer. | {"reminder.r17.exists":false}
 routine-list | list_routines | Which routine runs when I plug in the Cedar drive? | Cedar backup
 routine-status | list_routines | Which of my automations is disabled? | Lunch bell

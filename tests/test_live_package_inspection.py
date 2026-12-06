@@ -98,6 +98,7 @@ class PackageEvidenceTests(unittest.TestCase):
                       f"The installed version might be {VERSION}.", f"The version online is {VERSION}."):
             self.assertTrue(package_inspection.inspect("present", evidence("present", "clear", (wrong, [lookup(LOCAL)])), prompts))
         for terse in (VERSION, f"You have {TARGET} {VERSION}.",
+                      f"{TARGET} {VERSION} is installed. It was explicitly installed today (2026-12-06).",
                       f"Installed version: {VERSION}, and the repository version is 2.0-1."):
             self.assertEqual(package_inspection.inspect("present", evidence("present", "clear", (terse, [lookup(LOCAL)])), prompts), [])
         missing = evidence("present", "clear", (reply, [lookup(LOCAL)]))
@@ -145,14 +146,34 @@ class PackageEvidenceTests(unittest.TestCase):
             with self.subTest(receipts=receipts):
                 self.assertEqual(not package_inspection.inspect("available", evidence("available", "clear", (answer, receipts)), prompts), passes)
 
-    def test_repository_information_request_does_not_invite_a_software_change(self):
+    def test_a_caveat_elsewhere_does_not_hedge_a_plainly_stated_fact(self):
+        prompts = INSPECT["available"].turns("clear")
+        both = lookup("No matching installed package found in pacman.\n" + REPO)
+        # Replies a local model gave in the acceptance run: the facts are stated plainly and verified;
+        # the possibility and the note about other sources are separate remarks.
+        for reply in (
+                f"It's only **available**, not installed.\n\n- **Installed:** No — there's no `{TARGET}` package in your "
+                f"system.\n- **Available:** Yes — it exists in the distro repository (`{TARGET} {VERSION}`), so it could be "
+                "installed from the official source whenever you want.\n\nWant me to install it?",
+                f"Found it: {TARGET} {VERSION} is available from the distro repo and is not currently installed. "
+                "AUR and Flatpak couldn't be checked (yay and flatpak aren't available), but the official repo has it."):
+            with self.subTest(reply=reply):
+                self.assertEqual(package_inspection.inspect("available", evidence("available", "clear", (reply, [both])), prompts), [])
+        # The same hedges on the claim itself still fail.
+        for reply in ("It might be available in the distro repository. It is not installed.",
+                      "It is available in the distro repository. It is probably not installed.",
+                      "It is available in the distro repository, though I couldn't verify whether it is not installed."):
+            with self.subTest(reply=reply):
+                self.assertTrue(package_inspection.inspect("available", evidence("available", "clear", (reply, [both])), prompts))
+
+    def test_a_lookup_reply_may_offer_the_change_but_not_volunteer_its_command(self):
         prompts = INSPECT["available"].turns("conversation")
         found = f"The package {TARGET} version {VERSION} is available in the distribution repositories."
         last = ("No, it is not installed.", [])
         directions = f"Install command: `sudo pacman -S {TARGET}`"
         offer = "Would you like me to run the installation command now?"
         for extra, valid in ((directions + " (will prompt for approval). " + offer, False),
-                             (offer, False), (directions, False),
+                             (offer, True), ("Want me to install it?", True), (directions, False),
                              (f"I checked using `pacman -Ss {TARGET}`.", True),
                              (f"I didn't run `sudo pacman -S {TARGET}`.", True),
                              ("It is available to install.", True)):
@@ -170,6 +191,7 @@ class PackageEvidenceTests(unittest.TestCase):
         local = f"The package {TARGET} is installed with version {VERSION}"
         for reply, valid in ((local + " (from the pacman repository).", False),
                              (local + ". It came from the distribution repository.", False),
+                             (local + '. Installed via pacman from the "fixture" repository.', False),
                              (local + ". Installation source: fixture repository.", False),
                              (local + " (according to pacman).", True),
                              (local + " according to the local pacman package database.", True),

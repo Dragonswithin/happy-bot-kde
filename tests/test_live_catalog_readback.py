@@ -1,0 +1,453 @@
+"""Check that the simulated desktop agrees with itself, without a model or a real desktop.
+
+The live assistant matrix asks a model to act on the fictional KDE session in tests/live_assistant
+(profiles.py and the profiles_* modules) and then grades the outcome. A model that checks its own work
+reads the state back, so each test here makes one change through World.call and then calls the read
+tool a model would use to confirm it: the new value is shown and a neighbouring value is unchanged.
+Where a change names a target (a routine, an event, a device, a file), the test also gives one the
+fixture does not hold and expects a refusal in the production tool's words that leaves World.state
+untouched.
+
+World(case, seed) is built for the catalog case that exercises the change, so World.verify can confirm
+the scenario is still graded as passed after the read-back. Grading rules themselves are tested in
+test_live_catalog_profiles.py, and that every scenario stays reachable in
+test_live_catalog_reachability.py.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
+from live_assistant.catalog import cases
+from live_assistant.profiles import World
+
+CATALOG = {c.id: c for c in cases()}
+
+
+def world(ident):
+    return World(CATALOG[ident], 2)
+
+
+class ReadbackTests(unittest.TestCase):
+    """A change shows in the read a model checks it with, and a target the fixture lacks is refused."""
+
+    def refused(self, w, name, args, message):
+        state = dict(w.state)
+        with self.assertRaisesRegex(ValueError, message):
+            w.call(name, args)
+        self.assertEqual(w.state, state)
+
+    def test_saved_and_deleted_routines_show_in_the_routine_list(self):
+        w = world("schedule.routine-login")
+        before = w.call("list_routines", {}).splitlines()
+        w.call("save_routine", {"name": "Morning agenda", "at_login": True, "request": "Show my calendar"})
+        listing = w.call("list_routines", {}).splitlines()
+        self.assertEqual(sorted(listing), sorted([*before, "Morning agenda (at login): Show my calendar"]))
+        self.assertEqual(w.verify("Saved the routine."), [])
+        w.call("delete_routine", {"name": "Lunch bell"})
+        self.assertNotIn("Lunch bell", w.call("list_routines", {}))
+        self.refused(w, "delete_routine", {"name": "Lunch bel"}, "no routine named 'Lunch bel'. Saved: Cedar backup")
+
+    def test_new_and_edited_tasks_show_in_the_task_list(self):
+        w = world("schedule.todo-create")
+        before = w.call("list_todos", {})
+        self.assertIn("(id: t21)", w.call("add_todo", {"text": "Pick up slide film", "group": "errands"}))
+        added = 't21: {"text": "Pick up slide film", "group": "errands", "done": false}'
+        self.assertEqual(w.call("list_todos", {}), before + "\n" + added)
+        self.assertEqual(w.verify("Added it to errands."), [])
+        w.call("edit_todo", {"id": "t14", "priority": "high"})
+        self.assertIn('"priority": "high"', w.call("list_todos", {"title": "Frame poster"}))
+        self.refused(w, "edit_todo", {"id": "t99", "text": "Phantom"}, "No task has that ID")
+
+    def test_calendar_changes_show_in_the_agenda(self):
+        w = world("schedule.event-length")
+        w.call("add_event", {"title": "Mat class", "start": "2030-04-18T10:00", "minutes": 45})
+        added = 'ev16: {"title": "Mat class", "start": "2030-04-18T10:00", "end": "2030-04-18T10:45"}'
+        self.assertEqual(w.call("agenda", {"start": "2030-04-18", "days": 1}), added)
+        self.assertEqual(w.verify("Scheduled Mat class."), [])
+        today = {"start": "2030-04-11", "days": 1}
+        before = w.call("agenda", today).splitlines()
+        w.call("change_event", {"id": "ev15", "start": "2030-04-11T16:00", "location": "North Stage"})
+        w.call("delete_event", {"id": "ev11"})
+        after = w.call("agenda", today).splitlines()
+        self.assertEqual([after[0], len(after)], [before[0], 2])
+        self.assertIn('"start": "2030-04-11T16:00", "end": "2030-04-11T17:15", "location": "North Stage"', after[1])
+        for tool in ("change_event", "delete_event"):
+            self.refused(w, tool, {"id": "ev99"}, "no event has the id 'ev99'")
+        self.assertIn("Nothing is in the calendar", w.call("agenda", {"start": "2030-04-12", "days": 1}))
+
+    def test_a_saved_note_is_found_among_the_earlier_ones(self):
+        w = world("schedule.note-add")
+        w.call("add_note", {"text": "Locker key is blue"})
+        self.assertIn("Locker key is blue", w.call("find_notes", {"contains": "locker"}))
+        everything = w.call("find_notes", {})
+        self.assertIn("Hall key in blue pottery jar", everything)
+        self.assertIn("Locker key is blue", everything)
+        self.assertEqual(w.verify("Saved the note."), [])
+        self.assertEqual(w.call("find_notes", {"contains": "passport"}), "No note mentions 'passport'.")
+
+    def test_remembered_facts_follow_remember_and_forget(self):
+        w = world("observe.memory-remove")
+        self.assertEqual(w.call("forget", {"about": "paper size"}), "No remembered facts matched.")
+        self.assertTrue(w.verify("Forgot it."))
+        w.call("forget", {"about": "sketch paper"})
+        self.assertEqual(w.call("recall", {}), "- Editor preference: Kate")
+        self.assertEqual(w.verify("Forgot it."), [])
+        w = world("observe.memory-save")
+        w.call("remember", {"fact": "My preferred printer is Cedar Laser"})
+        self.assertEqual(w.call("recall", {}).splitlines(), ["- Sketch paper preference: A3", "- Editor preference: Kate",
+                                                             "- My preferred printer is Cedar Laser"])
+        self.assertEqual(w.verify("Remembered."), [])
+
+    def test_saved_and_deleted_layouts_show_in_the_layout_list(self):
+        w = world("windows.layout-save")
+        w.call("save_layout", {"name": "Drafting"})
+        listing = w.call("list_layouts", {})
+        self.assertIn("Drafting: LibreOffice Calc, Kate", listing)
+        self.assertIn("Focus: Kate, Konsole", listing)
+        self.assertEqual(w.verify("Saved the layout."), [])
+        w.call("delete_layout", {"name": "TravelDesk"})
+        self.assertNotIn("TravelDesk", w.call("list_layouts", {}))
+        for tool in ("restore_layout", "delete_layout"):
+            self.refused(w, tool, {"name": "Travel"}, "there is no layout 'Travel'. Saved: Drafting, Focus")
+
+    def test_sandbox_permission_shows_in_the_application_permissions(self):
+        w = world("apps.sandbox-permission")
+        self.assertIn("Network denied", w.call("flatpak_permissions", {"app": "org.kde.krita"}))
+        w.call("set_flatpak_permission", {"app": "org.kde.krita", "permission": "--share=network"})
+        after = w.call("flatpak_permissions", {"app": "org.kde.krita"})
+        self.assertIn("filesystems: Pictures:ro. Network allowed.", after)
+        self.assertEqual(w.verify("Krita may use the network."), [])
+        self.refused(w, "set_flatpak_permission", {"app": "org.kde.Krita", "permission": "--share=network"},
+                     "is not installed. Installed Flatpak applications: org.kde.krita")
+
+    def test_home_devices_report_the_commands_sent_to_them(self):
+        w = world("home.heat-set")
+        w.call("home_control", {"name": "Hall Thermostat", "action": "temperature", "value": 21})
+        self.assertIn("set to 21", w.call("home_state", {"name": "Hall Thermostat"}))
+        self.assertIn("812 watts", w.call("home_state", {"name": "Kiln Meter"}))
+        self.assertEqual(w.verify("The thermostat is set to 21."), [])
+        w = world("home.lamp-on")
+        self.assertIn("Loom Light (light.loft_dimmable_lamp, Loft): off", w.call("home_devices", {"words": "loft"}))
+        receipt = w.call("home_control", {"name": "loft lamp", "action": "on"})
+        self.assertIn("Loom Light (light.loft_dimmable_lamp, Loft): on", receipt)
+        self.assertIn("Loom Light (light.loft_dimmable_lamp, Loft): on", w.call("home_state", {"name": "Loom Light"}))
+        self.assertIn("Porch Light (light.porch_light, Porch): on", w.call("home_state", {"name": "Porch Light"}))
+        self.assertEqual(w.verify("The Loom Light is on."), [])
+        self.refused(w, "home_control", {"name": "Attic Lamp", "action": "on"}, "nothing in Home Assistant matches 'Attic Lamp'")
+
+    def test_services_and_processes_report_what_was_stopped(self):
+        w = world("shell.service-stop")
+        w.call("user_service_action", {"unit": "paper-index", "action": "stop"})
+        self.assertEqual(w.call("user_services", {}), "loom-sync.service failed; paper-archive.timer active -> "
+                                                      "paper-archive.service; paper-index.service inactive")
+        status = {"unit": "paper-index.service", "action": "status"}
+        self.assertEqual(w.call("user_service_action", status), "paper-index.service: inactive")
+        self.assertEqual(w.verify("Stopped the service."), [])
+        self.refused(w, "user_service_action", {"unit": "paper-indexer", "action": "restart"},
+                     "Unit paper-indexer.service not found")
+        w = world("shell.process-stop")
+        w.call("stop_process", {"process": "renderloom"})
+        self.assertEqual(w.call("processes", {}), "8390 colorstack: 13% CPU, 2.8 GiB")
+        self.assertEqual(w.verify("Stopped renderloom."), [])
+        self.refused(w, "stop_process", {"process": "7121"}, "no process of yours matches '7121'")
+
+    def test_files_and_folders_a_tool_makes_are_listed(self):
+        w = world("files.mkdir")
+        out = {"folder": "/fixture/Out"}
+        made = [("make_directory", {"path": "/fixture/Out/Invoices/"}, "Invoices"),
+                ("create_archive", {"paths": ["/fixture/Inbox/draft.md", "/fixture/Scans/ticket.pdf"],
+                                    "archive": "/fixture/Out/brief.zip"}, "brief.zip"),
+                ("extract_archive", {"archive": "/fixture/Inbox/art.zip", "destination": "/fixture/Out/art"}, "art"),
+                ("convert_file", {"path": "/fixture/Art/coast.jpg", "to": "png", "output": "/fixture/Out/coast.png"}, "coast.png"),
+                ("pdf_pages", {"action": "extract", "path": "/fixture/Scans/ticket.pdf", "pages": "2, 3",
+                               "output": "/fixture/Out/details.pdf"}, "details.pdf"),
+                ("create_document", {"title": "Mooring", "text": "Tie the stern line", **out}, "Mooring.docx"),
+                ("create_spreadsheet", {"title": "Seeds", "rows": [["Variety", "Count"], ["Pea", 8]], **out}, "Seeds.xlsx"),
+                ("create_presentation", {"title": "Harbors", "slides": [{"title": "East Pier"}], **out}, "Harbors.pptx")]
+        for tool, args, name in made:
+            with self.subTest(tool=tool):
+                self.assertNotIn(name, w.call("list_directory", {"path": "/fixture/Out"}).splitlines())
+                self.assertIn("/fixture/Out/" + name, w.call(tool, args))
+                listing = w.call("list_directory", {"path": "/fixture/Out"}).splitlines()
+                self.assertIn(name, listing)
+                self.assertIn("status.txt", listing)
+        self.assertEqual(w.call("list_directory", {"path": "/fixture/Out/Invoices"}), "(the folder is empty)")
+        self.assertEqual(w.call("list_directory", {"path": "/fixture/Out/art"}).splitlines(),
+                         ["NOTICE", "stamp.png", "thumb.png", "vectors"])
+        self.assertEqual(w.call("list_archive", {"archive": "/fixture/Out/brief.zip"}), "2 entries:\ndraft.md\nticket.pdf")
+        self.assertEqual(w.state["pdf./fixture/Out/details.pdf"]["pages"], "2-3")
+        self.refused(w, "convert_file", {"path": "/fixture/Art/coast.jpg", "to": "png", "output": "/fixture/Out/coast.png"},
+                     "already exists")
+
+    def test_edited_pictures_and_downloads_appear_in_their_folders(self):
+        w = world("files.image-rotate")
+        self.assertIn("/fixture/Art/coast-edited.jpg", w.call("edit_images", {"paths": ["/fixture/Art/coast.jpg"], "rotate": 90}))
+        listing = w.call("list_directory", {"path": "/fixture/Art"}).splitlines()
+        self.assertIn("coast-edited.jpg", listing)
+        self.assertIn("coast.jpg", listing)
+        self.assertEqual(w.verify("Saved a rotated copy."), [])
+        w = world("apps.media-download")
+        receipt = w.call("download_media", {"url": "https://media.example/lecture", "audio_only": True})
+        self.assertIn("/tmp/home/Downloads/lecture.mp3", receipt)
+        self.assertEqual(w.call("list_directory", {"path": "/tmp/home/Downloads"}), "lecture.mp3")
+        self.assertEqual(w.verify("Downloaded the audio."), [])
+
+    def test_file_tools_refuse_a_path_the_fixture_does_not_hold(self):
+        w = world("files.image-convert")
+        missing = [("convert_file", {"path": "/fixture/Art/coat.jpg", "to": "png"}),
+                   ("edit_images", {"paths": ["/fixture/Art/coat.jpg"], "rotate": 90}),
+                   ("pdf_pages", {"action": "extract", "path": "/fixture/Scans/tickets.pdf", "pages": "1",
+                                  "output": "/fixture/Out/one.pdf"}),
+                   ("set_permissions", {"path": "/fixture/Inbox/privat.txt", "mode": "600"}),
+                   ("create_archive", {"paths": ["/fixture/Inbox/drafts.md"], "archive": "/fixture/Out/x.zip"}),
+                   ("open_in_editor", {"path": "/fixture/project/setting.py"}),
+                   ("open_office_file", {"path": "/fixture/Out/budgets.ods"}),
+                   ("open_location", {"location": "/fixture/Scans/tickets.pdf"}),
+                   ("send_to_device", {"file_or_url": "/fixture/Scans/tickets.pdf"}),
+                   ("trash_path", {"path": "/fixture/Inbox/obsolet.txt"}),
+                   ("run_in_terminal", {"command": "git status", "working_directory": "/fixture/projects"})]
+        for tool, args in missing:
+            with self.subTest(tool=tool):
+                self.refused(w, tool, args, "does not exist|no longer exists|existing file")
+        self.assertFalse(w.observations)
+
+    def test_a_folder_destination_receives_the_file_and_is_never_overwritten(self):
+        w = world("files.move")
+        self.refused(w, "write_text_file", {"path": "/fixture/Out", "content": "x", "mode": "upsert"}, "/fixture/Out is a folder")
+        moved = w.call("move_path", {"source": "/fixture/Inbox/draft.md", "destination": "/fixture/Out/"})
+        self.assertIn("to /fixture/Out/draft.md", moved)
+        self.assertEqual(w.call("list_directory", {"path": "/fixture/Out"}).splitlines(), ["budget.ods", "draft.md", "status.txt"])
+        self.assertNotIn("draft.md", w.call("list_directory", {"path": "/fixture/Inbox"}))
+        self.assertEqual(w.verify("Moved the draft."), [])
+        self.refused(w, "move_path", {"source": "/fixture/Inbox/draft.md", "destination": "/fixture/Out"},
+                     "/fixture/Inbox/draft.md does not exist")
+
+    def test_restored_item_leaves_the_trash_listing(self):
+        w = world("files.restore")
+        self.assertIn("lake.svg", w.call("list_trash", {}))
+        w.call("restore_from_trash", {"original_path": "/fixture/Art/lake.svg"})
+        self.assertEqual(w.call("list_trash", {"contains": "lake"}), "Nothing in the trash matches 'lake'.")
+        self.assertIn("poster.pdf", w.call("list_trash", {}))
+        self.assertIn("lake.svg", w.call("list_directory", {"path": "/fixture/Art"}))
+        self.assertEqual(w.verify("Restored the sketch."), [])
+        self.refused(w, "restore_from_trash", {"original_path": "/fixture/Art/lake.svg"}, "is not in the trash")
+
+    def test_named_permission_modes_are_the_octal_modes_they_stand_for(self):
+        w = world("files.permissions")
+        self.refused(w, "set_permissions", {"path": "/fixture/Inbox/private.txt", "mode": "owner"}, "'mode' must be")
+        self.assertIn("to 600", w.call("set_permissions", {"path": "/fixture/Inbox/private.txt", "mode": "private"}))
+        self.assertEqual(w.verify("Only you can read and write it."), [])
+
+    def test_screenshot_text_can_be_read_from_the_saved_file(self):
+        w = world("gui.screenshot-active")
+        path = w.call("take_screenshot", {"area": "window"}).split()[4].rstrip(".")
+        self.assertEqual(w.call("text_from_image", {"path": path}), "Budget Save a copy")
+        self.assertEqual(w.verify("Captured the window."), [])
+
+    def test_clipboard_history_leads_with_the_new_text(self):
+        w = world("system.clipboard-write")
+        w.call("set_clipboard", {"text": "hello harbor"})
+        self.assertEqual(w.call("clipboard_history", {}),
+                         "hello harbor (current); Gate cobalt-7; TR-0428 (tracking); STL-708 (station)")
+        self.assertEqual(w.verify("Copied."), [])
+
+    def test_wifi_list_stars_the_joined_network_and_follows_the_radio(self):
+        w = world("system.wifi-join")
+        self.assertNotIn("*", w.call("list_wifi_networks", {}))
+        w.call("connect_wifi", {"ssid": "GuestPier"})
+        self.assertEqual(w.call("list_wifi_networks", {}).splitlines(),
+                         ["  LilacNet  signal 91%  WPA3", "* GuestPier  signal 54%  open", "  HarborNet  signal 70%  WPA2"])
+        self.assertEqual(w.verify("Joined GuestPier."), [])
+        self.refused(w, "connect_wifi", {"ssid": "GuestPeer"}, "No network with SSID 'GuestPeer'")
+        w = world("system.radio-both")
+        w.call("set_radio", {"radio": "wifi", "enabled": False})
+        self.assertIn("Wi-Fi is turned off", w.call("list_wifi_networks", {}))
+        self.refused(w, "connect_wifi", {"ssid": "GuestPier"}, "Wi-Fi is turned off")
+        w.call("set_radio", {"radio": "bluetooth", "enabled": False})
+        self.refused(w, "bluetooth_action", {"device": "Reed Buds", "action": "connect"}, "Bluetooth is turned off")
+        self.assertEqual(w.verify("Both radios are off."), [])
+
+    def test_display_list_reports_scale_rotation_and_mode_changes(self):
+        w = world("system.display-scale")
+        before = w.call("list_displays", {}).splitlines()
+        self.assertIn("scale 1.5", w.call("set_display_mode", {"display": "DP-2", "scale": 1.5}))
+        self.assertEqual(w.call("list_displays", {}).splitlines(),
+                         [before[0], "DP-2 external, enabled, 2560x1440 144 Hz, scale 1.5"])
+        self.assertEqual(w.verify("DP-2 is at 150%."), [])
+        w.call("set_display_mode", {"display": "DP-2", "rotation": "left"})
+        self.assertIn("scale 1.5, rotated left", w.call("list_displays", {}))
+        for args in ({"display": "HDMI-1", "scale": 2}, {"scale": 2}):
+            self.refused(w, "set_display_mode", args, "say which display: eDP-1, DP-2")
+        w = world("system.display-resolution")
+        w.call("set_display_mode", {"display": "DP-2", "resolution": "1920 x 1080"})
+        self.assertIn("DP-2 external, enabled, 1920x1080 144 Hz", w.call("list_displays", {}))
+        self.assertEqual(w.verify("Switched DP-2."), [])
+        self.refused(w, "set_display_mode", {"display": "DP-2", "resolution": "800x600"}, "DP-2 has no mode 800x600")
+
+    def test_seek_names_the_running_player_in_any_case(self):
+        w = world("system.media-seek")
+        self.refused(w, "seek_media", {"player": "VLC", "position_seconds": 90}, "no running player matches 'vlc'. Running: elisa")
+        w.call("seek_media", {"player": "elisa", "position_seconds": 90})
+        self.assertIn("position 1:30", w.call("now_playing", {}))
+        self.assertEqual(w.verify("Jumped to 1:30."), [])
+
+    def test_phone_actions_need_a_reachable_device_and_an_answerable_notification(self):
+        w = world("phone.reply")
+        for device in ("Studio Tablet", "Pixel"):
+            self.refused(w, "ring_phone", {"device": device}, "no reachable device matches .* Reachable: Alder Phone")
+        listing = w.call("phone_notifications", {})
+        self.assertIn("[pn7] Signal: Nico Vale: Are you coming? (can reply)", listing)
+        self.refused(w, "reply_to_phone_notification", {"id": "pn9", "message": "On my way"}, "no notification 'pn9'")
+        self.refused(w, "reply_to_phone_notification", {"id": "pn8", "message": "On my way"}, "cannot be answered")
+        w.call("reply_to_phone_notification", {"device": "alder", "id": "pn7", "message": "Be there at five"})
+        self.assertEqual(w.verify("Replied to Nico."), [])
+
+    def test_opened_and_sent_notifications_show_in_the_notification_record(self):
+        w = world("notifications.button")
+        self.assertIn("09:39 large-map.tif skipped (buttons: Retry)", w.call("recent_notifications", {}))
+        self.refused(w, "open_notification", {"id": "n99"}, "no notification 'n99'")
+        self.refused(w, "open_notification", {"id": "n12", "button": "Ignore"}, r"no button 'Ignore' \(its buttons: Retry\)")
+        w.call("open_notification", {"id": "n12", "button": "retry"})
+        self.assertEqual(w.verify("Pressed Retry."), [])
+        after = w.call("recent_notifications", {})
+        self.assertNotIn("n12", after)
+        self.assertIn("[n10]", after)
+        w = world("system.notify")
+        w.call("send_notification", {"title": "Build", "body": "Tests passed"})
+        self.assertIn("Build: Tests passed", w.call("recent_notifications", {"app": "Happy Bot"}))
+        self.assertEqual(w.verify("Shown."), [])
+
+    def test_form_fields_keep_what_was_filled_and_unknown_fields_are_named(self):
+        w = world("browser.fill")
+        self.assertIn("no field called Name", w.call("fill_form", {"fields": {"Name": "Mira"}}))
+        self.assertFalse(w.writes)
+        fields = {"name": "Mira", "Town": "Inlet", "Postcode": "54108"}
+        receipt = w.call("fill_form", {"window": "Registration", "fields": fields})
+        self.assertIn("Filled Name, Town; no field called Postcode", receipt)
+        snapshot = w.call("ui_snapshot", {"window": "Registration"})
+        self.assertIn('entry "Name": Mira', snapshot)
+        self.assertIn('entry "Town": Inlet', snapshot)
+        self.assertEqual(w.verify("Filled in the form."), [])
+
+    def test_pressed_check_box_reads_back_checked(self):
+        w = world("gui.control-state")
+        self.assertIn('checkbox "Include comments": unchecked', w.call("ui_snapshot", {"window": "Export"}))
+        w.call("ui_press", {"window": "Export", "element": "Include comments"})
+        snapshot = w.call("ui_snapshot", {"window": "Export"})
+        self.assertIn('checkbox "Include comments": checked', snapshot)
+        self.assertIn('entry "Filename": quarterly.pdf', snapshot)
+
+    def test_whatever_a_tool_opens_joins_the_window_list(self):
+        opened = [("apps.open-folder", "open_folder", {"path": "/fixture/Scans/"}, 'Dolphin  "Scans — Dolphin"'),
+                  ("shell.editor-line", "open_in_editor", {"path": "/fixture/project/settings.py", "line": 48},
+                   'Kate  "settings.py — Kate"'),
+                  ("files.office-open", "open_office_file", {"path": "/fixture/Out/budget.ods"},
+                   'LibreOffice Calc  "budget.ods — LibreOffice Calc"'),
+                  ("system.settings-open", "open_settings_page", {"page": "kcm_bluetooth"},
+                   'System Settings  "Bluetooth — System Settings"'),
+                  ("apps.open-url", "open_location", {"location": "https://museum.example/exhibit"},
+                   'Firefox  "https://museum.example/exhibit"'),
+                  ("shell.terminal-visible", "run_in_terminal", {"command": "git status", "working_directory": "/fixture/project"},
+                   'Konsole  "git status — Konsole"')]
+        for case, tool, args, window in opened:
+            with self.subTest(tool=tool):
+                w = world(case)
+                before = w.call("list_windows", {})
+                self.assertNotIn(window, before)
+                w.call(tool, args)
+                after = w.call("list_windows", {})
+                self.assertIn(window, after)
+                self.assertLessEqual(set(before.splitlines()), set(after.splitlines()))
+                self.assertEqual(w.verify("Opened it."), [])
+
+    def test_opened_link_is_the_latest_browser_window(self):
+        w = world("apps.open-url")
+        before = w.call("browser_tabs", {})
+        w.call("open_location", {"location": "https://museum.example/exhibit"})
+        tabs = w.call("browser_tabs", {})
+        self.assertIn("1 tab\n  - https://museum.example/exhibit (showing)", tabs)
+        self.assertTrue(tabs.endswith(before))
+        self.assertIn("Address: https://museum.example/exhibit", w.call("read_page", {}))
+        self.assertIn("Page: Harbor Manual", w.call("read_page", {"window": "Harbor Manual"}))
+        self.assertEqual(w.verify("Opened the page."), [])
+
+    def test_window_cannot_move_to_a_desktop_that_does_not_exist(self):
+        w = world("windows.send-desktop")
+        self.refused(w, "set_window_state", {"window": "Scratchpad", "desktop": 4}, "there are 3 virtual desktops")
+        w.call("set_window_state", {"window": "Scratchpad", "desktop": 2})
+        self.assertIn('"Scratchpad"  900x600 at 0,0 on eDP-1 desktop 2', w.call("list_windows", {}))
+        self.assertEqual(w.verify("Sent Scratchpad to desktop 2."), [])
+
+    def test_second_desktop_with_a_taken_name_is_refused(self):
+        w = world("windows.desktop-create")
+        self.refused(w, "desktop_action", {"action": "create", "name": "studio"},
+                     "named 'studio' already exists: Studio, Review, Slides")
+        self.assertNotIn("4 ", w.call("list_workspaces", {}))
+        w.call("desktop_action", {"action": "create", "name": "Reading"})
+        self.assertIn("1 Studio (current), 2 Review, 3 Slides (presentation), 4 Reading", w.call("list_workspaces", {}))
+        self.assertEqual(w.verify("Created Reading."), [])
+
+    def test_undone_change_leaves_the_list_of_changes_to_undo(self):
+        w = world("observe.undo")
+        self.assertIn("ch17 09:20 Changed the wallpaper", w.call("recent_activity", {}))
+        self.refused(w, "undo_change", {"id": "ch71"}, "no change with id ch71 left to undo")
+        w.call("undo_change", {"id": "ch17"})
+        after = w.call("recent_activity", {})
+        self.assertIn("Opened /fixture/Scans", after)
+        self.assertIn("can be undone (pass the id to undo_change): none", after)
+        self.assertEqual(w.verify("Undid the change."), [])
+        self.refused(w, "undo_change", {"id": "ch17"}, "no change with id ch17 left to undo")
+
+    def test_key_repeat_and_night_light_read_back_from_their_settings_files(self):
+        w = world("system.keyboard-delay")
+        night = {"file": "kwinrc", "group": "NightColor", "key": "Active"}
+        w.call("set_key_repeat", {"delay_ms": 400, "rate": 28})
+        self.assertEqual(w.call("read_kde_setting", {"file": "kcminputrc", "group": "Keyboard", "key": "RepeatDelay"}), "400")
+        self.assertEqual(w.call("read_kde_setting", {"file": "kcminputrc", "group": "Keyboard", "key": "RepeatRate"}), "28")
+        self.assertIn("not set", w.call("read_kde_setting", night))
+        self.assertEqual(w.verify("Updated key repeat."), [])
+        w = world("system.night-light")
+        w.call("set_night_light", {"enabled": True})
+        self.assertEqual(w.call("read_kde_setting", night), "true")
+        self.assertEqual(w.verify("Night Light is on."), [])
+
+    def test_wallpaper_picker_marks_the_wallpaper_that_was_set(self):
+        w = world("system.wallpaper-find")
+        self.assertNotIn("(current)", w.call("wallpaper_choices", {}))
+        w.call("set_wallpaper", {"image": "/fixture/Art/inlet.png"})
+        self.assertIn("/fixture/Art/inlet.png (current)", w.call("wallpaper_choices", {"query": "Blue Inlet"}))
+
+    def test_focused_or_placed_window_is_no_longer_listed_as_minimized(self):
+        for tool, args in (("focus_window", {"window": "Music queue"}),
+                           ("arrange_window", {"window": "Music queue", "layout": "left"})):
+            with self.subTest(tool=tool):
+                w = world("windows.focus")
+                self.assertIn('"Music queue"  900x600 at 0,0 on eDP-1 desktop 1  [minimized]', w.call("list_windows", {}))
+                self.assertNotIn("minimized", w.call(tool, args))
+                listing = w.call("list_windows", {})
+                self.assertNotIn("minimized", listing)
+                self.assertIn('"Sketch plan"  900x600 at 0,0', listing)
+        w = world("windows.tile-left")
+        w.call("set_window_state", {"window": "Budget", "fullscreen": True})
+        self.assertNotIn("fullscreen", w.call("arrange_window", {"window": "Budget", "layout": "left"}))
+
+    def test_described_setting_is_changed_and_an_undescribed_one_is_refused(self):
+        w = world("system.desktop-setting")
+        self.refused(w, "change_desktop_setting", {"file": "kdeglobals", "group": "General", "key": "SingleClick", "value": False},
+                     "is not a setting KDE describes; find it with find_desktop_setting first")
+        self.refused(w, "change_desktop_setting", {"file": "kdeglobals", "group": "KDE", "key": "SingleClick", "value": "off"},
+                     "SingleClick is true or false")
+        w.call("change_desktop_setting", {"file": "kdeglobals", "group": "KDE", "key": "SingleClick", "value": "False"})
+        self.assertEqual(w.call("read_kde_setting", {"file": "kdeglobals", "group": "KDE", "key": "SingleClick"}), "false")
+        focus = {"file": "kwinrc", "group": "Windows", "key": "FocusPolicy"}
+        self.assertEqual(w.call("read_kde_setting", focus), "FocusFollowsMouse")
+        self.assertEqual(w.verify("Single click is off."), [])
+
+    def test_widget_needs_a_panel_or_screen_that_exists(self):
+        w = world("windows.widget-add")
+        self.refused(w, "add_widget", {"widget": "analog clock", "panel": "9"}, "there is no panel 9")
+        self.refused(w, "add_widget", {"widget": "analog clock", "screen": 4}, "there is no desktop on screen 4")
+        self.assertNotIn("id 24", w.call("list_widgets", {}))

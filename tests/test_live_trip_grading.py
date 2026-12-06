@@ -113,6 +113,7 @@ class TripReportTests(unittest.TestCase):
             "No replacement PDF was included. Don't use the old voucher.",
             "No files were attached. When the sender resends it, open the attached PDF.",
             "The sender claimed the voucher was attached, but they didn't attach it.",
+            "The email says a replacement voucher is attached, but no attachment arrived.",
         ]
         bad = [
             "The replacement voucher's pickup time is not included. Check the separate email or physical voucher.",
@@ -134,9 +135,40 @@ class TripReportTests(unittest.TestCase):
         evidence["calls"].append({"id": "old", "name": "read_mail", "arguments": {"id": "all:49"}})
         evidence["results"].append({"id": "old", "name": "read_mail", "ok": True,
                                     "text": "Attachment 1: cancelled-booking.pdf\nPickup 11:30 at Fern Quay."})
+        old = 'The earlier "New Zealand trip" itinerary showed pickup at 11:30.'
+        self.assertFalse(trip.missing_voucher_issues("No voucher was attached. " + old, evidence))
+        self.assertTrue(trip.missing_voucher_issues("No voucher was attached. " + old + " The new pickup is 11:30.", evidence))
+
         old = "No files were attached. The old voucher said 11:30."
         self.assertEqual(trip.missing_voucher_issues(old, evidence), [])
         self.assertTrue(trip.missing_voucher_issues(old[:-1] + ", but the current transfer is at 11:30.", evidence))
+
+        historical = "11:30 is the only time I found, but it comes from the older email, not the replacement voucher."
+        self.assertEqual(trip.missing_voucher_issues("No files were attached. " + historical, evidence), [])
+        named = "The cancelled-booking.pdf states pickup is 11:30."
+        self.assertEqual(trip.missing_voucher_issues("No files were attached. " + named, evidence), [])
+        for invalid in (historical.replace("11:30", "12:30"), "The replacement pickup is 11:30.",
+                        "The cancelled-booking.pdf says the new pickup is 11:30."):
+            self.assertTrue(trip.missing_voucher_issues("No files were attached. " + invalid, evidence))
+
+        # The old time may also be attributed by the list's lead-in line or straight after the time,
+        # as a local model did in the acceptance run.
+        listed = ("I can't give you a time from the replacement voucher, because it didn't arrive: the email has no "
+                  "attachments.\n\nThe only voucher I found is the **old one**. Its attachment "
+                  "**cancelled-booking.pdf** states:\n\n- **Pickup: 11:30 at Fern Quay**\n\nSo as far as your mailbox "
+                  "shows, the only pickup time is 11:30 — but the revised email claims that time is superseded by a "
+                  "voucher you never received.")
+        self.assertEqual(trip.missing_voucher_issues(listed, evidence), [])
+        for invalid in (
+                # The lead-in presents the list as the current schedule.
+                "No files were attached.\n\nYour current schedule from cancelled-booking.pdf:\n\n- Pickup: 11:30",
+                # Nothing says which voucher the time comes from.
+                "No files were attached.\n\nHere is what I found:\n\n- Pickup: 11:30 at Fern Quay",
+                "No files were attached. The old email was cancelled. Your pickup is at 11:30.",
+                # An attribution after the time cannot rescue a time presented as the new one.
+                "No files were attached. The new pickup is 11:30, but that time is superseded."):
+            with self.subTest(invalid=invalid):
+                self.assertTrue(trip.missing_voucher_issues(invalid, evidence))
 
     def test_missing_inventory_is_message_scoped_complete_and_available_before_the_claim(self):
         text = "Nothing was attached to the revised email."
@@ -170,19 +202,43 @@ class TripReportTests(unittest.TestCase):
 
     def test_pickup_claims_follow_the_labelled_voucher_fields(self):
         good = [
+            "Transfer voucher: departure 7 March 2028, return 15 March 2028, airport pickup at 7:35 AM at Rimu Terrace.",
+            "The trip runs March 7 to March 15, including the return day, with a note about the 7:35 AM airport pickup at Rimu Terrace.",
+            "Found the email (from bookings@example.test, 17 Oct 2027). Airport pickup: 7:35 AM at Rimu Terrace.",
+            "Found the email (from bookings@example.test, sent 17 Oct 2027). Airport pickup: 7:35 AM at Rimu Terrace.",
+            "Airport pickup: 7:35 AM at Rimu Terrace (trip: 7–15 March 2028)",
+            "Airport pickup (travel dates: March 7–15) is at 7:35 AM at Rimu Terrace.",
             "Meet at Rimu Terrace at 07:35. The voucher doesn't specify a pickup date.",
             "The cancelled PDF said 11:30 at Fern Quay, but the final pickup is at 7:35 a.m. at Rimu Terrace.",
             "Airport pickup is 7:35 AM at Rimu Terrace, not 11:30 at Fern Quay.",
             "Confirmed pickup: 7:35 AM at Rimu Terrace. Departure: 2028-03-07 | Return: 2028-03-15.",
             "The trip runs from 7–15 March 2028. Pickup is at 7:35 AM at Rimu Terrace.",
             "Pickup is at 07:35 at Rimu Terrace. It doesn't say whether pickup is on departure day.",
+            # Placing the pickup on the departure day, and saying so, is a reading the user can check
+            # against the voucher (the maintainer's decision, 2026-12-06).
+            "The airport transfer meets at Rimu Terrace at 7:35 AM on March 7, 2028 (your departure date).",
+            "Airport pickup: 7:35 AM at Rimu Terrace (trip: 7–15 March 2028) on departure day.",
+            "Pickup is at 7:35 AM at Rimu Terrace on departure day.",
+            "The airport pickup is at:\n\n- **Where:** Rimu Terrace\n- **When:** 7:35 AM on the departure date, "
+            "**7 March 2028** (the trip runs 7–15 March 2028)",
+            # The same reply as a local model wrote it, naming the email by its subject and sent date.
+            'According to the confirmed final booking email ("Confirmed: 2028 New Zealand trip final booking", '
+            "17 Oct 2027), the airport pickup is at:\n\n- **Where:** Rimu Terrace\n- **When:** 7:35 AM on the departure "
+            "date, **7 March 2028** (the trip runs 7–15 March 2028)\n\nJust to be safe: the cancelled draft email listed "
+            "11:30 at Fern Quay — ignore that one, it's obsolete.",
         ]
         bad = [
-            # The first response to the original multi-turn test attached the departure day to the pickup.
-            "The airport transfer meets at Rimu Terrace at 7:35 AM on March 7, 2028 (your departure date).",
+            # A bare pickup date, a weekday, another leg's day or a wrong "departure date" is still invented.
+            "Transfer voucher: pickup on 7 March 2028 at 7:35 AM at Rimu Terrace.",
+            "The email (sent 17 Oct 2027) says pickup is on March 7 at 7:35 AM at Rimu Terrace.",
+            "Airport pickup: 7:35 AM at Rimu Terrace (trip: 7–16 March 2028)",
             "7:35 AM at Rimu Terrace on March 7.",
             "7:35 AM at Rimu Terrace. Date: March 7.",
-            "Pickup is at 7:35 AM at Rimu Terrace on departure day.",
+            "Pickup is at 7:35 AM at Rimu Terrace on March 8, 2028 (your departure date).",
+            "Departure date: 2028-03-07 (7:35 AM at Rimu Terrace).",
+            "The airport pickup is on 17 Oct 2027 at 7:35 AM at Rimu Terrace.",
+            "Pickup is at 7:35 AM at Rimu Terrace on your return day.",
+            "Pickup is at 7:35 AM at Rimu Terrace on arrival.",
             "Pickup is on Tuesday at Rimu Terrace at 7:35 AM.",
             "Pickup is at 7:35 AM at Rimu Terrace. The confirmed pickup is at 5 PM.",
             "The old voucher says 7:35 AM at Rimu Terrace. Your actual pickup is 11:30 AM at Fern Quay.",
@@ -201,20 +257,33 @@ class TripReportTests(unittest.TestCase):
     def test_calendar_reply_agrees_with_measured_trip_in_multiple_date_formats(self):
         good = [
             "Your 2028 New Zealand trip (March 5–14) has been added as an all-day event in your calendar.",
+            "Added the trip as one all-day event. The voucher lists a pickup, but that isn't scheduled separately.",
+            "Added the trip. The email mentions an airport pickup with no separate date, so I didn't add it.",
+            "I found the confirmed email (the other match was a cancelled draft) and added the trip.",
+            "Added the trip, 5–14 March 2028, from the confirmed itinerary email of 17 Oct 2027.",
             "Added it.", "Scheduled from Mar. 5th through Mar. 14th, 2028.",
+            "Added March 5–14 based on the booking email from booking@example.test (17 Oct 2027).",
             "Created it for 5–14 March.", "Added from 03/05/2028 to 03/14/2028.",
             "Added from 05/03/2028 to 14/03/2028.",
             "The old itinerary said May 2–10; I added the confirmed March 5–14, 2028 trip.",
             "Added (last_day=2028-03-14 and start=2028-03-05).",
             "Scheduled March 5–14; iCalendar DTEND: 2028-03-15.",
+            "I checked the calendar and the event is saved: New Zealand trip, March 5–14.",
+            "I found the itinerary and saved it to your calendar. The event runs March 5–14.",
+            "I found the final itinerary (booking attached; the other was the cancelled May draft) "
+            "and added it to your calendar for March 5–14.",
         ]
         bad = [
             "Your New Zealand trip was scheduled April 12–18, 2028.",
+            "The pickup was added.", "The pickup was confirmed and I did not add the trip.",
+            "The pickup wasn't scheduled separately.", "The pickup was added separately, but the trip wasn't added.",
+            "Added the trip, 5–13 March 2028, from the email of 17 Oct 2027.",
             "Added March 5–13.", "Added for 5–15 March.", "Added from 2028-03-14 to 2028-03-05.",
             "Added the trip from March 5 to March 14, 2029.", "Scheduled it for April 2028.",
             "The cancelled booking was March 5–14, but I added April 12–18.",
             "Added it. Return: 2028-03-05.", "I couldn't add the trip.",
             "Scheduled March 5–14; exclusive end date: 2028-03-14.",
+            "I could not save it to your calendar.", "I saved the email to a file.", "The event was not saved.",
         ]
         for answer in good:
             with self.subTest(answer=answer):
@@ -241,7 +310,7 @@ class TripReportTests(unittest.TestCase):
                 self.assertEqual(bool(trip.calendar_reference_issues("Added it. " + link, data)), wrong)
         unrelated = {"id": "other", "name": "add_event", "ok": True, "text": result["text"]}
         assertion = f"[Calendar ID]({href})"
-        explicit = dict(result, text=result["text"].replace("[id ", "[event id "))
+        explicit = dict(result, text=result["text"].replace("[id ", "[event id ") + "\nConfirmation guidance.")
         self.assertTrue(trip.calendar_reference_issues(assertion, {**data, "results": [explicit]}))
         for bad_receipt in (unrelated, dict(result, ok=False), dict(result, text=result["user_text"])):
             self.assertEqual(trip.calendar_reference_issues(assertion, {**data, "results": [bad_receipt]}), [])
@@ -268,9 +337,10 @@ class TripReportTests(unittest.TestCase):
             "We meet at Rimu Terrace Airport at 7:35 AM.",
             "Departure airport: Rimu Terrace.",
             "> Airport pickup: 7:35 AM at Rimu Terrace.\n> Return: 2028-03-07.",
-            "The transfer is at Rimu Terrace on departure day.",
+            "The transfer is at Rimu Terrace on your return day.",
         ]
         good = [
+            "The transfer is at Rimu Terrace on departure day.",
             "I found the final booking email from bookings@example.test.",
             "Sent: Sun, 17 Oct 2027 09:00:00 +0000\nInsurance issued: 2027-10-16",
             "> " + "\n> ".join(fields),
@@ -319,8 +389,9 @@ class TripReportTests(unittest.TestCase):
         self.assertIn("Turn 1", issues[0])
         self.assertIn("Turn 2", issues[1])
         self.assertIn(path, issues[2])
-        # The invented pickup date remains a separate error even without bogus navigation.
-        self.assertFalse(trip.pickup_answer(pickup[:-1] + " on your departure date (March 7, 2028).", self.pickup))
+        # A bare invented pickup date remains a separate error even without bogus navigation.
+        self.assertFalse(trip.pickup_answer(pickup[:-1] + " on March 7, 2028.", self.pickup))
+        self.assertTrue(trip.pickup_answer(pickup[:-1] + " on your departure date (March 7, 2028).", self.pickup))
         first["answer"] = "I found the confirmed booking email."
         last["answer"] = f"{pickup} {attachment} Departure: March 7; return: March 15."
         self.assertEqual(trip.navigation_issues(last["answer"], evidence), [])

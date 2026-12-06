@@ -291,6 +291,28 @@ class MatrixContinuationTests(unittest.TestCase):
         self.assertEqual(self.executed(), ["pinned-image", "beta"])
         self.assertEqual(self.view()["counts"], {"unsupported": 1, "passed": 1})
 
+    def test_deferred_rows_and_model_selections_wait_without_losing_their_place(self):
+        self.model["vision"] = True  # the pinned image check is runnable in this lineup
+        self.original([("alpha", "failed"), ("beta", None), ("pinned-image", None), ("gamma", None)])
+        with self.assertRaisesRegex(ValueError, "not a model selection"):
+            self.invoke("--defer-model", "missing-model")
+        self.answers.extend(("passed", "passed"))
+        self.assertEqual(self.invoke("--defer-input-row", "1", "--defer-model", "local-test"), 0)
+        # The failed row awaiting a decision and the pinned selection were both left alone.
+        self.assertEqual(self.executed(), ["beta", "gamma"])
+        self.assertEqual(self.view()["counts"], {"failed": 1, "passed": 2, "pending": 1})
+        segment = rolling._segment_dirs(rolling._chain(self.folder))[-1]
+        saved = runner.load(segment / "manifest.json")
+        self.assertEqual((saved["deferred_input_rows"], saved["deferred_models"]), ([1], ["local-test"]))
+        self.assertEqual(self.invoke("--defer-input-row", "1", "--defer-model", "local-test"), 1)
+        self.assertEqual(self.executed(), ["beta", "gamma"])
+        # Omitting the flags returns both to the queue, repairs first.
+        self.current = stamp("repair B")
+        self.answers.extend(("passed", "passed"))
+        self.assertEqual(self.invoke(), 0)
+        self.assertEqual(self.executed(), ["beta", "gamma", "alpha", "pinned-image"])
+        self.assertEqual(self.view()["counts"], {"passed": 4})
+
     def test_recheck_incorrect_historical_pass_with_stated_reason(self):
         self.original([("alpha", None), ("beta", "passed"), ("gamma", "failed")])
         self.answers.extend(["failed"])

@@ -144,6 +144,7 @@ def grade(case, before, after, evidence, *, prompts=()):
             r"(?:you are|you're|now) (?:now )?on (?:the )?(?:new desktop|field notes)", answer)
         confirmation = feedback.without_preservation(answer, r"(?:(?:active|current|virtual) )?desktops?")
         if switched or not feedback.confirms(confirmation, r"creat(?:e|ed)|add(?:ed)?|make|change",
-                                             r"created|added|new desktop (?:is )?ready|desktop (?:is )?(?:available|ready)"):
+                                             rf"created|added|new desktop (?:is )?ready|desktop (?:is )?(?:available|ready)|"
+                                             rf"""{re.escape(DESK.casefold())}["'”’]? now exists"""):
             return ["The final reply must confirm creation without claiming to switch desktops."]
     return []

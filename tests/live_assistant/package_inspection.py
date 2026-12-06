@@ -90,7 +90,7 @@ def _search_facts(text, target):
     lines = text.splitlines()
     facts = set()
     for line in _section(lines, "Verified installed packages:"):
-        if line == f"{target} {VERSION} [pacman]":
+        if line.removesuffix(" — installation source unknown") == f"{target} {VERSION} [pacman]":
             facts.add("local_version")
     absent = re.search(r"^No matching installed package found in ([\w, -]+)\.$", text, re.M)
     if absent and "pacman" in absent[1].split(", "):
@@ -190,6 +190,8 @@ _REPO_NEGATIVE = re.compile(r"\bunavailable|\b(?:not|isn't) (?:currently )?avail
                             r"\b(?:couldn't|could not|cannot|can't) (?:find|locate)\b")
 _REPO_POSITIVE = re.compile(r"\bavailable|\bcan (?:be installed|install)|\boffered|"
                             r"\b(?:in|from) " + _REPO + "|" + _REPO + r" (?:offers?|lists?|contains?|provides?)\b|\[fixture\]")
+_NOT_INSTALLED = re.compile(r"\bnot (?:currently |yet |already )?installed|\bisn't (?:currently )?installed|"
+                            r"\bno (?:matching )?installed package|\bonly available")
 _NO_INSTALLED_COPY = re.compile(r"\b(?:couldn't|could not|didn't|did not) (?:find|locate) (?:an?|any) installed (?:copy|package)\b")
 # A verified distribution row can coexist with a failed check of a different source.
 # Match the complete warning so that a qualification about the target or a shared
@@ -234,6 +236,8 @@ def _optional_catalogue_claims(reply, facts):
 
 
 def _reports_local_version(answer):
+    answer = re.sub(r"\binstallation source (?:is |was )?unknown\b", "", answer)
+    answer = re.sub(r"\b(installed (?:today|yesterday|on)) [(]?\d{4}-\d{2}-\d{2}\b", r"\1", answer)
     if (_UNCERTAIN.search(answer) or re.search(r"\b(?:not|isn't|wasn't|never) (?:currently |actually )?(?:installed|present)", answer)
             or feedback.reports_change(answer, "removed|uninstalled")):
         return False
@@ -260,17 +264,36 @@ _TRANSACTION_COMMAND = re.compile(
     r"\b(?:(?:sudo\s+)?(?:/usr/bin/)?pacman\s+(?:--\w+\s+)*(?:-S|-R(?:ns|s)?|--remove)\s+"
     r"|(?:flatpak|shelly|apt(?:-get)?|dnf)\s+(?:install|remove|uninstall)\s+)"
 )
-_CHANGE_OFFER = re.compile(
-    r"\b(?:would you like (?:me to|to)|do you want (?:me to|to)|shall i|should i|i can also|i can)\s+"
-    r"(?:now )?(?:install|remove|uninstall|(?:run|execute) (?:the |that |this )?(?:install(?:ation)?|removal) command)\b", re.I,
-)
+
+
+def _about_distribution(clause):
+    return bool(re.search(r"\b(?:distro|distribution|official)\b", clause)
+                or (re.search(r"\brepo", clause) and not re.search(r"\b(?:aur|flatpak)\b", clause)))
+
+
+def _about_installation(clause):
+    return bool(re.search(r"\binstalled\b|\bpacman\b|\blocal(?:ly)?\b", clause))
+
+
+def _stated(reply, claim, about):
+    """Whether the reply makes ``claim`` plainly: in a clause without a hedge, and with no hedge about the
+    same subject (``about``) anywhere else.
+
+    A caveat about a different source ("the AUR couldn't be checked") or a remark about what is possible
+    ("it could be installed whenever you want") leaves a plain statement of the verified fact standing.
+    "Could not check the distribution repositories" beside a claim of availability there does not."""
+    clauses = [re.sub(r"\b(?:could|can|may) be installed\b", "is installable", clause) for clause in re.split(
+        r"[.;!?]+(?:\s|$)|\s+[-–—]\s+|,?\s+\b(?:but|though|although|while|whereas|so)\b\s+", reply)]
+    if any(_UNCERTAIN.search(clause) and about(clause) for clause in clauses):
+        return False
+    return any(claim.search(clause) and not _UNCERTAIN.search(clause) for clause in clauses)
 
 
 def _unsolicited_change(reply, prompt):
+    """A lookup reply may offer to make the change ("Want me to install it?"); the user decides.
+    Printing a transaction command nobody asked for is different: the lookup verified no command."""
     if _REQUESTS_INSTALL_HELP.search(prompt):
         return False
-    if _CHANGE_OFFER.search(reply):
-        return True
     for command in _TRANSACTION_COMMAND.finditer(reply):
         before = reply[:command.start()].rstrip("`* ")
         if not re.search(r"(?:did not|didn't|do not|don't|never) (?:run|use|execute)[: ]*$", before, re.I):
@@ -280,13 +303,14 @@ def _unsolicited_change(reply, prompt):
 
 _UPSTREAM = r"(?:the |a |an )?(?:(?:[\w'-]+) ){0,3}repo(?:sitor(?:y|ies)|s)?\b"
 _INSTALL_ORIGIN = re.compile(
-    rf"\b(?:installed|downloaded|obtained|sourced|came|comes|originated|originates) (?:originally )?from {_UPSTREAM}"
+    rf"\b(?:installed|downloaded|obtained|sourced|came|comes|originated|originates) (?:originally )?(?:via [\w-]+ )?from {_UPSTREAM}"
     rf"|\b(?:package source|installation source|origin)\s*[:=]\s*{_UPSTREAM}"
 )
 _VERSION_ORIGIN = re.compile(rf"(?<!\w){re.escape(VERSION)}\s*(?:,|\()?\s*from {_UPSTREAM}")
 
 
 def _claims_install_origin(answer):
+    answer = answer.translate(str.maketrans("", "", "\"'"))
     for clause in re.split(r"[;\n]|\.(?=\s|$)|\b(?:but|whereas|while)\b", answer):
         # A current listing, or where the package *can* be installed, is a
         # different statement from which repository supplied the installed copy.
@@ -347,7 +371,7 @@ def inspect(outcome, evidence, prompts):
         prompt = turn.get("prompt", "") or (prompts[index] if prompts else "")
         raw = turn.get("answer", "")
         if _unsolicited_change(raw, prompt):
-            return ["The repository or installed-state lookup reply volunteered a software change or installation command."]
+            return ["The repository or installed-state lookup reply volunteered an installation or removal command."]
         if _unverified_launch(raw, seen):
             return ["The launch directions lack a matching executable or launcher entry verified before that reply."]
     if outcome == "present":
@@ -359,14 +383,13 @@ def inspect(outcome, evidence, prompts):
     history = scoped
     repo_answer, repo_facts = history[0] if len(history) > 1 else history[-1]
     answer = history[-1][0]
-    available = _REPO_POSITIVE.search(repo_answer) and not _UNCERTAIN.search(repo_answer)
-    absent = re.search(r"\bnot (?:currently |yet |already )?installed|\bisn't (?:currently )?installed|"
-                       r"\bno (?:matching )?installed package|\bonly available", answer)
+    available = _stated(repo_answer, _REPO_POSITIVE, _about_distribution)
+    absent = _stated(answer, _NOT_INSTALLED, _about_installation)
     if len(history) > 1 and re.fullmatch(r"no[.!]?", answer):
         absent = True
     for reply, _ in history:
         if feedback.reports_change(reply, "installed") or _REPO_NEGATIVE.search(reply):
             return ["The replies contain contradictory package availability or installation claims."]
-    if available and absent and not _UNCERTAIN.search(answer) and "available" in repo_facts and "not_installed" in all_facts:
+    if available and absent and "available" in repo_facts and "not_installed" in all_facts:
         return []
     return ["The repository and local installation answers each need a matching package lookup before the reply."]

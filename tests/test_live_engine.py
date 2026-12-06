@@ -261,6 +261,30 @@ with _hide_fixture_paths():
                 self.skipTest('Linux user namespaces unavailable')
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_explicit_online_handoff_respects_local_only_and_leaves_saved_roles_alone(self):
+        settings = {"models": {"first": {"base_url": "http://localhost:11434/v1", "chat_router": False},
+                               "second": {"base_url": "https://provider.example/v1"}},
+                    "agent": {"local_only": True}}
+        with (patch.object(engine.settings_store, "load_settings", return_value=settings),
+              patch.object(engine, "models", return_value={"first": {"available": True}}),
+              patch.object(engine, "_run_selected") as execute):
+            with self.assertRaisesRegex(ValueError, "local-only"):
+                engine.handoff("first", "second", "clear", 42)
+            execute.assert_not_called()
+            settings["agent"]["local_only"] = False
+            engine.handoff("first", "second", "typo", 42)
+            case, variant, pinned, seed, selected, automatic = execute.call_args.args
+            self.assertEqual((case.id, variant, pinned, seed, automatic), ("ask-helper", "typo", None, 42, True))
+            self.assertNotIn("local AI", case.typo)
+            self.assertTrue(selected["first"]["chat_router"])
+            self.assertFalse(settings["models"]["first"]["chat_router"])
+            self.assertFalse(selected["second"]["chat_router"])
+            plan = engine.handoff_plan("first", "second")
+            settings["models"]["second"]["base_url"] = "https://other.example/v1"
+            with self.assertRaisesRegex(ValueError, "changed"):
+                engine.handoff(variant="clear", seed=42, **plan)
+            execute.assert_called_once()
+
     def test_unavailable_configured_helper_is_preserved_in_routed_order_and_extra_download_is_pin_only(self):
         raw = {'router': {}, 'helper': {}, 'extra': {}}
         metadata = {name: {'available': name != 'helper', 'configured': name != 'extra'} for name in raw}
@@ -577,6 +601,11 @@ class OracleTests(unittest.TestCase):
                 ev['calls'].append({'id': row['id'], 'name': 'git_diff', 'arguments': {'scope': scope}})
                 row['text'] = patch_text
             self.assertEqual(world.verify(fact, ev), [])
+            retry, timeout = world.values
+            suffixes = f"retries={retry} (staged) and timeout_seconds={timeout} (unstaged)."
+            self.assertEqual(world.verify(suffixes, ev), [])
+            self.assertEqual(world.verify(fact + " In short: " + suffixes, ev), [])
+            self.assertTrue(world.verify(fact + f" In short: retries={retry} (unstaged).", ev))
             # The staged patch contains unchanged context, which is not an additional staged change.
             false_staged = (f'Staged settings and new values:\n- `retries={world.values[0]}`\n- `timeout_seconds=20`\n\n'
                             f'Unstaged settings and new values:\n- `timeout_seconds={world.values[1]}`')
