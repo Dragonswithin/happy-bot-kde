@@ -253,10 +253,15 @@ class PictureSettingsTest(FakeCase):
         pictures.generate(settings, "a robot waving")
         sent = [c for c in self.fake.calls if c[1] == "/v1/images/generations"][-1][2]["prompt"]
         self.assertEqual(sent, "a robot waving" + pictures.NO_TEXT)
-        made = pictures.generate(settings, 'a shop sign that says "Open"')[0]
+        # Whether words were asked for is a language model's reading (``lettering``), never a match on the prompt.
+        made = pictures.generate(settings, 'a shop sign that says "Open"', lettering=True)[0]
         self.assertEqual([c for c in self.fake.calls if c[1] == "/v1/images/generations"][-1][2]["prompt"],
                          'a shop sign that says "Open"')
         self.assertEqual(made["prompt"], 'a shop sign that says "Open"')  # kept as the user wrote it
+        pictures.generate(settings, 'a shop sign that says "Open"')
+        self.assertEqual([c for c in self.fake.calls if c[1] == "/v1/images/generations"][-1][2]["prompt"],
+                         'a shop sign that says "Open"' + pictures.NO_TEXT)
+        self.assertEqual(pictures.NO_TEXT, ", with no text, letters, watermark or signature anywhere")  # the checked wording
         settings["pictures"]["avoid_text"] = False
         pictures.generate(settings, "a robot waving")
         self.assertEqual([c for c in self.fake.calls if c[1] == "/v1/images/generations"][-1][2]["prompt"], "a robot waving")
@@ -304,6 +309,14 @@ class ToolTest(FakeCase):
         card = picture_tools.picture_card(text)
         self.assertEqual((card["kind"], card["pictures"][0]["id"]), ("pictures", listed[0]["id"]))
         self.assertTrue(Path(card["pictures"][0]["file"]).is_file())
+        # The chat AI says when the user asked for words; only then is the "no text" sentence left off.
+        sent = lambda: [c for c in self.fake.calls if c[1] == "/v1/images/generations"][-1][2]["prompt"]  # noqa: E731
+        self.assertEqual(sent(), "a robot" + pictures.NO_TEXT)
+        tool.handler({"prompt": 'a mug with "Good morning" on it', "lettering": True})
+        self.assertEqual(sent(), 'a mug with "Good morning" on it')
+        tool.handler({"prompt": 'a mug with "Good morning" on it', "lettering": "yes"})  # only a real true counts
+        self.assertEqual(sent(), 'a mug with "Good morning" on it' + pictures.NO_TEXT)
+        self.assertEqual(tool.parameters["properties"]["lettering"]["type"], "boolean")
         off = settings_store.default_settings()
         self.assertEqual(picture_tools.picture_tools(lambda: off), [])
         online = self.settings(own_server=False)
@@ -620,15 +633,7 @@ class UpdateTest(unittest.TestCase):
 
 
 class DescriptionTest(FakeCase):
-    def test_request_words_are_not_drawn(self):
-        for asked, plain in (("make me a new picutre of Big Sur, as a photograph", "Big Sur, as a photograph"),
-                             ("please draw a fox in snow", "a fox in snow"), ("a picture of my dog", "my dog"),
-                             ("Can you make an image of a red car", "a red car"), ("make it night time", "make it night time"),
-                             ("Big Sur", "Big Sur")):
-            with self.subTest(asked=asked):
-                self.assertEqual(pictures.plain_request(asked), plain)
-
-    def test_a_private_ai_writes_the_description_and_without_one_the_words_are_cleaned(self):
+    def test_a_private_ai_writes_the_description_and_without_one_the_original_request_is_preserved(self):
         settings = self.settings()
         settings["models"] = {"local": {"provider": "openai_compatible", "base_url": "http://127.0.0.1:11434/v1",
                                         "model": "q", "context_window": 32768}}
@@ -648,10 +653,39 @@ class DescriptionTest(FakeCase):
         self.assertEqual(described, "The rugged Big Sur coastline in California: steep cliffs over the Pacific.")
         self.assertEqual(asked[:2], [(300, True), "make me a picture of Big Sur"])
         settings["pictures"]["detailed_prompts"] = False
-        self.assertEqual(pictures.describe(settings, "make me a picture of Big Sur"), "Big Sur")
+        self.assertEqual(pictures.describe(settings, "make me a picture of Big Sur"), "make me a picture of Big Sur")
         settings["pictures"]["detailed_prompts"] = True
         settings["models"]["local"]["base_url"] = "https://api.example.com/v1"  # online: never asked
-        self.assertEqual(pictures.describe(settings, "make me a picture of Big Sur"), "Big Sur")
+        self.assertEqual(pictures.describe(settings, "make me a picture of Big Sur"), "make me a picture of Big Sur")
+
+    def test_a_private_ai_says_whether_words_were_asked_for(self):
+        settings = self.settings()
+        settings["models"] = {"local": {"provider": "openai_compatible", "base_url": "http://127.0.0.1:11434/v1",
+                                        "model": "q", "context_window": 32768}}
+        replies, asked = [], []
+
+        class Reader:
+            def __init__(self, model, no_thinking=False):
+                asked.append(model["max_reply_tokens"])
+
+            def stream(self, messages, tools, cancel):
+                from happy_bot.conversation import TextDelta
+                self.instructions = messages[0].text
+                yield TextDelta(replies.pop(0))
+
+        with mock.patch("happy_bot.providers.create_provider", Reader):
+            for reply, expected in (("YES", True), ("yes.", True), ("**Yes**", True), ("<think>hm</think>NO", False),
+                                    ("No", False), ("", False), ("Maybe", False)):
+                with self.subTest(reply=reply):
+                    replies.append(reply)
+                    self.assertEqual(pictures.wants_lettering(settings, 'a shop sign that says "Open"'), expected)
+            self.assertEqual(set(asked), {8})  # one word is all that is wanted
+            settings["pictures"]["avoid_text"] = False  # nothing depends on the answer, so nobody is asked
+            self.assertFalse(pictures.wants_lettering(settings, 'a shop sign that says "Open"'))
+            self.assertEqual(replies, [])
+        settings["pictures"]["avoid_text"] = True
+        settings["models"]["local"]["base_url"] = "https://api.example.com/v1"  # online: never asked
+        self.assertFalse(pictures.wants_lettering(settings, 'a shop sign that says "Open"'))
 
 
 class SessionTest(FakeCase):
@@ -705,7 +739,17 @@ class SessionTest(FakeCase):
         describe.assert_called_once()
         self.assertEqual(picture_sessions.load(done["session"])["pictures"][0]["asked"], "draw a fox in snow")
         sent = [c for c in self.fake.calls if c[1] == "/v1/images/generations"][-1][2]["prompt"]
-        self.assertTrue(sent.startswith("A fox in deep snow"))
+        self.assertEqual(sent, "A fox in deep snow, soft winter light" + pictures.NO_TEXT)
+        with (mock.patch.object(pictures, "describe", return_value='A sign reading "Fox"'),
+              mock.patch.object(pictures, "wants_lettering", return_value=True) as lettering):
+            job.start(server, "a sign that says Fox", "square", [], done["session"])
+            for _ in range(100):
+                if job.status()["state"] != "working":
+                    break
+                time.sleep(0.05)
+        sent = [c for c in self.fake.calls if c[1] == "/v1/images/generations"][-1][2]["prompt"]
+        self.assertEqual(sent, 'A sign reading "Fox"')  # the private AI said words were asked for
+        self.assertEqual(lettering.call_args.args[1], "a sign that says Fox")  # asked about the person's own words
         with mock.patch.object(pictures, "describe") as describe:  # drawn as written: no rewriting
             job.start(server, "A fox, exactly so", "square", [], done["session"], as_written=True)
             for _ in range(100):
@@ -713,7 +757,7 @@ class SessionTest(FakeCase):
                     break
                 time.sleep(0.05)
         describe.assert_not_called()
-        self.assertEqual(len(picture_sessions.load(done["session"])["pictures"]), 2)
+        self.assertEqual(len(picture_sessions.load(done["session"])["pictures"]), 3)
 
 
 if __name__ == "__main__":

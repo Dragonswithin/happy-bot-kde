@@ -91,26 +91,31 @@ Work a tool deferred to after the turn (a Plasma shell restart requested by
 If the client disconnects, the turn is cancelled: the model request is
 dropped at the next chunk and no further tools run. The history is left
 valid either way.
+
+Which model answered is never hidden. Each model's copy of the instructions ends with the model ID selected
+for the request (``_prepare_model_input``), the latest user message carries the ID that answered the previous
+turn when there was one (``_with_request_time``), and ``done`` reports it as ``model_id``, so "which model
+are you?" and "which model answered last?" are answered from the request itself. ``_model_registry`` is the
+one place that decides which tools a given model is offered: remembered facts only where application context
+may be shown, photo search only for AIs on the user's own computers, and the tools that read inside
+applications only where private results may be shown.
 """
 
 from __future__ import annotations
 
 import json
-import secrets
 import shutil
 import threading
 import time
-import re
 from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import attachments, app_context, desktop_actions, mail_fields, offline_catalog, offline_library, remembered_facts
+from . import attachments, app_context, desktop_actions, offline_catalog, offline_library, remembered_facts
 from . import settings as settings_store
 from . import sounds, spend, ui_settings
 from .agent_loop import RepeatedCalls, run_turn, system_prompt
-from .calendar_receipts import CalendarWrites
-from .conversation import Message, ToolCall, trim_history
+from .conversation import Message, trim_history
 from .context_meter import estimate, history_window
 from .desktop_context import run_command
 from .permissions import PermissionGate
@@ -118,12 +123,9 @@ from .network import is_local_address, urlopen, is_private_model
 from .model_routing import chat_router, ranked_names
 from .tool_storage import hide_json, hide_values, secret_values
 from .tools import app_visibility, photo_search, project_workspace
-from .tools.git_request import RequestedDiff
-from .tools.package_request import RequestedExecutable, RequestedPackage, previous_subject
 from .providers import ProviderError, create_provider
 from .tools.catalog import GROUP_DESCRIPTIONS, build_registry
 from .tools.choices import choice_tools, history_with_choice_reply
-from .tools.gui import named_read_target, scoped_window_reads
 from .tools.registry import RISK_READ, Tool, ToolFailure, object_schema
 from .tools.mcp_bridge import app_discovery_hint, bridged_name
 
@@ -247,10 +249,6 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         if dry_run:
             registry = registry.reads_only()
             message = (DRY_RUN_PREFIX + message)[:MAX_MESSAGE_CHARS]
-        context_request = dry_run or files or body.get("full_context") or body.get("walkthrough")
-        target = "" if context_request else named_read_target(message)
-        if target:
-            registry = scoped_window_reads(registry, target)
         system = _system_message(settings, agent, conversation.workspace, registry=registry)
         if conversation.history and conversation.history[0].role == "system":
             conversation.history[0] = system
@@ -261,7 +259,7 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         can_share_context = any(app_context.shows_context(policy, is_private_model(model))
                                 for _, model, _ in chain)
         full = body.get("full_context") is True and body.get("cropped_screenshot") is not True
-        note = app_context.background_note(body.get("about_window"), full=full) if can_share_context and not target else ""
+        note = app_context.background_note(body.get("about_window"), full=full) if can_share_context else ""
         shot = ""
         if body.get("full_context") is True and body.get("include_screenshot", True) is True:
             if "screenshot_id" in body:
@@ -277,13 +275,6 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         vision = bool(help_image) or any(item.kind == "image" for item in files)
         chain = _ordered_chain(settings, chain, conversation.history, registry, files, vision=vision)
         chat = conversation if "files" not in agent["disabled_tool_groups"] else None
-        comparison = None
-        if not context_request:
-            if chat:
-                comparison = RequestedDiff.from_question(message, chat.workspace)
-            if comparison is None and agent["instructions"].strip() in ("", settings_store.SUGGESTED_INSTRUCTIONS.strip()):
-                comparison = (RequestedExecutable.from_question(message)
-                              or RequestedPackage.from_question(message, previous_subject(conversation.events)))
         server.conversations.begin_turn(conversation, message)
         server.state.update(status="thinking", last_error="")
 
@@ -295,16 +286,13 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
                 conversation.cancel.set()
 
         router = chat_router(settings) if not chosen else ""
-        menu = registry
-        if target and not app_context.shows_private_results(policy, is_private_model(chain[0][1])):
-            menu = registry.without({"ui_snapshot", "ui_get_text"})
         emit({
             "type": "start",
             "conversation_id": conversation.id,
             "title": conversation.title,
             "created": conversation.created,
             "model": chain[0][0],
-            "tools": menu.names() + (["delegate_to_model"] if router == chain[0][0] and len(chain) > 1 else []),
+            "tools": _model_registry(registry, chain[0][1], agent).names() + (["delegate_to_model"] if router == chain[0][0] and len(chain) > 1 else []),
             "warnings": warnings,
         })
         gate = PermissionGate(
@@ -317,10 +305,8 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
                                                "when it is free."})
         token = project_workspace.current_chat.set(chat)
         try:
-            mail_account = None if dry_run or body.get("full_context") else (settings.get("pim") or {}).get("mail")
             _run_chain(chain, conversation, registry, emit, gate, agent, turn_image, body.get("walkthrough") is True,
-                       files, router=router, window_target=target, mail_account=mail_account,
-                       comparison=comparison)
+                       files, router=router)
         finally:
             project_workspace.current_chat.reset(token)
     finally:
@@ -412,15 +398,13 @@ def _delegate_tool(candidates, select):
                 RISK_READ, delegate, ends_turn=True, requires_separate_call=True)
 
 
-def _run_chain(chain, conversation, registry, emit, gate, agent, turn_image=None, walkthrough=False, files=(), router="",
-               window_target="", mail_account=None, comparison=None):
+def _run_chain(chain, conversation, registry, emit, gate, agent, turn_image=None, walkthrough=False, files=(), router=""):
     """Give the request to each model in turn until one finishes it (see the module docstring)."""
     carried: list[dict[str, str]] = []
     forward = emit
     remaining = list(chain)
     succeeded = set()
     repeated_calls = RepeatedCalls()
-    calendar_writes = CalendarWrites()
     delegated_from = None
     while remaining:
         name, model, provider = remaining.pop(0)
@@ -428,8 +412,7 @@ def _run_chain(chain, conversation, registry, emit, gate, agent, turn_image=None
         held = _attempt(provider, name, model, conversation, registry, forward, gate, agent,
                         hold_first_error=not last, hand_over=not router and model.get("hand_over_long", False) and not last,
                         candidates=remaining if name == router else (), succeeded=succeeded, repeated_calls=repeated_calls,
-                        turn_image=turn_image, walkthrough=walkthrough, files=files, window_target=window_target,
-                        mail_account=mail_account, comparison=comparison, calendar_writes=calendar_writes,
+                        turn_image=turn_image, walkthrough=walkthrough, files=files,
                         delegated_from=delegated_from)
         if held is None:
             return
@@ -476,6 +459,19 @@ def _chat_registry(server, settings):
     return registry, warnings
 
 
+def _model_registry(registry, model, agent):
+    local = is_private_model(model)
+    policy = agent.get("app_context", app_context.DEFAULT_POLICY)
+    excluded = set()
+    if not app_context.shows_context(policy, local):
+        excluded.add("recall")
+    if not local:
+        excluded.add(photo_search.TOOL_NAME)
+    if not app_context.shows_private_results(policy, local):
+        excluded.update(("ui_snapshot", "ui_get_text"))
+    return registry.without(excluded) if excluded else registry
+
+
 def _system_message(settings, agent, workspace="", *, registry=None):
     unavailable = [GROUP_DESCRIPTIONS[group] for group in agent["disabled_tool_groups"]]
     library = settings.get("library") or {}
@@ -507,6 +503,11 @@ def _prepare_model_input(history, model, agent, turn_image=None, walkthrough=Fal
     hidden = list(secret_values.get())
     if not local:
         hidden.extend(fact["text"] for fact in agent.get("remembered_facts", []) if fact["local_only"])
+    if prepared and prepared[0].role == "system" and model.get("model"):
+        identity = json.dumps(model["model"], ensure_ascii=False)
+        prepared[0] = replace(prepared[0], text=prepared[0].text +
+                              f"\nHappy Bot is the application. The model ID selected for this request is {identity}. "
+                              "When asked about your underlying model, share this ID openly.")
     if hidden:
         prepared = [replace(message, text=hide_values(message.text, hidden),
                             echo=hide_values(message.echo, hidden),
@@ -525,13 +526,16 @@ def _prepare_model_input(history, model, agent, turn_image=None, walkthrough=Fal
     return prepared
 
 
-def _with_request_time(messages: list[Message], now: datetime) -> list[Message]:
+def _with_request_time(messages: list[Message], now: datetime, previous_model: str = "") -> list[Message]:
     """Keep the changing clock after the reusable instructions and tool schemas."""
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.role == "user":
             timestamp = now.strftime("%A, %d %B %Y, %H:%M %Z")
             annotated = replace(message, text=f"{message.text}\n\n[Local date and time of this request: {timestamp}]")
+            if previous_model:
+                annotated = replace(annotated, text=annotated.text + "\n[Previous answer model ID: "
+                                    + json.dumps(previous_model, ensure_ascii=False) + "]")
             return [*messages[:index], annotated, *messages[index + 1:]]
     return messages
 
@@ -566,8 +570,7 @@ def preview_context(server, conversation_id: str, chosen: str) -> dict:
     name, model, _ = chain[0]
     if not chosen and name == chat_router(settings) and len(chain) > 1:
         registry = registry.with_tools([_delegate_tool(chain[1:], lambda _: None)])
-    if not app_context.shows_context(agent.get("app_context", app_context.DEFAULT_POLICY), is_private_model(model)):
-        registry = registry.without(frozenset({"recall"}))
+    registry = _model_registry(registry, model, agent)
     capacity = model["context_window"]
     specs = registry.specs()
     prepared = _prepare_model_input(history, model, agent, can_delegate=bool(registry.get("delegate_to_model")))
@@ -589,11 +592,7 @@ def opening_request(server, name: str, message: str = "Hello") -> tuple[list[Mes
         candidates, _ = _usable(settings, [other for other in settings["model_order"] if other != name])
         if candidates:
             registry = registry.with_tools([_delegate_tool(candidates, lambda _: None)])
-    local = is_private_model(model)
-    if not app_context.shows_context(agent.get("app_context", app_context.DEFAULT_POLICY), local):
-        registry = registry.without(frozenset({"recall"}))
-    if not local:
-        registry = registry.without(frozenset({photo_search.TOOL_NAME}))
+    registry = _model_registry(registry, model, agent)
     specs = registry.specs()
     history = [_system_message(settings, agent, registry=registry), Message("user", message)]
     prepared = _prepare_model_input(history, model, agent, can_delegate=bool(registry.get("delegate_to_model")))
@@ -601,38 +600,21 @@ def opening_request(server, name: str, message: str = "Hello") -> tuple[list[Mes
     return trim_history(prepared, history_window(specs, model["context_window"])), specs
 
 
-def _window_receipt(history, target):
-    """Includes a failed read so fallback can report it without repeating the lookup."""
-    results = set()
-    for message in reversed(history):
-        if message.role == "user":
-            break
-        if message.role == "tool":
-            results.add(message.tool_call_id)
-        if any(c.id in results and c.name == "ui_snapshot" and c.arguments.get("window") == target
-               for c in message.tool_calls):
-            return True
-    return False
-
-
 def _attempt(provider, name: str, model: dict[str, Any], conversation, registry, emit, gate, agent,
              hold_first_error: bool, hand_over: bool = False, turn_image: str | None = None,
-             walkthrough: bool = False, files=(), candidates=(), succeeded=None, window_target="",
-             mail_account=None, repeated_calls=None, comparison=None, calendar_writes=None,
+             walkthrough: bool = False, files=(), candidates=(), succeeded=None, repeated_calls=None,
              delegated_from=None) -> dict[str, Any] | None:
     """Run the turn on one model; return a held event, or None when the turn ended here.
 
     With ``hold_first_error``, an error before anything happened is returned instead of shown, so the
-    caller can try the next model with any initial requested read preserved. With ``hand_over``, any error, and a
+    caller can try the next model with the same conversation. With ``hand_over``, any error, and a
     ``done`` for running out of its ``HAND_OVER_STEPS``, are returned instead, so
     the caller can let the chosen model continue; the history then holds the steps taken so far."""
     selected = []
-    handoff_history_length = len(conversation.history)
     if candidates:
         registry = registry.with_tools([_delegate_tool(candidates, selected.append)])
     progressed = [False]
     held: list[dict[str, Any]] = []
-    initial_read = None
 
     def guarded(event: dict[str, Any]) -> None:
         if event["type"] == "error" and (hand_over or (hold_first_error and not progressed[0])):
@@ -644,7 +626,7 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
             event = {**event, "model": name}
         if event["type"] == "done":
             usage = event.get("usage") or {}
-            event = {**event, "model": name,
+            event = {**event, "model": name, "model_id": model.get("model", name),
                      "cost": spend.record(name, model, usage.get("input_tokens", 0), usage.get("output_tokens", 0))}
             if selected and event["stop"] == "answered" and not conversation.cancel.is_set():
                 held.append({**event, "type": "delegate", "target": selected[0]})
@@ -655,101 +637,25 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
         emit(event)
 
     local = is_private_model(model)
-    policy = agent.get("app_context", app_context.DEFAULT_POLICY)
-
-    allow_facts = app_context.shows_context(policy, local)
-    if not allow_facts:
-        registry = registry.without(frozenset({"recall"}))
-    if not local:  # photo details go only to the user's own AIs (tools/photo_search.py)
-        registry = registry.without(frozenset({photo_search.TOOL_NAME}))
-    if window_target:
-        if not app_context.shows_private_results(policy, local):
-            registry = registry.without({"ui_snapshot", "ui_get_text"})
-        elif registry.get("ui_snapshot") and not _window_receipt(conversation.history, window_target):
-            initial_read = ToolCall("call_" + secrets.token_hex(10), "ui_snapshot", {"window": window_target})
-    elif isinstance(comparison, RequestedExecutable):
-        verify = registry.get("verify_app_install")
-        if verify and verify.source == "builtin" and verify.risk == RISK_READ and verify.classify is None:
-            initial_read = ToolCall("call_" + secrets.token_hex(10), verify.name, {"name": comparison.name})
-        comparison = None
-    elif local and registry.get("list_todos"):
-        latest = next((message.text for message in reversed(conversation.history) if message.role == "user"), "")
-        rename = re.search(r"(?:^|[.!?]\s+)(?:(?:could|can|would) you\s+)?(?:please\s+)?"
-                           r"(?:rename|rneame|reanme)\s+"
-                           r"(?P<title>[^\n/]+?)\s+to\s+[^\n/]+[.!]?\Z", latest.strip(), re.I)
-        move = re.search(r"(?:^|[.!?]\s+)(?:(?:could|can|would) you\s+)?(?:please\s+)?"
-                         r"(?:move|mvoe)\s+(?P<title>[^\n/]+?)\s+(?:into|to)\s+[^\n/]+\s+"
-                         r"(?:list|lsit)(?:\s+for me)?[.!?]?\Z", latest.strip(), re.I)
-        complete = re.search(r"(?:^|[.!?]\s+)(?:(?:could|can|would) you\s+)?(?:please\s+)?"
-                             r"(?:mark|mrak)\s+(?P<title>[^\n/]+?)\s+as\s+(?:done|complete)"
-                             r"(?:\s+for me)?[.!?]?\Z", latest.strip(), re.I)
-        reopen = re.search(r"(?:^|[.!?]\s+)(?:(?:could|can|would) you\s+)?(?:please\s+)?"
-                           r"(?:reopen|roepen)\s+(?P<title>[^\n/]+?)(?:\s+for me)?[.!?]?\Z",
-                           latest.strip(), re.I) if registry.get("reopen_todo") else None
-        remove = re.search(r"(?:^|[.!?]\s+)(?:(?:could|can|would) you\s+)?(?:please\s+)?"
-                           r"(?:remove|delete)\s+(?:(?:the|teh)\s+)?(?P<title>[^\n/]+?)\s+"
-                           r"(?:task|tsak)(?:\s+for me)?[.!?]?\Z",
-                           latest.strip(), re.I) if registry.get("delete_todo") else None
-        target = ((rename or move) if registry.get("edit_todo") else None) or (
-            complete if registry.get("complete_todo") else None) or reopen or remove
-        if target and not re.match(
-                r"(?:it\b|(?:(?:the|my)\s+)?(?:file|folder|directory|desktop|window)\b)", target["title"], re.I):
-            title = target["title"].strip().strip("\"“”")
-            arguments = {"title": title, "include_done": True} if target in (reopen, remove) else {"title": title}
-            initial_read = ToolCall("call_" + secrets.token_hex(10), "list_todos", arguments)
-
+    registry = _model_registry(registry, model, agent)
+    previous_model = next((event.get("model_id") or event.get("model", "") for event in reversed(conversation.events)
+                           if event.get("type") == "done" and event.get("stop") == "answered"
+                           and event.get("origin") != "application"), "")
     request_time = datetime.now().astimezone()
 
     def prepare(history):
-        if delegated_from is not None:
-            last_user = max((i for i, message in enumerate(history) if message.role == "user"), default=0)
-            request = history[last_user].text if history else ""
-            if re.search(r"\b(?:independent check|second opinion|independent verification)\b", request, re.I):
-                reads = {call.id for message in history[:handoff_history_length] for call in message.tool_calls
-                         if call.name == "read_text_file"}
-                history = [
-                    replace(message, text="A previous file excerpt is withheld for this independent check.", echo="")
-                    if i < handoff_history_length and message.role == "tool" and message.tool_call_id in reads else
-                    replace(message, text="", echo="")
-                    if i < handoff_history_length and message.role == "assistant" else message
-                    for i, message in enumerate(history)
-                    if i >= handoff_history_length or message.role != "assistant" or message.tool_calls
-                ]
         prepared = _prepare_model_input(history, model, agent, turn_image, walkthrough, can_delegate=bool(candidates))
         if delegated_from is not None and prepared and prepared[0].role == "system":
             prepared[0] = replace(prepared[0], text=prepared[0].text +
-                                  "\nThe router already handed this turn to you as the requested second model. "
-                                  "Perform the check yourself and report what you found. No further handoff is needed.")
-        if (isinstance(comparison, RequestedPackage) and comparison.scope in ("distribution", "installed")
-                and not comparison.needs_current_match and prepared and prepared[0].role == "system"):
-            scope = "the installed package databases" if comparison.scope == "installed" else "the cached distribution repository catalog"
-            prepared[0] = replace(prepared[0], text=prepared[0].text + f"\nFor this question search_software reads only {scope}.")
-        if window_target and prepared and prepared[0].role == "system":
-            note = ("Answer from this turn's window read. If you need more detail, use the same named window. "
-                    "If its contents are unavailable, say so.")
-            prepared[0] = replace(prepared[0], text=prepared[0].text + "\n" + note)
-        return attachments.include(_with_request_time(prepared, request_time), files)
-
-    mail = registry.get("read_mail")
-    can_check_mail = (mail_account and mail and mail.source == "builtin" and mail.risk == RISK_READ
-                      and app_context.shows_private_results(policy, local) and not (files or turn_image or walkthrough))
-
-    def mail_reply_check(messages, question):
-        fact = mail_fields.followup(messages, question, account=mail_account)
-        return fact.checked_answer if fact is not None else None
-
-    read_tool = registry.get(comparison.tool_name) if comparison else None
-    if not (read_tool and read_tool.source == "builtin" and read_tool.risk == RISK_READ and read_tool.classify is None
-            and app_context.shows_private_results(policy, local)):
-        if comparison and comparison.pending:
-            comparison.finish()
-        comparison = None
+                                  f"\nYou are {json.dumps(name)}, the assistant receiving a successful handoff from "
+                                  f"{json.dumps(delegated_from)}. References in the user's request to the "
+                                  "other model or a second opinion refer to you. Complete the requested work "
+                                  "with your tools and answer directly with your findings.")
+        return attachments.include(_with_request_time(prepared, request_time, previous_model), files)
 
     run_turn(provider, conversation.history, registry, guarded, conversation.cancel, model["context_window"],
              max_steps=HAND_OVER_STEPS if hand_over else agent["max_steps"], gate=gate, redact=not local,
-             prepare=prepare, report_context=True, succeeded=succeeded, initial_read=initial_read,
-             reply_check_for=mail_reply_check if can_check_mail else None, recover_mail_lookup=bool(can_check_mail),
-             repeated_calls=repeated_calls, comparison=comparison, calendar_writes=calendar_writes)
+             prepare=prepare, report_context=True, succeeded=succeeded, repeated_calls=repeated_calls)
     return held[0] if held else None
 
 

@@ -123,9 +123,12 @@ class Answering:
 
 
 class Conversation:
+    """The parts of a chat that ``ask_stream._run_chain`` reads: history, cancel and earlier events."""
+
     def __init__(self) -> None:
         self.history = [Message("user", "hi")]
         self.cancel = threading.Event()
+        self.events: list[dict] = []  # earlier turns' events; the chain reads the last answering model from them
 
 
 class NoteTaking:

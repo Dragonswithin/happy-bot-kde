@@ -35,7 +35,6 @@ closed or were retitled as a result (a Save dialog, for example).
 
 from __future__ import annotations
 
-from dataclasses import replace
 import re
 import time
 from typing import Any
@@ -43,7 +42,7 @@ from typing import Any
 from .. import accessibility, input_portal, kwin_bridge
 from ..shell_risk import classify_command
 from . import windows
-from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolRegistry, object_schema
+from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
 
 MAX_LISTED = 150
 MAX_QUERY_MATCHES = 60
@@ -58,82 +57,6 @@ TERMINAL_APPLICATIONS = ("konsole", "yakuake", "kwi", "kitty", "alacritty", "foo
 _TERMINAL_APP = re.compile(r"(^|[./_-])(" + "|".join(map(re.escape, TERMINAL_APPLICATIONS)) + r")($|[./_-])")
 FOCUS_SETTLE_SECONDS = 0.25
 PRESS_SETTLE_SECONDS = 0.6
-
-
-_QUOTED = re.compile(r'''"([^"\n]+)"|“([^”\n]+)”|‘([^’\n]+)’|(?<!\w)'([^'\n]+)'(?!\w)''')
-# Match the whole request. Extra instructions, past/future tense and questions about
-# documentation belong to the normal assistant; they do not authorize an automatic read.
-_FIELD = r"(?:status(?: message)?|stage|phase|step|progress|percentage|value|error(?: message)?|warning|message|text|contents?)"
-_READ_REQUESTS = tuple(re.compile(shape, re.I) for shape in (
-    rf"(?:what|which) {_FIELD} has (.+?) reached",
-    rf"(?:what|which) {_FIELD} is (.+?) (?:at|in|on)",
-    r"what does (.+?) (?:say|show|display)",
-    r"(?:what|waht|which) (?:(?:date|time|number|file|input) )?format does (.+?) (?:expect|require|accept)",
-    r"what is (.+?) (?:saying|showing|displaying)",
-    rf"what(?: is|['’]s) (?:the )?{_FIELD} (?:of|in|on|from) (.+?)",
-    rf"what(?: is|['’]s) (.+?)['’]s {_FIELD}",
-    r"what(?: is|['’]s) (?:shown |displayed |written )?in (.+?)",
-    rf"(?:read|check|inspect|show me|tell me) (?:the )?{_FIELD} (?:in|of|on|from) (.+?)",
-    r"(?:read|inspect) (.+?)",
-))
-_WINDOW_TITLE = re.compile(r"(?:(?:my|the|our) +)?(?:(.+?) +(?:window|dialog)|(?:window|dialog)"
-                           r"(?: +(?:called|named|titled))? +(.+))", re.I)
-
-
-def named_read_target(message: str) -> str:
-    """Extract the title only from an explicit, present-tense request about a single named window."""
-    text = message.strip().rstrip(".?!").strip()
-    if not text.isprintable() or len(text) > 300:
-        return ""
-    text = re.sub(r"^(?:i (?:could use|need|would like) your help(?: here| with this)?|"
-                  r"here['’]s what i['’]d like help with)\. +", "", text, flags=re.I)
-    text = re.sub(r"^(?:please +)?(?:(?:can|could|would) you +)?(?:tell me +(?=what|which))?", "", text, flags=re.I)
-    for pattern in _READ_REQUESTS:
-        read = pattern.fullmatch(text)
-        if read:
-            break
-    if not read or not (subject := _WINDOW_TITLE.fullmatch(read[1])):
-        return ""
-    title = subject[1] or subject[2]
-    if quoted := _QUOTED.fullmatch(title):
-        title = next(group for group in quoted.groups() if group is not None).strip()
-    else:
-        # Unquoted titles precede the noun. Avoid indefinite/generic targets, compound
-        # requests, and treating another piece of an instruction as somebody's title.
-        if (not subject[1] or not re.fullmatch(r"[\w][\w ’'.&-]{0,79}", title)
-                or re.search(r"\b(?:a|an|any|my|the|our|your|this|that|other|another|and|or|then|"
-                             r"current|active|focused|foreground|selected|visible|open|modal|window|dialog|"
-                             r"in|from|on|change|delete|close|click|press|read|inspect|check|show)\b", title, re.I)):
-            return ""
-    # "current" is KWin's selector for whichever application has focus, even in quotes.
-    return title if 0 < len(title) <= 100 and title.casefold() != "current" else ""
-
-
-def scoped_window_reads(registry: ToolRegistry, title: str) -> ToolRegistry:
-    """Offer only the reads for this question. Preserve the underlying private tools and permission policy."""
-    tools = []
-    for name in ("ask_user", "suggest_next", "ui_snapshot", "ui_get_text"):
-        tool = registry.get(name)
-        if not tool or tool.source != "builtin" or tool.risk != RISK_READ or tool.classify is not None:
-            continue
-        if name in ("ask_user", "suggest_next"):
-            tools.append(tool)
-            continue
-        if not tool.private:
-            continue
-
-        def check(args, previous=tool.precheck):
-            if args.get("window") != title:
-                raise ToolFailure(f'This request is about "{title}". Use that title as the window selector.')
-            if previous:
-                previous(args)
-
-        props = {**tool.parameters["properties"], "window": {"type": "string", "enum": [title]}}
-        required = list(dict.fromkeys([*tool.parameters["required"], "window"]))
-        params = {**tool.parameters, "properties": props, "required": required}
-        tools.append(replace(tool, parameters=params, precheck=check,
-                             summarize=lambda args: f'Read the interface in "{title}"'))
-    return ToolRegistry(tools)
 
 
 def _target(arguments: dict[str, Any], *, inspect=False) -> dict[str, Any]:
@@ -351,11 +274,15 @@ def gui_tools() -> list[Tool]:
              object_schema({"element": element, "window": window}, ["element"]), RISK_READ, ui_get_text,
              private=True, allow_repeated_calls=True),
         Tool("press_keys", "Press keys in a window, as on the keyboard: a shortcut such as 'ctrl+s', or 'Return', "
-             "'Tab', 'Escape', 'alt+F4'. Several are pressed in order.",
-             object_schema({"keys": {"type": "array", "items": {"type": "string"}}, "window": window}, ["keys"]),
+             "'Tab', 'Escape', 'alt+F4'. The receipt confirms key delivery. Verify any claimed app outcome separately.",
+             object_schema({"keys": {"type": "array", "items": {"type": "string"},
+                                     "description": "Each item is pressed and released before the next. Send Ctrl+S "
+                                                    "as one item ['ctrl+s']. Use separate items for successive shortcuts."},
+                            "window": window}, ["keys"]),
              RISK_CHANGE, press_keys, classify=classify_keys, summarize=lambda a: f"Press keys {a.get('keys', '')}"),
         Tool("type_text", "Type text at the cursor of an existing window. Pass the requested window title and "
-             "call this directly; it brings the target into focus. Prefer ui_set_text for a named field.",
+             "call this directly; it brings the target into focus. Successful delivery completes an insertion. "
+             "Preserve surrounding text. Prefer ui_set_text when asked to replace a named field.",
              object_schema({"text": {"type": "string"}, "window": window}, ["text"]), RISK_CHANGE, type_text,
              classify=classify_type, summarize=lambda a: f"Type {len(str(a.get('text', '')))} characters"),
     ]

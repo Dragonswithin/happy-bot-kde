@@ -68,15 +68,6 @@ LANGUAGES = {"en": "English", "de": "German", "fr": "French", "es": "Spanish", "
              "ko": "Korean", "ar": "Arabic", "hi": "Hindi"}
 _THINK_TAG = re.compile(r"<(/?)think\s*>", re.I)
 _FENCE = re.compile(r"\A```[\w-]*\n(.*)\n```\Z", re.S)
-_SPELLING_REQUEST = re.compile(
-    r"(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:(?:fix|correct|check)\s+)?"
-    r"(?:(?:all|any|my|the|these)\s+)*(?:spel{1,2}ing(?: (?:mistakes?|errors?))?|typos?|spell[- ]?check)"
-    r"(?: here| (?:in|of) (?:this|the|my|that|selected) (?:note|text|selection|message|paragraph|sentence))?"
-    r"(?:[ ,]+(?:and )?(?:keep|preserve) (?:my |the |its |all )?(?:line breaks|formatting|punctuation))?[.!?]*",
-    re.I)
-_WORD = re.compile(r"\w+(?:[-’']\w+)*")
-
-
 class RewriteError(RuntimeError):
     """No rewrite: no AI may see the text, or none answered. The message says what to do."""
 
@@ -154,16 +145,6 @@ def _keep_sentence_ending(source: str, result: str) -> str:
     return result
 
 
-def _spelling_layout(source: str, result: str) -> str:
-    """Put the corrected words back in the selection, retaining its separators when words align."""
-    corrected = _WORD.findall(result)
-    if len(corrected) == len(_WORD.findall(source)):
-        words = iter(corrected)
-        return _WORD.sub(lambda _: next(words), source)
-    # A correction can split or join words. Keep that edit and an omitted sentence ending.
-    return _keep_sentence_ending(source, result)
-
-
 def _translation(reply: str) -> str:
     """The translation from a "translate" reply (its language on the first line, then the text)."""
     first, _, rest = reply.partition("\n")
@@ -215,9 +196,7 @@ def rewrite(settings: dict[str, Any], text: str, style: str, instruction: str = 
         if style == "translate" and not instruction:
             result = _translation(result)
         if result:
-            if _SPELLING_REQUEST.fullmatch(" ".join(instruction.split())):
-                result = _spelling_layout(text, result)
-            elif style == "fix" and not instruction:
+            if style == "fix" and not instruction:
                 result = _keep_sentence_ending(text, result)
             return {"text": before + result + after if replaces else result, "model": name, "replaces": replaces}
         problems.append(f"{name}: the answer was empty")

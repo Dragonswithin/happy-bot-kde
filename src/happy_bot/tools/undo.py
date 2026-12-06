@@ -147,7 +147,7 @@ def _undo_setting(data: dict[str, Any]) -> str:
 
 
 def _undo_clipboard(data: dict[str, Any]) -> str:
-    _run(["qdbus6", "org.kde.klipper", "/klipper", "org.kde.klipper.klipper.setClipboardContents", data["text"]])
+    system.write_clipboard(data["text"])
     return "Put the previous clipboard contents back."
 
 

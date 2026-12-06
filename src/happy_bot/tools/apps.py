@@ -106,7 +106,7 @@ def list_applications(arguments: dict[str, Any]) -> str:
     if len(matches) > MAX_LISTED:
         lines.append(f"[{len(matches) - MAX_LISTED} more; give a query to narrow down]")
     lines.append("These are desktop launchers. To check availability, use search_software with the application's "
-                 "name. For its installed version or removal command, use its name or launcher ID with installed_only=true.")
+                 "name. Use installed_only=true for its installed version or operation=remove for its removal command.")
     return "\n".join(lines)
 
 
@@ -180,8 +180,8 @@ def app_tools(terminal: str = "") -> list[Tool]:
     """The application tools; ``terminal`` is the user's ``agent.terminal`` setting ("" for automatic)."""
     return [
         Tool("list_applications", "Find launchable applications by their desktop menu entries. To check package "
-             "availability and installed copies, use search_software. For a local inventory or removal, "
-             "use search_software with installed_only=true.",
+             "availability and installed copies, use search_software. For local inventory, "
+             "use search_software with installed_only=true. For removal commands, use operation=remove.",
              object_schema({"query": {"type": "string"}}), RISK_READ, list_applications),
         Tool("launch_application", "Start an installed application by name when the user asks to open or launch it. "
              "For questions about which app is installed or what it does, use list_applications.",

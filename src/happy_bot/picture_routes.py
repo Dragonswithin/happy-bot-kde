@@ -64,7 +64,8 @@ class MakeJob:
     """The start screen's picture, made in the background: ``{"state": "idle"|"working"|"done"|"failed",
     "step", "pictures", "error", "prompt", "description", "session"}``. A new picture's words are first written
     out as a full description (pictures.py ``describe``; ``step`` "describing", then "drawing"), unless
-    ``as_written`` (the user edited the description shown); a change to a picture is sent as typed. The
+    ``as_written`` (the user edited the description shown); a change to a picture is sent as typed. Whether
+    the words ask for lettering is asked of the user's private AI each time (``wants_lettering``). The
     result is added to the picture session ``session`` (a new one when "", picture_sessions.py)."""
 
     def __init__(self) -> None:
@@ -91,9 +92,11 @@ class MakeJob:
             base = {"prompt": prompt, "session": session, "description": ""}
             try:
                 description = prompt.strip() if edit or as_written else pictures.describe(settings, prompt)
+                # The person's own words say whether they want lettering, whoever wrote the description.
+                lettering = pictures.wants_lettering(settings, prompt)
                 with self.lock:
                     self.state.update(step="drawing", description=description)
-                made = pictures.generate(settings, description, size, edit, ask_model=True)
+                made = pictures.generate(settings, description, size, edit, ask_model=True, lettering=lettering)
                 kept = picture_sessions.add(session, prompt, made)
                 result = {**base, "state": "done", "pictures": made, "error": "", "description": description,
                           "session": kept["id"]}

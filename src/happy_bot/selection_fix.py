@@ -28,8 +28,6 @@ holds the new text to paste by hand. ``replace`` blocks for about a second.
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 import threading
 import time
 
@@ -78,25 +76,14 @@ class ReplaceError(RuntimeError):
     """The text was not put back; the message says why and what to do."""
 
 
-def _clipboard_text() -> str | None:
-    if not shutil.which("wl-paste"):
-        return None
-    try:
-        done = subprocess.run(["wl-paste", "--no-newline", "--type", "text/plain"], capture_output=True,
-                              timeout=3)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
+_clipboard_text = desktop_context.wayland_clipboard_text
 
 
 def _set_clipboard(text: str) -> None:
-    if not shutil.which("wl-copy"):
-        raise ReplaceError("wl-copy (from wl-clipboard) is needed to put the text back")
     try:
-        subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8"], input=text.encode("utf-8"),
-                       timeout=5, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise ReplaceError(f"the clipboard could not be set ({error})") from error
+        desktop_context.set_wayland_clipboard(text)
+    except RuntimeError as error:
+        raise ReplaceError(str(error)) from error
 
 
 def replace(window_id: str, text: str) -> str:

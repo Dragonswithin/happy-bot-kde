@@ -105,6 +105,32 @@ class AppearanceTests(unittest.TestCase):
     def setUp(self) -> None:
         clear_journal()
 
+    def test_icon_theme_display_name_resolves_to_its_installed_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for ident, metadata in (("paper-birch", "Name=PaperBirch\nDirectories=16/apps"),
+                                    ("cursor-only", "Name=Cursor")):
+                folder = root / "icons" / ident
+                folder.mkdir(parents=True)
+                (folder / "index.theme").write_text("[Icon Theme]\n" + metadata)
+            env = {"HOME": directory, "XDG_DATA_HOME": directory, "XDG_DATA_DIRS": directory}
+            with mock.patch.dict(os.environ, env), mock.patch.object(appearance, "run_command",
+                    return_value={"stdout": "paper-birch"}), mock.patch.object(
+                    appearance, "ICON_CHANGER_PATHS", (str(root),)), mock.patch.object(appearance, "run_checked") as run:
+                self.assertEqual(appearance.list_themes({"kind": "icons"}), "Icon themes: PaperBirch (current)")
+                appearance.set_theme({"kind": "icons", "name": "PaperBirch"})
+                run.assert_called_once_with([str(root), "paper-birch"])
+
+    def test_cursor_only_lookup_reads_description_from_selected_theme_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "contrast"
+            root.mkdir()
+            (root / "index.theme").write_text("[Icon Theme]\nComment=High contrast pointers\n")
+            with mock.patch.dict(os.environ, {"XCURSOR_PATH": folder}), mock.patch.object(
+                    appearance, "_themes", return_value=([("Contrast", "contrast")], "contrast")) as read:
+                self.assertIn("Contrast: High contrast pointers", appearance.list_themes({"kind": "cursor"}))
+                read.assert_called_once_with("cursor")
+
     def test_theme_lists_are_read_and_switching_is_undoable(self) -> None:
         recorder = Recorder({"plasma-apply-cursortheme --list-themes": self.CURSORS,
                              "plasma-apply-desktoptheme --list-themes": " * default (current theme for this Plasma session)\n * breeze-dark\n"})

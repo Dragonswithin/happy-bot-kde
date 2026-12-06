@@ -57,13 +57,12 @@ class EndsTurnTests(unittest.TestCase):
         prior = Message("assistant", "", (ToolCall("choose", "ask_user", args),))
         legacy = f"Asked the user: {question}\nButtons: {' | '.join(labels)}\nStop now: await the next message."
         shown = Message("tool", legacy, tool_call_id="choose")
-        for reply, marker in (("Ask which one I want to inspect and let me select it with a button.", "own words"),
-                              ("Check calendar", "matches one of these buttons"),
-                              ("The second one", "own words")):
+        for reply in ("Ask which one I want to inspect and let me select it with a button.",
+                      "Check calendar", "The second one"):
             history = [first, prior, shown, Message("user", reply)]
             view = _prepare_model_input(history, {"base_url": "http://127.0.0.1"}, {})
             self.assertEqual([view[0].text, view[-1].text], [first.text, reply])
-            self.assertIn(marker, view[-2].text)
+            self.assertIn("The user has now replied", view[-2].text)
             self.assertNotIn("Stop now", view[-2].text)
             self.assertEqual(choices.choices_card(view[-2].text)["choices"], labels)
             self.assertEqual(history[-2].text, legacy)

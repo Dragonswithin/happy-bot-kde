@@ -15,6 +15,9 @@ Risk: listing is ``read``; mounting, unmounting, powering off a drive,
 choosing the default printer, cancelling a print job and switching a VPN
 are ``change`` (nothing on a drive is deleted, and the file manager does the
 same without asking).
+
+``list_drives`` reports each drive's connection (``lsblk``'s transport, such as usb or nvme) beside whether
+it is removable. Waiting print jobs come from ``lpstat -l -o`` with the job ID, owner and size labelled.
 """
 
 from __future__ import annotations
@@ -55,7 +58,7 @@ def list_drives(arguments: dict[str, Any]) -> str:
             continue
         mounts = [point for point in device.get("mountpoints") or [] if point]
         lines.append(f"{device['path']}  {device.get('label') or ''}  {device.get('size')}  "
-                     f"{'removable' if device['removable'] else 'internal'}  "
+                     f"{'removable' if device['removable'] else 'internal'}  transport: {device.get('tran') or 'unknown'}  "
                      + (f"mounted at {', '.join(mounts)}" if mounts else ("not mounted" if device.get("fstype") else "")))
     return "\n".join(lines) or "No drives found."
 
@@ -110,8 +113,17 @@ def printers(arguments: dict[str, Any]) -> str:
     text = (listing["stdout"] + listing["stderr"]).strip()
     if "No destinations added" in text or not text:
         return "No printers are set up. They are added in System Settings, Printers."
-    jobs = run_command(["lpstat", "-o"], timeout=10)["stdout"].strip()
-    return text + ("\nPrint jobs waiting:\n" + jobs if jobs else "\nNo print jobs are waiting.")
+    queue = run_command(["lpstat", "-l", "-o"], timeout=10)
+    if not queue["ok"]:
+        return text + "\nCould not read waiting print jobs: " + (queue["stderr"].strip() or "lpstat failed.")
+    jobs = queue["stdout"].strip()
+    if not jobs:
+        return text + "\nNo print jobs are waiting."
+    # Label the stable lpstat columns and leave localized dates and detail lines intact.
+    jobs = re.sub(r"^(\S+-\d+)[ \t]+(\S+)[ \t]+(\d+)\b(.*)$",
+                  r"Job ID: \1 | Owner: \2 | Size: \3 bytes\4", jobs, flags=re.M)
+    jobs = re.sub(r"^(\S+-\d+)(?=\s|$)", r"Job ID: \1", jobs, flags=re.M)
+    return text + "\nPrint jobs waiting:\n" + jobs
 
 
 def printer_action(arguments: dict[str, Any]) -> str:
@@ -244,7 +256,7 @@ def device_tools(read_health: Callable[[], dict[str, Any]] | None = None) -> lis
         return temperatures(arguments)
 
     return [
-        Tool("list_drives", "Drives and partitions: size, label, removable or internal, where they are mounted.",
+        Tool("list_drives", "Drives and partitions: size, label, connection transport (such as USB), removability and mount points.",
              object_schema(), RISK_READ, list_drives, summarize=lambda a: "List drives"),
         Tool("drive_action", "Mount, unmount or safely eject a removable drive (USB stick, external disk).",
              object_schema({"action": {"type": "string", "enum": ["mount", "unmount", "eject"]},

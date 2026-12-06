@@ -8,6 +8,7 @@ refuses, and that stopping a program is classed as needing approval.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -25,7 +26,6 @@ import isolation  # noqa: E402,F401  (must come before the package: private runt
 
 from happy_bot.permissions import ApprovalBroker, PermissionGate  # noqa: E402
 from happy_bot.tools import apps, developer, installed_software, screen, shell, software  # noqa: E402
-from happy_bot.tools.git_request import RequestedDiff  # noqa: E402
 from happy_bot.tools.registry import AssessedArguments, RISK_DANGER, ToolFailure, ToolRegistry  # noqa: E402
 
 
@@ -33,14 +33,36 @@ def result(stdout: str = "", ok: bool = True) -> dict:
     return {"ok": ok, "stdout": stdout, "stderr": "", "returncode": 0 if ok else 1}
 
 
+class FirmwareUpdateTests(unittest.TestCase):
+    def query(self, reply):
+        with mock.patch.object(software.shutil, "which", return_value="fwupdmgr"), \
+                mock.patch.object(software, "run_command", return_value=reply):
+            return software.firmware_updates({})
+
+    def test_versions_and_power_requirement_belong_to_the_named_device(self):
+        devices = [{"Name": "Display 8", "Version": "1", "Releases": [{"Version": "2"}],
+                    "Flags": ["require-ac"]},
+                   {"Name": "Adapter", "Releases": [{"Version": "3"}, {"Version": "2"}]}]
+        display, adapter = self.query(result(json.dumps({"Devices": devices}))).split("\n\n")
+        self.assertEqual(display.splitlines(), ["Device name: Display 8", "Installed version: 1",
+                                               "Available firmware: 2", "Requires external AC power."])
+        self.assertEqual(adapter.splitlines(), ["Device name: Adapter", "Installed version: unknown",
+                                               "Available firmware: 3, 2"])
+
+    def test_distinguishes_no_updates_from_failed_check(self):
+        self.assertIn("No firmware updates", self.query(result('{"Devices": []}')))
+        self.assertIn("Could not", self.query(result("{}")))
+        self.assertIn("Could not", self.query(result(ok=False)))
+
+
 class UpdateCheckTests(unittest.TestCase):
-    def check(self, replies: dict[str, dict], reboot: str = "", programs=("checkupdates", "yay", "flatpak")) -> str:
+    def check(self, replies: dict[str, dict], reboot: str = "", programs=("checkupdates", "yay", "flatpak"), **args) -> str:
         def fake_run(command, timeout=5.0):
             return replies[command[0]]
         with mock.patch.object(software.shutil, "which", side_effect=lambda name: name if name in programs else None), \
                 mock.patch.object(software, "run_command", side_effect=fake_run), \
                 mock.patch("happy_bot.tools.shell.pending_reboot", return_value=reboot):
-            return software.check_updates({})
+            return software.check_updates(args)
 
     @staticmethod
     def reply(code: int, stdout: str = "") -> dict:
@@ -48,7 +70,7 @@ class UpdateCheckTests(unittest.TestCase):
 
     def test_waiting_updates_are_listed_with_one_command_and_a_kernel_restart_note(self) -> None:
         text = self.check({"checkupdates": self.reply(0, "linux 6.1-1 -> 6.2-1\nfirefox 1 -> 2\n"),
-                           "yay": self.reply(1), "flatpak": self.reply(0, "org.kde.kate\t24.1\n")})
+                           "yay": self.reply(1), "flatpak": self.reply(0, "org.kde.kate\t24.1\n")}, include_update_command=True)
         self.assertTrue(text.startswith("3 updates waiting: 2 from distribution, 1 from Flatpak"))
         self.assertIn("a restart will be needed afterwards", text)
         self.assertIn("yay -Syu && flatpak update -y", text)
@@ -61,8 +83,23 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertIn("A restart is already needed", text)
         self.assertNotIn("To update everything", text)
 
+    def test_flatpak_inventory_queries_only_flatpak_and_returns_no_install_command(self):
+        result = self.check({"flatpak": self.reply(0, "org.kde.krita 5.4")}, source="Flatpak")
+        self.assertIn("org.kde.krita 5.4", result)
+        self.assertNotIn("flatpak update -y", result)
+        self.assertIn("Could not check: Flatpak", self.check({}, programs=(), source="Flatpak"))
+
     def test_without_the_programs_it_points_to_discover(self) -> None:
         self.assertIn("plasma-discover --mode update", self.check({}, programs=()))
+
+    def test_the_aur_is_a_source_only_on_arch_based_systems(self) -> None:
+        # With only Flatpak, the distribution's updates cannot be read here, and the AUR does not exist.
+        elsewhere = self.check({"flatpak": self.reply(0, "org.kde.kate\t24.1\n")}, programs=("flatpak",))
+        self.assertIn("Could not check: distribution (", elsewhere)
+        self.assertNotIn("AUR", elsewhere)
+        # On an Arch-based system without yay, the AUR really was not checked.
+        arch = self.check({"checkupdates": self.reply(2), "flatpak": self.reply(0)}, programs=("checkupdates", "flatpak"))
+        self.assertIn("Could not check: AUR", arch)
 
 
 class SoftwareTests(unittest.TestCase):
@@ -81,6 +118,7 @@ class SoftwareTests(unittest.TestCase):
                 mock.patch.object(software, "run_command", side_effect=lambda command, timeout=60: result(
                     "" if command[:2] == ["flatpak", "list"] else outputs[command[0]])):
             text = software.search_software({"query": "firefox"})
+        self.assertNotRegex(text, r"run_in_terminal|shelly install|Install command")
         self.assertNotIn("[installed]", text)
         self.assertIn("No matching installed package", text)
         self.assertIn("firefox 140.0-1 [extra] - Fast browser", text)
@@ -101,13 +139,13 @@ class SoftwareTests(unittest.TestCase):
         with mock.patch.object(software.shutil, "which", return_value="/usr/bin/x"), \
                 mock.patch.object(software, "run_command", side_effect=run):
             text = software.search_software({"query": "minecraft"})
-        self.assertTrue(text.startswith("Already installed (start it or say so; do not offer to install it again): "
+        self.assertTrue(text.startswith("Already installed: "
                                         "prismlauncher, shard, org.prismlauncher.PrismLauncher\n"), text)
         self.assertIn("prismlauncher 11.1.1-1.1 [cachyos-extra-znver4] [installed] - Minecraft launcher", text)
         self.assertIn("modrinth-app 0.23.5-1 [extra] - Another launcher", text)
         self.assertIn("shard 0.1.28-1 [installed] - A launcher (CLI)", text)
         self.assertIn("Prism Launcher [org.prismlauncher.PrismLauncher] from flathub [installed]", text)
-        self.assertTrue(text.endswith(software.SHELLY_INSTALLS))  # "which" finds every program here, Shelly too
+        self.assertNotIn(software.SHELLY_INSTALLS, text)  # "which" finds every program here, Shelly too
 
     def test_empty_aur_and_flatpak_catalogues_are_distinct_from_failed_queries(self):
         empty = result("")
@@ -146,7 +184,7 @@ class SoftwareTests(unittest.TestCase):
             with self.subTest(programs=programs, uid=uid), mock.patch.object(software.os, "geteuid", return_value=uid), \
                     mock.patch.object(software.shutil, "which", side_effect=lambda name: name if name in programs else None), \
                     mock.patch.object(software, "run_command", return_value=result(matches)) as commands:
-                answer = software.search_software({"query": "orbit"})
+                answer = software.search_software({"query": "orbit", "operation": "install"})
                 commands.assert_called_once_with(["pacman", "-Ss", "orbit"], timeout=60)
                 hints = [line.split(": ", 1)[1] for line in answer.splitlines() if "Install command for " in line]
                 if expected:
@@ -182,7 +220,7 @@ class SoftwareTests(unittest.TestCase):
 
 
 class InstalledPackageTests(unittest.TestCase):
-    def lookup(self, query, responses, programs, applications=(), *, local=True):
+    def lookup(self, query, responses, programs, applications=(), *, local=True, operation="inspect"):
         calls = []
         def run(command, timeout):
             calls.append(command)
@@ -193,7 +231,7 @@ class InstalledPackageTests(unittest.TestCase):
                 mock.patch.object(installed_software, "installed_applications", return_value=applications), \
                 mock.patch.object(installed_software, "run_command", side_effect=run), \
                 mock.patch.object(software, "run_command", side_effect=run):
-            text = software.search_software({"query": query, "installed_only": local})
+            text = software.search_software({"query": query, "installed_only": local, "operation": operation})
         return text, calls
 
     @staticmethod
@@ -206,7 +244,7 @@ class InstalledPackageTests(unittest.TestCase):
         app = self.launcher()
         for programs, command in (({"pacman", "sudo"}, "sudo pacman -R blue-toolkit"),
                                   ({"pacman", "sudo", "shelly"}, "shelly remove standard blue-toolkit")):
-            answer, calls = self.lookup(app["id"], records, programs, [app])
+            answer, calls = self.lookup(app["id"], records, programs, [app], local=False, operation="remove")
             self.assertIn("blue-toolkit 1.2 [pacman]", answer)
             self.assertIn("Remove via run_in_terminal: " + command, answer)
             self.assertEqual(calls, [["pacman", "-Q"], ["pacman", "-Qqo", "--", app["path"]]])
@@ -223,7 +261,7 @@ class InstalledPackageTests(unittest.TestCase):
         answer, _ = self.lookup("orbit", {("pacman", "-Q"): "orbit 1.0\n", ("pacman", "-Ss"): ""},
                                 {"pacman", "sudo"}, local=False)
         self.assertIn("orbit 1.0 [pacman]", answer)
-        self.assertIn("Remove via run_in_terminal: sudo pacman -R orbit", answer)
+        self.assertNotIn("Remove via", answer)
 
     def test_installed_only_marks_availability_unknown_without_checking_any_repository(self):
         report, calls = self.lookup("ember-studio", {("pacman", "-Q"): "tide-clock 3.0\n"}, {"pacman"})
@@ -313,7 +351,7 @@ class InstalledPackageTests(unittest.TestCase):
         self.assertEqual(gate.check("find", "search_software", query, *registry.assess("search_software", query)),
                          (True, ""))
         answer, calls = self.lookup("orbit", {("pacman", "-Q"): "", ("pacman", "-Ss"): "main/orbit 2\n  Editor\n"},
-                                    {"pacman", "sudo"}, local=False)
+                                    {"pacman", "sudo"}, local=False, operation="install")
         self.assertEqual(calls, [["pacman", "-Q"], ["pacman", "-Ss", "orbit"]])
         self.assertEqual(events, [])
         self.assertEqual(registry.assess("search_software", query)[0], "read")
@@ -338,14 +376,14 @@ class InstalledPackageTests(unittest.TestCase):
                    "com.example.Orbit\tOrbit\t1.9\tlab\tcom.example.Orbit/x86_64/beta\t\n")
         native = {"flatpak", "pacman", "sudo"}
         records = {("flatpak", "list"): entries, ("pacman", "-Q"): "orbit 4.0"}
-        answer, calls = self.lookup("orbit", records, native)
+        answer, calls = self.lookup("orbit", records, native, operation="remove")
         self.assertIn("several fit", answer)
         for option, branch in (("--user", "stable"), ("--system", "stable"), ("--installation=lab", "beta")):
             self.assertIn(f"flatpak uninstall {option} app/com.example.Orbit/x86_64/{branch}", answer)
         self.assertIn("sudo pacman -R orbit", answer)
         self.assertNotIn("uninstall orbit", answer)
         self.assertEqual({cmd[1] for cmd in calls}, {"-Q", "list"})
-        shelly, _ = self.lookup("orbit", records, native | {"shelly"})
+        shelly, _ = self.lookup("orbit", records, native | {"shelly"}, operation="remove")
         self.assertIn("shelly remove flatpak com.example.Orbit --user", shelly)
         self.assertIn("shelly remove flatpak com.example.Orbit --system", shelly)
         self.assertIn("Shelly cannot select this exact installation", shelly)
@@ -364,7 +402,7 @@ class InstalledPackageTests(unittest.TestCase):
         ]
         for tools, records, correct in scenarios:
             with self.subTest(correct=correct):
-                answer, _ = self.lookup(app["name"], records, tools, [app])
+                answer, _ = self.lookup(app["name"], records, tools, [app], operation="remove")
                 self.assertIn(f"Remove via run_in_terminal: {correct}", answer)
                 self.assertNotIn("blue-old", answer)
                 self.assertNotIn("pacman", answer)
@@ -379,14 +417,14 @@ class InstalledPackageTests(unittest.TestCase):
 
     def test_parallel_installed_versions_do_not_offer_one_command_removing_both(self):
         answer, _ = self.lookup("kernel", {("rpm", "-qa"): "kernel.x86_64\t3.1\nkernel.x86_64\t3.2\n"},
-                                {"rpm", "dnf", "sudo"})
+                                {"rpm", "dnf", "sudo"}, operation="remove")
         self.assertIn("3.1 [rpm]", answer)
         self.assertIn("3.2 [rpm]", answer)
         self.assertIn("Select an exact version", answer)
         self.assertNotIn("Remove via", answer)
 
     def test_only_a_related_package_name_requires_disambiguation_even_if_it_is_the_only_hit(self):
-        answer, _ = self.lookup("orbit", {("pacman", "-Q"): "liborbit-compat 1.2\n"}, {"pacman", "sudo"})
+        answer, _ = self.lookup("orbit", {("pacman", "-Q"): "liborbit-compat 1.2\n"}, {"pacman", "sudo"}, operation="remove")
         self.assertIn("Only related names matched", answer)
         self.assertIn("Confirm the exact package with the user", answer)
 
@@ -527,33 +565,6 @@ class GitSummaryTests(unittest.TestCase):
         self.assertEqual(patch.user_text, "Compared settings.conf.\nStaged: no changes · Unstaged: no changes")
         self.assertIn("No staged changes to tracked files.", patch.model_text)
 
-    def test_requested_patches_follow_the_selected_subdirectory_and_keep_the_original_filename(self):
-        lights = self.root / "venue"
-        lights.mkdir()
-        name = "stgaed dimmer.cfg"
-        question = f"In `{name}`, show the stgaed and unstaegd changes."
-        request = RequestedDiff.from_question(question, str(lights))
-        args = AssessedArguments(repository=str(lights))
-        developer.git_summary(args)
-        request.observe("git_summary", args, True)
-        expected = {"repository": str(lights), "file": f"venue/{name}", "scope": "both"}
-        self.assertEqual(request.pending, expected)
-        first = AssessedArguments(**{**expected, "scope": "staged"})
-        developer.git_diff(first)
-        request.observe("git_diff", first, True)
-        self.assertEqual(request.pending, {**expected, "scope": "unstaged"})
-        same = RequestedDiff.from_question(question, str(self.root))
-        same.observe("git_summary", args, True)
-        self.assertIsNone(same.pending)  # The status belongs to a different chosen directory.
-        project = RequestedDiff.from_question("Show staged and unstaged settings.", str(self.root))
-        narrow = AssessedArguments(repository=str(self.root), file="settings.conf", scope="staged")
-        developer.git_diff(narrow)
-        project.observe("git_diff", narrow, True)
-        self.assertEqual(project.pending, {"repository": str(self.root), "scope": "both"})
-        for prompt in ("Which staged and unstaged changes are in another branch?",
-                       "Compare staged and unstaged changes in `../desk.cfg`.",
-                       "Show staged and unstaged changes and commit them."):
-            self.assertIsNone(RequestedDiff.from_question(prompt, str(lights)), prompt)
 
     def test_one_sided_and_untracked_changes_keep_their_columns_and_path_spaces(self):
         self.settings.write_text("color=tan\n")

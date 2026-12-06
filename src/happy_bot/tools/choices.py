@@ -91,14 +91,7 @@ def history_with_choice_reply(history: list[Message]) -> list[Message]:
     card = choices_card(prior.text)
     if not card:
         return history
-    reply = history[user].text.strip().casefold()
-    if any(label.casefold() == reply for label in card["choices"]):
-        note = "The following user reply matches one of these buttons."
-    else:
-        note = ("The user replied in their own words. Follow that reply and look back at earlier user "
-                "messages for the items it refers to. These buttons were the assistant's proposals. "
-                "If the user asks for a new choice among earlier items, use those items as the new button "
-                "labels. Reuse these labels only if the user refers to this card or its choices.")
+    note = "The user has now replied to this card. Interpret their reply in the conversation context."
     # Preserve the question and displayed labels (e.g. for "the second one"). The card's old wait
     # instruction no longer applies. Keep this annotation out of the saved transcript and the panel.
     text = "\n".join([*prior.text.splitlines()[:2], note])
@@ -109,7 +102,8 @@ def choice_tools() -> list[Tool]:
     texts = {"type": "array", "items": {"type": "string"}}
     return [
         Tool("ask_user", "Show a short question with 2-4 answer buttons when the user wants to choose or you need "
-             "clarification to act. Check discoverable facts yourself. For a choice among items the user named "
+             "clarification to act. Use suggest_next when the user asks for ideas about what to do next. "
+             "Check discoverable facts yourself. For a choice among items the user named "
              "in this or an earlier message, make one button per named item and keep the requested action in "
              "the question. Avoid substituting generic actions or repeating an earlier card for a different "
              "question. Ends your turn until the user replies.",
@@ -118,7 +112,7 @@ def choice_tools() -> list[Tool]:
                                         "For named alternatives, use one button per alternative."}},
                            ["question", "choices"]),
              RISK_READ, ask_user, summarize=lambda a: "Ask you a question", card=choices_card, ends_turn=True),
-        Tool("suggest_next", "After answering, offer 1-3 likely next requests as buttons (for example \"Install "
+        Tool("suggest_next", "Show 1-3 clickable next steps when the user asks for suggestions or after answering (for example \"Install "
              "it\", \"Open it\"), each a short request in the user's words. Only when there is a clear next step. "
              "Ends your turn.",
              object_schema({"suggestions": {**texts, "description": "1 to 3 short requests, a few words each"}},

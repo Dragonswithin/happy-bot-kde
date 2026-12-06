@@ -48,6 +48,13 @@ class MediaTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_microphone_boolean_strings_set_an_absolute_state(self):
+        for value, expected in (("true", "1"), ("True", "1"), (True, "1"), ("FALSE", "0"), ("false", "0"), (False, "0"), ("toggle", "toggle")):
+            with mock.patch.object(media.shutil, "which", return_value="wpctl"), mock.patch.object(
+                    media, "run_command", side_effect=[{"ok": True}, {"ok": False, "stdout": ""}]) as run:
+                self.assertIn("could not be verified", media.set_microphone_mute({"mute": value}))
+                self.assertEqual(run.call_args_list[0].args[0], ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", expected])
+
     def test_now_playing_describes_the_track(self) -> None:
         self.assertEqual(media.now_playing({}), 'elisa: Playing "Song" by Band from Record at 1:05 of 3:20')
 

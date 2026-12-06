@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_model_service import FakeModelService, chunks_for  # noqa: E402
 
-from happy_bot.agent_loop import RepeatedCalls, _check_command_reply, run_turn  # noqa: E402
+from happy_bot.agent_loop import RepeatedCalls, run_turn  # noqa: E402
 from happy_bot.conversation import (  # noqa: E402
     Message, TextDelta, ThinkingDelta, ToolCall, ToolCallReady, ToolSpec, TurnEnd, trim_history)
 from happy_bot.providers import ProviderError, create_provider  # noqa: E402
@@ -246,7 +246,7 @@ def call(call_id: str, name: str, **arguments) -> ToolCallReady:
 
 
 class AgentLoopTests(unittest.TestCase):
-    def test_general_mail_lookup_includes_read_mail(self):
+    def test_search_preserves_model_selected_mail_arguments(self):
         for request, unread in (("Find my final booking in email.", False),
                                 ("Find unread booking emails.", True)):
             with self.subTest(request=request):
@@ -255,26 +255,12 @@ class AgentLoopTests(unittest.TestCase):
                     Tool("list_mail", "Search mail.", object_schema(), RISK_READ,
                          lambda arguments: calls.append(dict(arguments)) or "Found mail."),
                 ])
-                provider = ScriptedProvider([call("1", "list_mail", query="booking", unread=True)],
+                provider = ScriptedProvider([call("1", "list_mail", query="booking", unread=unread)],
                                             [TextDelta("Found the booking.")])
                 run_turn(provider, [Message("user", request)], registry, lambda event: None,
                          threading.Event())
                 self.assertEqual(calls, [{"query": "booking", "unread": unread}])
 
-    def test_rounded_package_size_does_not_mean_no_files_removed(self):
-        answer = "Package removed. No files were deleted (0.00 MiB total size)."
-        output = "Total Removed Size:  0.00 MiB\n(1/1) removing example"
-        self.assertEqual(_check_command_reply(answer, output, "Remove example."), "Package removed. ")
-        self.assertEqual(_check_command_reply(answer, "0.00 MiB", "Remove example."), answer)
-
-    def test_removes_only_a_duplicate_command_receipt(self):
-        summary = "The result is **3468 crates**."
-        output = "Inventory total: 3468 crates"
-        answer = summary + "\n\n<result>\n" + output + "\n</result>"
-        self.assertEqual(_check_command_reply(answer, output, "Tell me the result."), summary)
-        self.assertEqual(_check_command_reply(answer, output, "Show the XML."), answer)
-        distinct = answer.replace("**3468 crates**", "**17 boxes**")
-        self.assertEqual(_check_command_reply(distinct, output, "Tell me the result."), distinct)
 
     def setUp(self) -> None:
         self.ran: list[dict] = []
@@ -323,40 +309,6 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(self.history[-1], Message("assistant", "Hi there"))
         self.assertEqual(self.events[-1]["stop"], "answered")
 
-    def test_checked_reply_does_not_replay_rejected_text_from_provider_metadata(self):
-        class Provider:
-            def stream(self, messages, tools, cancel):
-                yield TextDelta("Original ")
-                yield TextDelta("draft")
-                yield TurnEnd("stop", input_tokens=7, output_tokens=2, echo="Original draft")
-
-        self.run_loop(Provider(), reply_check_for=lambda messages, question: lambda draft: "Quoted receipt")
-        self.assertEqual(self.history[-1], Message("assistant", "Quoted receipt"))
-        self.assertEqual([e for e in self.events if e["type"] == "text_delta"],
-                         [{"type": "text_delta", "text": "Quoted receipt", "source_check": "corrected"}])
-        self.assertEqual(self.events[-1]["usage"], {"input_tokens": 7, "output_tokens": 2, "requests": 1})
-
-    def test_cancel_discards_a_buffered_reply(self):
-        class Provider:
-            def stream(self, messages, tools, cancel):
-                yield TextDelta("Unverified partial draft")
-                cancel.set()
-                yield TurnEnd("cancelled")
-
-        self.run_loop(Provider(), reply_check_for=lambda messages, question: lambda draft: draft)
-        self.assertEqual(self.events[-1]["stop"], "cancelled")
-        self.assertNotIn("text_delta", self.kinds())
-        self.assertEqual([m.role for m in self.history], ["system", "user"])
-
-    def test_source_result_waits_for_the_model_to_finish_looking(self):
-        provider = ScriptedProvider(
-            [TextDelta("Guess based on the first candidate."), call("next", "echo", text="read another")],
-            [TextDelta("The second candidate fits.")])
-        self.run_loop(provider, reply_check_for=lambda messages, question: lambda draft: "Verified result")
-        self.assertEqual(self.ran, [{"text": "read another"}])
-        self.assertEqual([e["text"] for e in self.events if e["type"] == "text_delta"], ["Verified result"])
-        self.assertEqual(provider.seen[1][2].text, "")
-        self.assert_history_valid()
 
     def test_tools_run_in_order_and_results_reach_the_model(self) -> None:
         provider = ScriptedProvider(
@@ -372,7 +324,7 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual([m.text for m in second_request[-2:]], ["echo: a", "echo: b"])
         self.assert_history_valid()
 
-    def test_dbus_approval_receives_the_full_method_from_the_request(self):
+    def test_dbus_approval_receives_the_method_the_model_requested(self):
         self.history[-1] = Message("user", "Read org.example.Status.Version on /Status.")
         self.registry = ToolRegistry([Tool("dbus_call", "Call D-Bus.", object_schema(),
                                            RISK_DANGER, self.ran.append)])
@@ -380,18 +332,30 @@ class AgentLoopTests(unittest.TestCase):
             [call("1", "dbus_call", service="org.example.Status", path="/Status", method="Version")],
             [TextDelta("Approval required.")]))
         sent = next(e for e in self.events if e["type"] == "tool_call")
-        self.assertEqual(sent["arguments"]["method"], "org.example.Status.Version")
+        self.assertEqual(sent["arguments"]["method"], "Version")
         self.assertEqual(sent["risk"], RISK_DANGER)
         self.assertEqual(self.ran, [])
 
-    def test_how_can_i_question_blocks_unrequested_delete_before_approval(self):
+    def test_dangerous_call_without_approval_stops_the_batch(self):
         self.history[-1] = Message("user", "How can I clear the trash on my storage drive?")
         self.registry = self.registry.with_tools([
             Tool("delete", "Delete.", object_schema(), RISK_DANGER, self.ran.append)])
         self.run_loop(ScriptedProvider([call("1", "delete"), call("2", "echo", text="inspect")],
                                        [TextDelta("Open Trash in Dolphin.")]))
-        self.assertEqual(self.ran, [{"text": "inspect"}])
+        self.assertEqual(self.ran, [])
         self.assertFalse(next(e for e in self.events if e["type"] == "tool_result")["ok"])
+
+    def test_model_receives_delivery_result_and_finishes_in_its_own_words(self):
+        self.history[-1] = Message("user", "Type my clipboard's contents into Editor.")
+        self.registry = ToolRegistry([
+            Tool("clipboard_text", "Read clipboard", object_schema(), RISK_READ, lambda _: "hello"),
+            Tool("type_text", "Type", object_schema(), RISK_CHANGE, lambda _: 'Typed 5 characters into "Editor".'),
+        ])
+        self.run_loop(ScriptedProvider([call("1", "clipboard_text")],
+                                       [call("2", "type_text", text="hello", window="Editor")],
+                                       [TextDelta("Extra response.")]))
+        self.assertEqual([e["text"] for e in self.events if e["type"] == "text_delta"],
+                         ["Extra response."])
 
     def test_a_tool_card_travels_with_its_successful_result_only(self) -> None:
         self.registry = ToolRegistry([
@@ -481,7 +445,7 @@ class AgentLoopTests(unittest.TestCase):
         provider = ScriptedProvider(*[[call(str(i), "read")] for i in range(10)])
         backup = ScriptedProvider()
         model = {"context_window": 32768, "hand_over_long": True, "own_server": True}
-        chat = SimpleNamespace(history=self.history, cancel=self.cancel)
+        chat = SimpleNamespace(history=self.history, cancel=self.cancel, events=[])
         _run_chain([("first", model, provider), ("backup", model, backup)], chat, self.registry,
                    self.events.append, None, {"max_steps": 10})
         self.assertEqual(failing.call_count, 2)
@@ -506,6 +470,26 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(action.call_count, 2)
         self.assertEqual([args.args[0] for args in gate.check.call_args_list], ["1", "2", "4"])
         self.assertEqual([a["outcome"] for a in self.events[-1]["actions"]], ["failed", "failed", "not_run", "declined"])
+        self.assert_history_valid()
+
+    def test_declining_a_followup_reports_the_completed_action(self):
+        from unittest.mock import Mock
+
+        gate = Mock()
+        gate.check.side_effect = [(True, ""), (False, "Declined.")]
+        described = {"install": "Install Orbit", "refresh_app_menu": "Refresh the application launcher", "other": "Other"}
+        self.registry = ToolRegistry([Tool(name, name, object_schema(), RISK_DANGER, lambda args: "Done",
+                                           summarize=lambda args, text=text: text)
+                                      for name, text in described.items()])
+        self.run_loop(ScriptedProvider([call("1", "install")],
+                                       [call("2", "refresh_app_menu"), call("3", "other")]), gate=gate)
+        notice = self.history[-1].text
+        # The notice uses the same wording as the approval card, never internal tool names.
+        self.assertIn("this step did not run: Refresh the application launcher.", notice)
+        self.assertIn("Already done in this request: Install Orbit.", notice)
+        self.assertNotIn("refresh_app_menu", notice)
+        self.assertNotIn("refresh app menu", notice)
+        self.assertEqual([a["outcome"] for a in self.events[-1]["actions"]], ["done", "declined"])
         self.assert_history_valid()
 
     def test_already_completed_dangerous_action_keeps_its_specific_reason(self):
@@ -534,22 +518,22 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(results[-1]["reason"], "repeated_call")
         self.assert_history_valid()
 
-    def test_repeat_count_survives_model_handover_but_excludes_app_reads_and_prior_user_turn(self):
+    def test_repeat_count_survives_model_handover_but_resets_for_next_user_turn(self):
         from dataclasses import replace
 
         self.registry = ToolRegistry([replace(self.registry.get("echo"), private=True)])
         repeats = RepeatedCalls()
         self.run_loop(ScriptedProvider([call("1", "echo")], [call("2", "echo")]), max_steps=2,
-                      initial_read=ToolCall("app", "echo", {}), repeated_calls=repeats)
+                      repeated_calls=repeats)
         self.assertEqual(self.events[-1]["stop"], "step_limit")
-        self.assertEqual(len(self.ran), 3)
+        self.assertEqual(len(self.ran), 2)
         self.run_loop(ScriptedProvider([call("3", "echo")], [TextDelta("Here is the earlier result.")]),
                       repeated_calls=repeats)
-        self.assertEqual(len(self.ran), 3)
+        self.assertEqual(len(self.ran), 2)
         self.assertEqual([e["id"] for e in self.events if e.get("reason") == "repeated_call"], ["3"])
         self.history.append(Message("user", "Check again."))
         self.run_loop(ScriptedProvider([call("4", "echo")], [TextDelta("Checked.")]))
-        self.assertEqual(len(self.ran), 4)
+        self.assertEqual(len(self.ran), 3)
         self.assert_history_valid()
 
     def test_empty_after_a_change_requests_only_a_summary_and_rejects_a_second_change(self) -> None:

@@ -27,6 +27,10 @@ Mail (mail_client.py):
 
 Times given by the AI are ISO 8601 ("2026-12-03T12:00", or a date for a whole day) in the user's time zone
 unless they carry one; answers show local times.
+
+The model's copy of an added or changed event ends with the event's CalDAV URL (http or https, never one
+with credentials in it), so it can give a link when the user asks for one; the user's own receipt leaves
+it out.
 """
 
 from __future__ import annotations
@@ -86,17 +90,12 @@ def _line(event: dict[str, Any], *, for_user: bool = False) -> str:
     return f"- {span}: {event['summary'] or '(no title)'}{where}{suffix}"
 
 
-def _event_result(action: str, event: dict[str, Any], arguments: dict[str, Any]) -> ToolResult:
+def _event_result(action: str, event: dict[str, Any]) -> ToolResult:
     model_text = action + " " + _line(event).removeprefix("- ")
     user_text = action + " " + _line(event, for_user=True).removeprefix("- ")
-    if isinstance(arguments, AssessedArguments):
-        arguments.changed_event_id = event_id(event)
-        if getattr(arguments, "show_event_url", False):
-            parts = urllib.parse.urlsplit(event["href"])
-            if parts.scheme in ("http", "https") and parts.netloc and parts.username is None:
-                link = "\nCalDAV event URL: " + parts._replace(query="", fragment="").geturl()
-                user_text += link
-                model_text += link
+    parts = urllib.parse.urlsplit(event["href"])
+    if parts.scheme in ("http", "https") and parts.netloc and parts.username is None:
+        model_text += "\nCalDAV event URL: " + parts._replace(query="", fragment="").geturl()
     return ToolResult(model_text, user_text)
 
 
@@ -191,7 +190,7 @@ def add_event(arguments: dict[str, Any], read_settings: Settings) -> str:
         raise ToolFailure(str(error) if isinstance(error, DavError) else "there is no calendar to add it to") from error
     event = {"summary": title, "location": str(arguments.get("location") or ""), "start": start, "end": end,
              "all_day": not isinstance(start, datetime.datetime), "href": href}
-    return _event_result("Added", event, arguments)
+    return _event_result("Added", event)
 
 
 def _source(client: DavClient, href: str) -> tuple[str, str]:
@@ -221,7 +220,7 @@ def change_event(arguments: dict[str, Any], read_settings: Settings) -> str:
     except DavError as error:
         raise ToolFailure(str(error)) from error
     return _event_result("Changed it to", {"summary": title, "location": location, "start": start, "end": end,
-                                          "all_day": not isinstance(start, datetime.datetime), "href": href}, arguments)
+                                          "all_day": not isinstance(start, datetime.datetime), "href": href})
 
 
 def delete_event(arguments: dict[str, Any], read_settings: Settings) -> str:
@@ -235,8 +234,6 @@ def delete_event(arguments: dict[str, Any], read_settings: Settings) -> str:
         client.delete_event(href, etag)
     except DavError as error:
         raise ToolFailure(str(error)) from error
-    if isinstance(arguments, AssessedArguments):
-        arguments.changed_event_id = event_id({"href": href})
     return receipt
 
 

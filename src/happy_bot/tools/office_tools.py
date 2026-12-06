@@ -222,7 +222,7 @@ def office_tools(read_settings: Callable[[], dict[str, Any]] | None = None) -> l
              "user-supplied numbers over earlier assistant guesses. If required amounts are missing, ask before creating the file.",
              object_schema({"title": title, "rows": {"type": "array", "items": {"type": "array"},
                             "description": 'Start with the column headers, then one list of cells per row. '
-                                           'Use the exact supplied numeric values. Keep labels and numeric amounts in separate cells, for example '
+                                           'Copy each item label and its numeric value from the user; the workbook title names the file. Keep labels and numeric amounts in separate cells, for example '
                                            '[["Category","Amount"],["Supplies",12]].'},
                             "chart": {"type": "object", "description": "{\"type\": line|column|bar|area|pie, \"title\"}: "
                                       "charts every numeric column against the first column"},

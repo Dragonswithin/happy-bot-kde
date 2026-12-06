@@ -21,9 +21,14 @@ checked by ``validate_pictures``) says which:
   at about four times the price, 2K pictures from Google and OpenRouter). The fast local models are
   trained for few steps, so for them it changes little (checked 2026-11-29: 4, 6 and 8 steps of
   FLUX.2 [klein] 4B on one seed looked almost the same) and takes longer;
-- ``avoid_text`` (recommended on): ``NO_TEXT`` is added to a prompt that does not ask for words
+- ``avoid_text`` (recommended on): ``NO_TEXT`` is added to a prompt unless lettering was asked for
   (``worded``), since small models otherwise invent lettering and signatures (checked the same day: the
-  sentence removed made-up lettering that "children's book illustration" brought on);
+  sentence removed made-up lettering that "children's book illustration" brought on). A picture model
+  takes every word as something to draw, so it cannot be told "only when requested": whether the user
+  asked for words is decided by a language model before the prompt is sent, never by matching the user's
+  wording here. The chat AI says so with ``make_picture``'s ``lettering`` argument, and "Make a picture"
+  asks the user's first private AI one yes-or-no question (``wants_lettering``). When no private AI
+  answers, the setting alone decides;
 - ``detailed_prompts`` (recommended on): the chat AI is asked to write a full description (subject,
   setting, style, colours, light) rather than repeat the user's words (tools/picture_tools.py);
 - ``family_safe`` (default on): requests for sexual content, nudity or graphic violence are refused
@@ -69,11 +74,9 @@ DEFAULTS = {"enabled": False, "service": "local", "url": "", "api_key": "", "mod
             "detailed_prompts": True}
 QUALITIES = ("standard", "higher")
 RECOMMENDED = {"quality": "standard", "avoid_text": True, "detailed_prompts": True}
+# The exact wording checked on 2026-11-29 (see ``avoid_text`` above). Change it only with a new check on
+# real pictures: a picture model reads these words as content, not as an instruction.
 NO_TEXT = ", with no text, letters, watermark or signature anywhere"
-# A description that asks for words in the picture keeps them (``avoid_text`` adds ``NO_TEXT`` otherwise).
-_WANTS_TEXT = re.compile(r"\b(text|texts|word|words|letter|letters|lettering|caption|title|titled|headline|label|"
-                         r"labelled|logo|sign|signs|signature|says|saying|reads|reading [\"“']|written|writing|font|"
-                         r"typography|poster|banner|quote)\b|[\"“”]", re.IGNORECASE)
 SIZES = {"square": (1024, 1024), "wide": (1536, 1024), "tall": (1024, 1536)}
 MAX_PROMPT_CHARS = 2000
 MAX_INPUT_BYTES = 8 * 1024 * 1024
@@ -127,11 +130,12 @@ def validate_pictures(raw: Any) -> dict[str, Any]:
             "price": float(value["price"]), "monthly_cap": float(value["monthly_cap"])}
 
 
-def worded(drawing: dict[str, Any], prompt: str) -> str:
-    """The prompt as sent: with ``NO_TEXT`` added when ``avoid_text`` is on and it does not ask for words,
-    unless the local model is one that paints prompt words as lettering (picture_catalog.py
-    ``no_text_hint``: ERNIE-Image-Turbo printed "OR SIGNATURE ANYWHERE" into a picture, 2026-11-29)."""
-    if not drawing.get("avoid_text", True) or _WANTS_TEXT.search(prompt):
+def worded(drawing: dict[str, Any], prompt: str, lettering: bool = False) -> str:
+    """The prompt as sent: with ``NO_TEXT`` added when ``avoid_text`` is on and no lettering was asked for
+    (``lettering``: a language model's reading of the request, see the module docstring), unless the local
+    model is one that paints prompt words as lettering (picture_catalog.py ``no_text_hint``:
+    ERNIE-Image-Turbo printed "OR SIGNATURE ANYWHERE" into a picture, 2026-11-29)."""
+    if lettering or not drawing.get("avoid_text", True):
         return prompt
     if drawing.get("service") == "local":
         from . import picture_catalog
@@ -176,84 +180,70 @@ def refusal(prompt: str) -> str:
     return ""
 
 
-# Words that ask for a picture rather than describe one ("make me a new picture of"); a picture model would
-# draw them ("me" became a person). Misspellings such as "picutre" are matched too.
-_REQUEST = re.compile(r"^\s*(?:(?:please|can you|could you|would you|i want|i'd like|id like)\s+)*"
-                      r"(?:(?:make|create|draw|generate|paint|render|show|give)\s+(?:me\s+|us\s+)?)?"
-                      r"(?:(?:a|an|another|some|the)\s+)?(?:new\s+|nice\s+|quick\s+)?"
-                      r"(?:p\w{0,3}c\w{0,4}r\w*|pics?|images?|photos?|photographs?|drawings?|paintings?|illustrations?)"
-                      r"\s+(?:of|showing|with)\s+", re.IGNORECASE)
 DESCRIBE_INSTRUCTIONS = (
     "You write descriptions for a picture generator. Turn the person's request into one paragraph of 40 to 80 "
     "words saying exactly what the picture shows: the subject, the setting, the style, colours, light and "
     "composition. Keep everything they asked for and add only what makes it clearer; describe a well-known "
     "place, building or thing by what it looks like, since the generator may not know its name. Do not add "
     "people, animals, text, words, logos or signatures they did not ask for. Reply with the description only.")
+# Checked on a local Qwen4 on 2026-12-06: eight asks each of eight requests gave the same answer every time
+# (a looser wording, "Does their request ask for words to appear ...?", alternated on "a kitten wearing a hat").
+LETTERING_QUESTION = (
+    "A person is asking a picture generator for a picture. Answer YES only if their request explicitly asks for "
+    "words to appear in the picture, such as a caption, a sign, a title, a name, a greeting or other lettering. "
+    "Otherwise answer NO. Answer with one word.")
 
 
-_ASK_VERB = re.compile(r"^\s*(?:(?:please|can you|could you|would you)\s+)*(?:draw|paint|sketch|render|generate|create)"
-                       r"\s+(?:me\s+|us\s+)?", re.IGNORECASE)
+def _ask_private_model(settings: dict[str, Any], instructions: str, words: str, **limits: Any) -> str | None:
+    """The reply of the user's first AI on this computer or their own server to one short question, without
+    its thinking; None when there is no such AI or none answered. Blocks until the reply is complete."""
+    import threading
 
-
-def plain_request(words: str) -> str:
-    """The words with any leading request phrasing removed ("make me a new picture of Big Sur" -> "Big Sur",
-    "please draw a fox" -> "a fox")."""
-    stripped = _REQUEST.sub("", words, count=1)
-    if stripped == words:
-        stripped = _ASK_VERB.sub("", words, count=1)
-    return stripped.strip() or words.strip()
+    from .conversation import Message, TextDelta
+    from .network import is_private_model
+    from .providers import ProviderError, create_provider
+    for model in (settings.get("models") or {}).values():
+        if not is_private_model(model):
+            continue
+        try:
+            reply = ""
+            for event in create_provider({**model, **limits}, no_thinking=True).stream(
+                    [Message("system", instructions), Message("user", words)], [], threading.Event()):
+                if isinstance(event, TextDelta):
+                    reply += event.text
+        except ProviderError:
+            continue
+        return re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL).strip()
+    return None
 
 
 def describe(settings: dict[str, Any], words: str) -> str:
     """A full description for the picture model: written by the user's first AI on this computer or their own
     server when ``detailed_prompts`` is on (a short request such as "Big Sur" otherwise reaches a model that
-    takes every word literally), else the words without their request phrasing."""
-    import threading
-
-    from .conversation import Message, TextDelta
-    from .network import is_private_model
-    from .providers import ProviderError, create_provider
-    plain = plain_request(words)
+    takes every word literally), else the original request."""
+    plain = words.strip()
     if not (settings.get("pictures") or {}).get("detailed_prompts", True):
         return plain
-    for model in (settings.get("models") or {}).values():
-        if not is_private_model(model):
-            continue
-        try:
-            reply = ""
-            for event in create_provider({**model, "max_reply_tokens": 300}, no_thinking=True).stream(
-                    [Message("system", DESCRIBE_INSTRUCTIONS), Message("user", words)], [], threading.Event()):
-                if isinstance(event, TextDelta):
-                    reply += event.text
-        except ProviderError:
-            continue
-        text = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL).strip().strip('"“”')
-        return " ".join(text.split())[:MAX_PROMPT_CHARS] if text else plain
-    return plain
+    text = (_ask_private_model(settings, DESCRIBE_INSTRUCTIONS, words, max_reply_tokens=300) or "").strip('"“”')
+    return " ".join(text.split())[:MAX_PROMPT_CHARS] if text else plain
+
+
+def wants_lettering(settings: dict[str, Any], words: str) -> bool:
+    """Whether the request asks for words in the picture, as the user's first private AI reads it.
+
+    Asked only when ``avoid_text`` is on, since nothing else depends on it. False when no private AI
+    answers, so the setting alone decides (see ``avoid_text`` in the module docstring)."""
+    if not (settings.get("pictures") or {}).get("avoid_text", True):
+        return False
+    reply = _ask_private_model(settings, LETTERING_QUESTION, words, max_reply_tokens=8)
+    return bool(reply) and reply.lstrip(" *\"'").upper().startswith("YES")
 
 
 def model_refusal(settings: dict[str, Any], prompt: str) -> str:
     """Ask the user's first private chat AI whether ``prompt`` is family-safe; "" when it says so or none answers."""
-    import threading
-
-    from .conversation import Message, TextDelta
-    from .network import is_private_model
-    from .providers import ProviderError, create_provider
-    for model in (settings.get("models") or {}).values():
-        if not is_private_model(model):
-            continue
-        try:
-            reply = ""
-            for event in create_provider(model, no_thinking=True).stream(
-                    [Message("system", SAFETY_QUESTION), Message("user", prompt)], [], threading.Event()):
-                if isinstance(event, TextDelta):
-                    reply += event.text
-        except ProviderError:
-            continue
-        if "UNSAFE" in reply.upper():
-            return ("Family-safe pictures are on, and this request was judged unsuitable. An adult can turn "
-                    "family-safe off in the setup wizard's Image generation step.")
-        return ""
+    if "UNSAFE" in (_ask_private_model(settings, SAFETY_QUESTION, prompt) or "").upper():
+        return ("Family-safe pictures are on, and this request was judged unsuitable. An adult can turn "
+                "family-safe off in the setup wizard's Image generation step.")
     return ""
 
 
@@ -273,8 +263,10 @@ def _input(item: str) -> bytes:
 
 
 def generate(settings: dict[str, Any], prompt: str, size: str = "square", edit: list[str] | tuple = (),
-             *, ask_model: bool = False) -> list[dict[str, Any]]:
-    """Make (or, with ``edit``, change) a picture; the kept records, each with its ``cost``."""
+             *, ask_model: bool = False, lettering: bool = False) -> list[dict[str, Any]]:
+    """Make (or, with ``edit``, change) a picture; the kept records, each with its ``cost``.
+
+    ``lettering`` says the request asks for words in the picture, so ``NO_TEXT`` is left off (``worded``)."""
     drawing = settings.get("pictures") or {}
     if not drawing.get("enabled"):
         raise PictureError("Picture making is not set up. Set it up in the setup wizard's Image generation step.")
@@ -293,7 +285,7 @@ def generate(settings: dict[str, Any], prompt: str, size: str = "square", edit: 
     inputs = [_input(item) for item in edit]
     check_cap(drawing)
     from . import picture_services
-    made = picture_services.make(drawing, worded(drawing, prompt), SIZES[size], inputs)
+    made = picture_services.make(drawing, worded(drawing, prompt, lettering), SIZES[size], inputs)
     prune(int(settings.get("history_days") or 0) or 1)
     kept = []
     for data, reported in made:

@@ -149,9 +149,7 @@ def note_tools(read_settings: Callable[[], dict[str, Any]]) -> list[Tool]:
              "named task, call list_todos first, put its ID in parent, and put only the subtask title in text. "
              "Set a due date, priority, repeat, or reminder only when the user requests it for the new task. "
              "Subtasks do not inherit these fields from their parent. "
-             "Fix obvious typos in "
-             "unquoted task wording, for example 'pcik up film' becomes 'Pick up film'. Preserve quoted titles, "
-             "names, and identifiers as supplied.",
+             "Preserve literal names and quoted titles.",
              object_schema(fields, ["text"]), RISK_CHANGE, lambda a: change("create", a)),
         Tool("list_todos", "Find items in the user's task lists. Returns titles, list names (group), stable task IDs and scheduling details.",
              object_schema({"include_done": {"type": "boolean"},
@@ -160,8 +158,7 @@ def note_tools(read_settings: Callable[[], dict[str, Any]]) -> list[Tool]:
         Tool("edit_todo", "Update an existing task by ID from list_todos. To rename a task, set text to the new title. "
              "To move an item to another list, set group to that list's name. Omit fields the user didn't ask to change.",
              object_schema({"id": text, **fields}, ["id"]), RISK_CHANGE, lambda a: change("edit", a)),
-        Tool("complete_todo", "Mark an existing task as done or complete by ID, list number, or words from its title. "
-             "'Mark X as done' refers to a task even if the action verb has an obvious typo.",
+        Tool("complete_todo", "Mark an existing task as done or complete by ID, list number, or words from its title.",
              object_schema({"id": text, "item": text}), RISK_CHANGE, lambda a: change("complete", a)),
         Tool("reopen_todo", "Reopen a completed task by ID. To find a finished task by title, call list_todos "
              "with include_done=true.",

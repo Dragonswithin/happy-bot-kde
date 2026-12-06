@@ -28,7 +28,7 @@ from happy_bot import permissions, undo_journal  # noqa: E402
 from happy_bot.agent_loop import run_turn  # noqa: E402
 from happy_bot.conversation import Message, TextDelta, ToolCall, ToolCallReady, TurnEnd  # noqa: E402
 from happy_bot.redaction import HIDDEN, is_local_address, redact  # noqa: E402
-from happy_bot.tools import files, undo  # noqa: E402
+from happy_bot.tools import files, system, undo  # noqa: E402
 from happy_bot.tools.registry import (  # noqa: E402
     RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, ToolRegistry, object_schema)
 
@@ -167,13 +167,24 @@ class DesktopUndoTests(RuntimeDirTest):
         undo_journal.record("kde_setting", "Set a key", {"file": "kdeglobals", "group": "G", "key": "K", "previous": None})
         undo_journal.record("color_scheme", "Changed scheme", {"scheme": "BreezeDark"})
         undo_journal.record("volume", "Changed volume", {"percent": 40, "mute": True})
-        for _ in range(4):
-            undo.undo_change({})
+        with mock.patch.object(system, "_run", side_effect=self.commands.append):
+            for _ in range(4):
+                undo.undo_change({})
         self.assertEqual(self.commands[0][:3] + self.commands[0][3:], ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.40"])
         self.assertIn(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"], self.commands)
         self.assertIn(["plasma-apply-colorscheme", "BreezeDark"], self.commands)
         self.assertIn("--delete", self.commands[3])
         self.assertEqual(self.commands[4][-1], "before")
+
+    def test_wayland_clipboard_and_undo_without_klipper(self):
+        with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-test"}), \
+                mock.patch.object(system, "run_command", return_value={"ok": False}), \
+                mock.patch.object(system, "_run", side_effect=ToolFailure("Klipper unavailable")), \
+                mock.patch.object(system.desktop_context, "wayland_clipboard_text", return_value="prior\n"), \
+                mock.patch.object(system.desktop_context, "set_wayland_clipboard") as write:
+            system.set_clipboard({"text": "Ferry gate B-17"})
+            undo.undo_change({})
+            self.assertEqual(write.call_args_list, [mock.call("Ferry gate B-17"), mock.call("prior\n")])
 
     def test_trashed_item_is_restored_by_its_original_path(self) -> None:
         missing = str(self.work / "gone.txt")

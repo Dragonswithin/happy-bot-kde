@@ -41,10 +41,10 @@ class WebResearchTests(unittest.TestCase):
                 world.prepare(config, stack)
                 world.connect(SimpleNamespace(mcp=self.manager), stack)
                 registry, _ = catalog.build_registry(self.manager, config, lambda: config)
-                ok, text = registry.run("research_web", {"query": query})
+                ok, text = registry.run("research_web", {"query": query, "subjects": ["Lumen", "Thislte"]})
                 self.assertTrue(ok, text)
                 queries = [c.args[2]["query"] for c in self.manager.call_tool.call_args_list]
-                self.assertEqual(queries[0], query)
+                self.assertIn("Lumen", queries[0])
                 self.assertEqual(len(queries), 2)
                 self.assertIn("Thislte", queries[1])
                 self.assertNotIn("Lumen", queries[1])
@@ -137,7 +137,7 @@ class WebResearchTests(unittest.TestCase):
             {"url": "https://example.org/product", "title": "Castor with Orion"}])
         with mock.patch.object(web_research, "fetch_page", return_value=(
                 "https://example.org/product", "Orion", "Orion operating limit 20 degrees")):
-            ok, text = self.registry.run("research_web", {"query": "Orion vs Castro operating limits"})
+            ok, text = self.registry.run("research_web", {"query": "operating limits", "subjects": ["Orion", "Castro"]})
         self.assertTrue(ok, text)
         result = json.loads(text)
         self.assertEqual(len(result["sources"]), 1)
@@ -185,7 +185,7 @@ class WebResearchTests(unittest.TestCase):
                     return url, "Argon", "Argon power 180 W"
                 with mock.patch.object(web_research, "fetch_page", side_effect=page), \
                         mock.patch.object(web_research, "cancel_requested", side_effect=lambda: stopped):
-                    ok, message = self.registry.run("research_web", {"query": "Argon versus Helium lamp power"})
+                    ok, message = self.registry.run("research_web", {"query": "lamp power", "subjects": ["Argon", "Helium"]})
                 self.assertFalse(ok)
                 self.assertIn("stopped" if stop else "online access", message)
                 self.manager.call_tool.assert_called_once()

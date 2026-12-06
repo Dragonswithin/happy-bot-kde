@@ -219,17 +219,28 @@ def set_app_volume(arguments: dict[str, Any]) -> str:
         ("" if mute is None else (", muted" if mute else ", unmuted")) + "."
 
 
+def microphone_mute_value(value):
+    if isinstance(value, str):
+        value = value.strip().lower()
+    if isinstance(value, bool) or value == "toggle":
+        return value
+    if value in ("true", "false"):
+        return value == "true"
+    raise ToolFailure("'mute' must be true, false or \"toggle\"")
+
+
 def set_microphone_mute(arguments: dict[str, Any]) -> str:
-    mute = arguments.get("mute")
-    if not isinstance(mute, bool) and mute != "toggle":
-        raise ToolFailure("'mute' must be true, false or \"toggle\"")
+    mute = microphone_mute_value(arguments.get("mute"))
     if not shutil.which("wpctl"):
         raise ToolFailure("the 'wpctl' command is not installed")
     value = "toggle" if mute == "toggle" else ("1" if mute else "0")
     result = run_command(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", value], timeout=5)
     if not result["ok"]:
         raise ToolFailure(result["stderr"].strip() or "wpctl failed")
-    state = run_command(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=5)["stdout"]
+    readback = run_command(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=5)
+    if not readback["ok"] or not re.search(r"Volume:\s*\d", readback["stdout"]):
+        return "Sent the microphone command. Its resulting mute state could not be verified."
+    state = readback["stdout"]
     return "The microphone is now " + ("muted." if "MUTED" in state else "on.")
 
 
@@ -377,9 +388,10 @@ def media_tools() -> list[Tool]:
                             "mute": {"type": "boolean"}}, ["application"]),
              RISK_CHANGE, set_app_volume, summarize=lambda a: f"Change the volume of {a.get('application', '?')}"),
         Tool("set_microphone_mute", "Mute or unmute the microphone.",
-             object_schema({"mute": {"enum": [True, False, "toggle"],
+             object_schema({"mute": {"type": ["boolean", "string"],
                                      "description": "Boolean true mutes and boolean false unmutes. "
                                                     "Use the string \"toggle\" to reverse the current state."}}, ["mute"]),
-             RISK_CHANGE, set_microphone_mute, summarize=lambda a: "Mute the microphone" if a.get("mute") is True
-             else "Unmute the microphone" if a.get("mute") is False else "Toggle the microphone"),
+             RISK_CHANGE, set_microphone_mute, summarize=lambda a: {"true": "Mute the microphone", "false": "Unmute the microphone",
+                                                  "toggle": "Toggle the microphone"}.get(
+                 str(a.get("mute")).strip().lower(), "Set microphone mute state")),
     ]

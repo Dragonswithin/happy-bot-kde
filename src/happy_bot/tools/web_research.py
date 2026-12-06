@@ -61,30 +61,6 @@ def _plain_terms(query: str) -> bool:
     return bool(re.fullmatch(r"[\w\s.,?-]+", query) and not re.search(r"(?:^|\s)-\w", query))
 
 
-def _comparison_names(query: str) -> list[str]:
-    """Recognize simple named comparisons. Keep quoted queries, operators and URLs intact."""
-    if not _plain_terms(query):
-        return []
-    pair = re.search(r"\b([\w-]+)\s+(and|vs\.?|versus)\s+([\w-]+)\b", query, re.I)
-    pair_names = [pair[1], pair[3]] if pair and pair[1].casefold() != pair[3].casefold() else []
-    if pair_names and pair[2].casefold() != "and":
-        return pair_names
-    words = query.split()
-    counts = Counter(w.casefold() for w in words)
-    repeated_context = sum(n >= 2 for n in counts.values()) >= 2
-    if pair_names and all(n[0].isupper() for n in pair_names):
-        return pair_names
-    if not repeated_context and not re.search(r"\b(?:compare|comparison|between)\b", query, re.I):
-        return []
-    names = [w for w in words if w[:1].isupper() and counts[w.casefold()] == 1
-             and w.casefold() not in {"compare", "comparison", "between"}]
-    if len(names) != 2 and pair_names:
-        names = pair_names
-    elif len(names) != 2 and repeated_context:
-        names = [w for w in words if counts[w.casefold()] == 1]
-    return names if len(names) == 2 and all(re.fullmatch(r"\w+(?:-\w+)*", w) for w in names) else []
-
-
 def _focused_query(query: str, name: str, names: list[str]) -> str:
     # Reuse only submitted terms. A scoped or quoted query passes through verbatim.
     if _plain_terms(query):
@@ -167,10 +143,7 @@ def research_tool(manager: McpManager, read_settings: Callable[[], dict]) -> Too
             subjects = [s.strip() for s in subjects]
             if any(len(s) + 1 + len(query) > 500 for s in subjects):
                 raise ToolFailure("Keep the shared query and each subject within 500 characters together.")
-        names = subjects or _comparison_names(query)
-        # A joint topic may be fully answered by one page. Separate citations matter for comparisons.
-        joint_topic = bool(names and not subjects and re.search(r"\band\b", query, re.I)
-                          and not re.search(r"\b(?:compare|comparison|versus|vs|both)\b", query, re.I))
+        names = subjects or []
         sources, unavailable = [], []
         covered, visited, seen_pages, seen_text = set(), set(), set(), set()
 
@@ -217,9 +190,9 @@ def research_tool(manager: McpManager, read_settings: Callable[[], dict]) -> Too
                 if target and not matches:
                     continue
                 new = [n for n in matches if n not in covered]
-                if matches and not new and (target or not joint_topic):
+                if matches and not new:
                     continue
-                if names and not matches and not joint_topic and len(sources) >= MAX_SOURCES - (len(names) - len(covered)):
+                if names and not matches and len(sources) >= MAX_SOURCES - (len(names) - len(covered)):
                     continue
                 # A review mentioning both names cannot replace a separate citation for each subject.
                 labeled = [n for n in new if matches[n].casefold() in label.casefold()]
@@ -231,14 +204,12 @@ def research_tool(manager: McpManager, read_settings: Callable[[], dict]) -> Too
                 if len(json.dumps({"sources": [*sources, source], "unavailable": []}, ensure_ascii=False)) > MAX_RESULT_CHARS:
                     unavailable.append("A source's text and citation exceeded the remaining response space.")
                     continue
-                if joint_topic:
-                    covered.update(matches)
-                elif subject:
+                if subject:
                     covered.add(subject)
                 seen_pages.add(page)
                 seen_text.add(excerpt)
                 sources.append(source)
-                if (target and target == subject) or (names and not joint_topic and len(covered) == len(names)):
+                if (target and target == subject) or (names and len(covered) == len(names)):
                     break
 
         if subjects:
@@ -246,14 +217,11 @@ def research_tool(manager: McpManager, read_settings: Callable[[], dict]) -> Too
                 if name not in covered:
                     collect(_focused_query(query, name, subjects), name, MAX_ATTEMPTS // len(subjects))
         else:
-            collect(query, "", MAX_ATTEMPTS - 2 if names and not joint_topic else MAX_ATTEMPTS)
-            missing = [n for n in names if n not in covered]
-            if covered and len(missing) == 1 and len(sources) < MAX_SOURCES and len(visited) < MAX_ATTEMPTS:
-                collect(_focused_query(query, missing[0], names), missing[0], MAX_ATTEMPTS - len(visited))
+            collect(query, "", MAX_ATTEMPTS)
         if cancel_requested():
             raise ToolFailure("Web research was stopped.")
         missing = [n for n in names if n not in covered]
-        if missing and (covered or not joint_topic):
+        if missing:
             unavailable.insert(0, "No separate matching page verified for " + ", ".join(missing)
                                + ". Retry with the shared topic and each name or its likely spelling separately.")
         if not sources:
@@ -264,7 +232,7 @@ def research_tool(manager: McpManager, read_settings: Callable[[], dict]) -> Too
             unavailable.pop()
         count = len(sources)
         summary = "Read 1 source page." if count == 1 else f"Read {count} source pages."
-        if missing and (covered or not joint_topic):
+        if missing:
             summary += " Still missing a verified source for " + ", ".join(missing) + "."
         return ToolResult(json.dumps(result, ensure_ascii=False), summary)
 

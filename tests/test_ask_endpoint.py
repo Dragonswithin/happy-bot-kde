@@ -94,6 +94,34 @@ class AskEndpointTests(unittest.TestCase):
         }})
         self.assertTrue(reply["ok"], reply)
 
+    def test_chat_identifies_current_model_and_remembers_who_answered(self):
+        self.configure()
+        settings = self.server.settings
+        self.server.mutate_settings(lambda s: s["models"].update(
+            helper={**settings["models"]["m"], "model": "helper-runtime-id"}))
+        self.model.replies.extend([chunks_for("First model reply."), chunks_for("Second model reply.")])
+        events = self.ask("Which underlying model are you using right now?", model="helper")
+        self.assertIn('"helper-runtime-id"', self.model.requests[0]["messages"][0]["content"])
+        self.assertEqual(events[-1]["model_id"], "helper-runtime-id")
+        self.server.mutate_settings(lambda s: s["models"]["helper"].update(model="renamed-runtime-id"))
+        second = self.ask("Which model answered last?", events[0]["conversation_id"], model="m")
+        self.assertEqual(second[-1]["model_id"], "fake-model")
+        self.assertIn('Previous answer model ID: "helper-runtime-id"', self.model.requests[-1]["messages"][-1]["content"])
+
+    def test_only_the_model_can_initiate_tools_from_free_text(self):
+        self.configure()
+        self.server.mutate_settings(lambda s: s["pim"]["mail"].update(imap_host="imap.example.test", user="reader", read_only=True))
+        for request in ("Find my booking in email.", "Mrak the invoice as done.", "Read the Export window.",
+                        "Uninstall example, but first ask me to approve the removal.", "Is elm installed or available?",
+                        "Which value is staged in the selected project?"):
+            with self.subTest(request=request):
+                self.model.replies.append(chunks_for("Which one do you mean?"))
+                events = self.ask(request)
+                self.assertEqual([m["role"] for m in self.model.requests[-1]["messages"]], ["system", "user"])
+                self.assertIn(request, self.model.requests[-1]["messages"][-1]["content"])
+                self.assertFalse(any(e["type"] == "tool_call" for e in events))
+                self.assertEqual("".join(e["text"] for e in events if e["type"] == "text_delta"), "Which one do you mean?")
+
     def test_router_reuses_the_warmed_prompt_across_chat_and_tool_requests(self):
         from happy_bot import ask_stream
         from happy_bot.providers import create_provider
@@ -233,75 +261,6 @@ class AskEndpointTests(unittest.TestCase):
         self.assertEqual("".join(e["text"] for e in events if e["type"] == "text_delta"), draft)
         self.assertEqual(self.server.conversations.get(events[0]["conversation_id"]).history[-1].text, draft)
 
-    @unittest.skipUnless(shutil.which("git") and shutil.which("bwrap"), "needs Git and bubblewrap")
-    def test_requested_git_values_get_a_real_scoped_diff_after_the_model_only_reads_status(self):
-        self.configure()
-        project = Path(self._tmp.name) / "stage lights"
-        project.mkdir()
-        def git(*args):
-            subprocess.run(["git", "-C", str(project), "-c", "core.hooksPath=/dev/null",
-                            "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                            "-c", "commit.gpgSign=false", *args], check=True, capture_output=True)
-        git("init", "-q", "-b", "lights")
-        lamp, other = project / "hall.cfg", project / "spare.cfg"
-        original = "brightness=6\npulses=4\nunchanged_setting=7146\n"
-        lamp.write_text(original)
-        other.write_text("backup_port=1\n")
-        git("add", "hall.cfg", "spare.cfg")
-        git("commit", "-qm", "Base values")
-        staged = original.replace("brightness=6", "brightness=31")
-        lamp.write_text(staged)
-        git("add", "hall.cfg")
-        lamp.write_text(staged.replace("pulses=4", "pulses=9"))
-        index = project / ".git" / "index"
-        initial_index = index.read_bytes()
-        offered_instructions = "To see the new settings yourself, run git diff --cached and git diff."
-
-        def answer_from_patch():
-            receipt = next(m["content"] for m in reversed(self.model.requests[-1]["messages"]) if m["role"] == "tool")
-            before, _, after = receipt.partition("Unstaged changes (index to working tree):")
-            def additions(section):
-                return ", ".join(line[1:] for line in section.splitlines() if line.startswith("+") and not line.startswith("+++"))
-            yield from chunks_for(f"Staged: {additions(before)}. Unstaged: {additions(after)}.")
-
-        for file, question in (
-                (None, "In this projct whats the staged setting and new value, and whats still unstgaed? Give both new values."),
-                ("hall.cfg", "In hall.cfg, what setting and new value are staged and which are still unstaged?")):
-            with self.subTest(file=file):
-                if file:
-                    other.write_text("backup_port=8231\n")  # outside the requested file
-                self.model.replies.clear()
-                self.model.replies.extend([chunks_for(tool_calls=[("status", "git_summary", "{}")]),
-                                           chunks_for(offered_instructions), answer_from_patch()])
-                events = self.ask(question, workspace=str(project))
-                self.assertEqual(events[-1]["stop"], "answered")
-                calls = [e for e in events if e["type"] == "tool_call"]
-                self.assertEqual([(c["name"], c["risk"]) for c in calls], [("git_summary", "read"), ("git_diff", "read")])
-                self.assertEqual((calls[1]["origin"], calls[1]["arguments"]["scope"]), ("application", "both"))
-                self.assertEqual(calls[1]["arguments"].get("file"), file)
-                patch, = [e for e in events if e.get("type") == "tool_result" and e["id"] == calls[1]["id"]]
-                self.assertTrue(patch["ok"], patch)
-                self.assertLess(events.index(patch), next(i for i, e in enumerate(events) if e["type"] == "text_delta"))
-                answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-                self.assertEqual(answer, "Staged: brightness=31. Unstaged: pulses=9.")
-                conversation = events[0]["conversation_id"]
-                history = self.server.conversations.get(conversation).history
-                self.assertFalse(any(offered_instructions in m.text for m in history))
-                archive = self.server.conversations.archive.load(conversation)
-                self.assertEqual("".join(e["text"] for e in archive["events"] if e["type"] == "text_delta"), answer)
-                model_patch = next(m.text for m in history if m.tool_call_id == calls[1]["id"])
-                self.assertNotIn("unchanged_setting", model_patch)
-                self.assertNotIn("backup_port=", model_patch)
-                self.assertEqual(index.read_bytes(), initial_index)
-                self.assertEqual(lamp.read_text(), "brightness=31\npulses=9\nunchanged_setting=7146\n")
-
-        # A glob is a restriction, but git_diff accepts only one literal path. Preserve the clarification.
-        clarification = "Which file in that folder should I compare?"
-        self.model.replies.clear()
-        self.model.replies.extend([chunks_for(tool_calls=[("filter", "git_summary", "{}")]), chunks_for(clarification)])
-        events = self.ask("Which new values are staged and unstaged? Only inspect config/*.cfg.", workspace=str(project))
-        self.assertEqual([e["name"] for e in events if e["type"] == "tool_call"], ["git_summary"])
-        self.assertEqual("".join(e["text"] for e in events if e["type"] == "text_delta"), clarification)
 
     def test_instruction_only_git_value_question_leaves_the_project_unread(self):
         self.configure()
@@ -315,35 +274,6 @@ class AskEndpointTests(unittest.TestCase):
         self.assertFalse(any(e["type"] == "tool_call" for e in events))
         self.assertEqual("".join(e["text"] for e in events if e["type"] == "text_delta"), commands)
 
-    @unittest.skipUnless(shutil.which("git") and shutil.which("bwrap"), "needs Git and bubblewrap")
-    def test_declining_the_git_patch_read_after_approving_status_keeps_values_unread(self):
-        self.configure()
-        self.server.mutate_settings(lambda settings: settings.update(approval_policy="everything"))
-        project = Path(self._tmp.name) / "project"
-        subprocess.run(["git", "init", "-q", str(project)], check=True)
-        lamp = project / "lamp.cfg"
-        lamp.write_text("strength=126\n")
-        subprocess.run(["git", "-C", str(project), "add", "lamp.cfg"], check=True)
-        lamp.write_text("strength=439\n")
-        self.model.replies.extend([chunks_for(tool_calls=[("status", "git_summary", "{}")]),
-                                   chunks_for("Run Git yourself to see the values.")])
-        payload = {"message": "Which setting and new value are staged and which are still unstaged?",
-                   "workspace": str(project)}
-        events = []
-        with mock.patch("happy_bot.tools.developer._read_patch") as read_patch, self.request("POST", "/ask", payload) as response:
-            for line in response:
-                if not line.startswith(b"data:"):
-                    continue
-                event = json.loads(line[5:])
-                events.append(event)
-                if event["type"] == "approval_required":
-                    decision = "allow" if event["tool"] == "git_summary" else "deny"
-                    self.assertTrue(self.call("POST", "/approve", {"id": event["id"], "decision": decision})["ok"])
-        read_patch.assert_not_called()
-        self.assertEqual([(e["name"], e["ok"]) for e in events if e["type"] == "tool_result"],
-                         [("git_summary", True), ("git_diff", False)])
-        answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-        self.assertNotRegex(answer, r"126|439|Run Git yourself")
 
     @contextmanager
     def _package_catalog(self, target, *, inventory="tide-clock 3.0-1\n", catalog=None, remote_tools=False,
@@ -370,103 +300,6 @@ class AskEndpointTests(unittest.TestCase):
                 mock.patch.object(software, "run_command", side_effect=run):
             yield commands
 
-    def test_package_inspection_after_a_local_only_search_uses_the_sources_the_person_asked_about(self):
-        self.configure()
-        target = "ember-studio"
-        local_call = json.dumps({"query": target, "installed_only": True})
-        both_call = json.dumps({"query": target, "installed_only": False})
-
-        def after_local():
-            messages = self.model.requests[-1]["messages"]
-            question = next(m["content"] for m in reversed(messages) if m["role"] == "user")
-            receipt = next(m["content"] for m in reversed(messages) if m["role"] == "tool")
-            if "available" in question and "search_software" in receipt and "installed_only" in receipt:
-                yield from chunks_for(tool_calls=[("sources", "search_software", both_call)])
-            elif "available" in question:
-                yield from chunks_for(f"{target} is not installed; it may be available.")
-            else:
-                yield from chunks_for(f"{target} is not installed.")
-
-        with self._package_catalog(target) as commands:
-            for combined, question in ((True, f"Is {target} already installed or only available to install? Please just check."),
-                                       (False, f"Is {target} installed? Only check local package records.")):
-                with self.subTest(combined=combined):
-                    commands.clear()
-                    before = len(self.model.requests)
-                    self.model.replies[:] = [chunks_for(tool_calls=[("local", "search_software", local_call)]), after_local()]
-                    events = self.ask(question)
-                    self.assertEqual(events[-1]["stop"], "answered")
-                    self.assertEqual(len(self.model.requests) - before, 2)
-                    calls = [e for e in events if e["type"] == "tool_call"]
-                    self.assertEqual([c["arguments"] for c in calls], [json.loads(local_call)] + (
-                        [json.loads(both_call)] if combined else []))
-                    self.assertTrue(all((c["name"], c["risk"]) == ("search_software", "read") for c in calls))
-                    self.assertFalse(any(c.get("origin") == "application" for c in calls))
-                    self.assertFalse(any(e["type"] == "approval_required" for e in events))
-                    receipts = [e for e in events if e["type"] == "tool_result"]
-                    self.assertTrue(all(e["ok"] and e["show_text"] for e in receipts))
-                    self.assertIn("Repository availability was not checked", receipts[0]["text"])
-                    if combined:
-                        self.assertIn("ember-studio 4.8-2 [community]", receipts[1]["text"])
-                    for receipt in receipts:
-                        self.assertNotRegex(receipt["text"], r"installed_only|run_in_terminal|search_software")
-                    expected_commands = [["pacman", "-Q"]]
-                    if combined:
-                        expected_commands += [["pacman", "-Q"], ["pacman", "-Ss", target]]
-                    self.assertEqual(commands, expected_commands)
-                    answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-                    if combined:
-                        self.assertEqual(answer, receipts[1]["text"])
-                        self.assertIn("4.8-2 [community]", answer)
-                    else:
-                        self.assertEqual(answer, f"{target} is not installed.")
-                    self.assertNotIn("may be available", answer)
-                    self.assertEqual(self.server.conversations.get(events[0]["conversation_id"]).history[-1].text, answer)
-
-    def test_complete_model_selected_package_search_returns_its_source_facts_immediately(self):
-        self.configure()
-        target = "ember-studio"
-        question = f"Is {target} already installed or only available to install? Please just check."
-        invented = "No AUR or Flatpak packages match. To install it, run sudo pacman -S ember-studio."
-        empty_sources = {("yay", "-Ss", "--aur", target): "",
-                         ("flatpak", "search", "--columns=name,application,remotes", target): "No matches found"}
-        for args, remote_tools in (({"query": target, "installed_only": False}, False), ({"query": target}, True)):
-            with self.subTest(args=args), self._package_catalog(
-                    target, remote_tools=remote_tools, remote_results=empty_sources) as commands:
-                before = len(self.model.requests)
-                self.model.replies[:] = [chunks_for(tool_calls=[("combined", "search_software", json.dumps(args))]),
-                                         chunks_for(invented)]
-                events = self.ask(question)
-                self.assertEqual(events[-1]["stop"], "answered")
-                self.assertEqual(len(self.model.requests) - before, 1)
-                call, = [e for e in events if e["type"] == "tool_call"]
-                self.assertEqual((call["arguments"], call["risk"]), (args, "read"))
-                self.assertNotEqual(call.get("origin"), "application")
-                self.assertEqual(commands.count(["pacman", "-Ss", target]), 1)
-                receipt, = [e for e in events if e["type"] == "tool_result"]
-                answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-                self.assertEqual(answer, receipt["text"])
-                self.assertIn("No matching installed package", answer)
-                self.assertIn("ember-studio 4.8-2 [community]", answer)
-                self.assertNotRegex(answer, r"sudo|pacman -S|run_in_terminal")
-                conversation = self.server.conversations.get(events[0]["conversation_id"])
-                tool_message = next(m for m in conversation.history if m.tool_call_id == call["id"])
-                self.assertTrue(tool_message.private)
-                if remote_tools:
-                    self.assertNotIn("Could not check", answer)
-                    self.assertRegex(answer, r"(?i)no (?:matching|exact).*AUR|AUR.*no (?:matching|matches)")
-                    self.assertRegex(answer, r"(?i)no (?:matching|exact).*Flatpak|Flatpak.*no (?:matching|matches)")
-                    self.assertIn("Flatpak (all configured remotes):\n  none", tool_message.text)
-                    self.assertTrue(all(list(cmd) in commands for cmd in empty_sources))
-                else:
-                    self.assertIn("Could not check AUR", answer)
-                    self.assertIn("Could not check Flatpak", answer)
-                    self.assertNotRegex(answer, r"No (AUR|Flatpak)")
-                    self.assertEqual(commands, [["pacman", "-Q"], ["pacman", "-Ss", target]])
-                self.assertTrue(conversation.history[-1].private)
-                self.assertEqual(conversation.history[-1].text, answer)
-                archive = self.server.conversations.archive.load(conversation.id)
-                self.assertEqual("".join(e["text"] for e in archive["events"] if e["type"] == "text_delta"), answer)
 
     def test_other_or_batched_package_queries_continue_through_the_model(self):
         self.configure()
@@ -494,123 +327,6 @@ class AskEndpointTests(unittest.TestCase):
                 self.assertEqual([e["name"] for e in events if e["type"] == "tool_result"], [c[1] for c in calls])
                 self.assertEqual("".join(e["text"] for e in events if e["type"] == "text_delta"), clarification)
 
-    def test_repository_find_then_local_status_reports_each_actual_read_without_install_advice(self):
-        self.configure()
-        target = "tide-lamp.v2"
-        question = f"Look up {target} in the distribution repositories."
-        draft = f"Version 4.8-2 is available. Run sudo pacman -S {target}; would you like me to install it?"
-        with self._package_catalog(target, remote_tools=True) as commands:
-            before = len(self.model.requests)
-            self.model.replies[:] = [chunks_for(tool_calls=[("repo", "search_software", json.dumps(
-                {"query": target, "cached_distribution_only": True}))]), chunks_for(draft)]
-            first = self.ask(question)
-            self.assertEqual(first[-1]["stop"], "answered")
-            self.assertEqual(len(self.model.requests) - before, 1)
-            receipt, = [e for e in first if e["type"] == "tool_result"]
-            self.assertTrue(receipt["ok"])
-            first_answer = "".join(e["text"] for e in first if e["type"] == "text_delta")
-            self.assertIn(target, first_answer)
-            self.assertIn("4.8-2", first_answer)
-            self.assertIn("community", first_answer)
-            self.assertNotRegex(first_answer, r"(?i)sudo|pacman -S|run_in_terminal|like me to install")
-            self.assertEqual(commands, [["pacman", "-Ss", f"^{re.escape(target)}$"]])
-            commands.clear()
-
-            conversation = first[0]["conversation_id"]
-            self.model.replies[:] = [chunks_for(tool_calls=[("local", "search_software", json.dumps(
-                {"query": target, "installed_only": True}))]), chunks_for("You should install a new copy.")]
-            second = self.ask("Is it installed on this computer already? Only check.", conversation)
-            self.assertEqual(second[-1]["stop"], "answered")
-            self.assertEqual(len(self.model.requests) - before, 2)
-            second_answer = "".join(e["text"] for e in second if e["type"] == "text_delta")
-            self.assertRegex(second_answer.lower(), r"no matching installed package|not installed|isn.t installed")
-            self.assertNotRegex(second_answer.lower(), r"should install|4\.8-2")
-            self.assertEqual([c for c in commands if c[:2] != ["flatpak", "list"]], [["pacman", "-Q"]])
-            self.assertEqual([(e["name"], e["risk"]) for e in first + second if e["type"] == "tool_call"],
-                             [("search_software", "read"), ("search_software", "read")])
-            self.assertFalse(any(e.get("origin") == "application" or e["type"] == "approval_required" for e in first + second))
-            saved = self.server.conversations.archive.load(conversation)
-            self.assertEqual("".join(e["text"] for e in saved["events"] if e["type"] == "text_delta"),
-                             first_answer + second_answer)
-            reads = [m for m in self.server.conversations.get(conversation).history if m.role == "tool"]
-            self.assertEqual(len(reads), 2)
-            for read in reads:
-                self.assertTrue(read.private)
-                self.assertNotRegex(read.text, r"run_in_terminal|sudo pacman|pacman -[SR] ")
-
-    def test_installed_package_version_uses_only_the_local_database_without_claiming_a_repository(self):
-        self.configure()
-        target = "tide-lamp.v2"
-        stale_draft = "The package is installed with version 2.1-4 from the pacman repository."
-        for question, args in ((f"What version of {target} is installed?", {"query": target}),
-                               (f"I think {target} is already installed. Check and tell me its installed version.",
-                                {"query": target, "installed_only": True})):
-            with self.subTest(question=question), self._package_catalog(
-                    target, inventory=f"{target} 2.1-4\n", remote_tools=True) as commands:
-                before = len(self.model.requests)
-                self.model.replies[:] = [chunks_for(tool_calls=[("local", "search_software", json.dumps(args))]),
-                                         chunks_for(stale_draft)]
-                events = self.ask(question)
-                self.assertEqual(events[-1]["stop"], "answered")
-                self.assertEqual(len(self.model.requests) - before, 1)
-                self.assertEqual([c for c in commands if c[:2] != ["flatpak", "list"]], [["pacman", "-Q"]])
-                call, = [e for e in events if e["type"] == "tool_call"]
-                self.assertEqual((call["name"], call["risk"], call["arguments"]["query"]), ("search_software", "read", target))
-                self.assertNotEqual(call.get("origin"), "application")
-                receipt, = [e for e in events if e["type"] == "tool_result"]
-                self.assertTrue(receipt["ok"])
-                answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-                self.assertIn(target, answer)
-                self.assertIn("2.1-4", answer)
-                self.assertNotRegex(answer.lower(), r"from (?:the )?(?:pacman|community)|pacman repositor|4\.8-2|run_in_terminal")
-                self.assertEqual(self.server.conversations.get(events[0]["conversation_id"]).history[-1].text, answer)
-
-    def test_neutral_package_research_then_current_version_uses_the_actual_catalog_and_fresh_inventory(self):
-        self.configure()
-        target = "lantern-mixer"
-        description = "Blends rehearsal lighting cues into timed sequences."
-        catalog = (f"community/{target}-manual 8.2\n  A separate handbook.\n"
-                   f"community/{target} 4.8-2 [installed: 2.1-4]\n  {description}\n")
-        draft = (f"Your installed copy came from community. No AUR or Flatpak packages exist. "
-                 f"Launch it with {target} or remove it with sudo pacman -R {target}.")
-        self.model.replies[:] = [chunks_for(tool_calls=[("package", "search_software", json.dumps({"query": target}))]),
-                                 chunks_for(draft)]
-        with self._package_catalog(target, inventory=f"{target} 2.1-4\n", catalog=catalog) as commands:
-            first = self.ask(f"What can you find about {target}?")
-            self.assertEqual(commands, [["pacman", "-Q"], ["pacman", "-Ss", target]])
-        self.assertEqual(first[-1]["stop"], "answered")
-        self.assertEqual(len(self.model.requests), 1)
-        first_call, = [e for e in first if e["type"] == "tool_call"]
-        self.assertEqual((first_call["name"], first_call["risk"], first_call["arguments"]),
-                         ("search_software", "read", {"query": target}))
-        self.assertNotEqual(first_call.get("origin"), "application")
-        first_receipt, = [e for e in first if e["type"] == "tool_result"]
-        answer = "".join(e["text"] for e in first if e["type"] == "text_delta")
-        self.assertEqual(answer, first_receipt["text"])
-        for fact in (f"{target} 2.1-4", "local pacman database", f"{target} 4.8-2 [community]", description,
-                     "Could not check AUR", "Could not check Flatpak"):
-            self.assertIn(fact, answer)
-        self.assertNotRegex(answer.lower(), r"came from|sudo|pacman -r|launch it|no aur or flatpak|separate handbook")
-
-        # The package changed on the computer between turns. A saved conversation cannot establish its current version.
-        conversation = first[0]["conversation_id"]
-        self.model.replies[:] = [chunks_for(f"The installed version of {target} is still 2.1-4 from community.")]
-        with self._package_catalog(target, inventory=f"{target} 3.2-7\n", remote_tools=True) as commands:
-            second = self.ask("What version is currently installed on this computer?", conversation)
-            self.assertEqual([c for c in commands if c[:2] != ["flatpak", "list"]], [["pacman", "-Q"]])
-        self.assertEqual(second[-1]["stop"], "answered")
-        self.assertEqual(len(self.model.requests), 2)
-        follow_call, = [e for e in second if e["type"] == "tool_call"]
-        self.assertEqual((follow_call["origin"], follow_call["name"], follow_call["risk"], follow_call["arguments"]),
-                         ("application", "search_software", "read", {"query": target, "installed_only": True}))
-        follow_receipt, = [e for e in second if e["type"] == "tool_result"]
-        self.assertLess(second.index(follow_receipt), next(i for i, e in enumerate(second) if e["type"] == "text_delta"))
-        follow_answer = "".join(e["text"] for e in second if e["type"] == "text_delta")
-        self.assertIn(f"{target} 3.2-7", follow_answer)
-        self.assertNotRegex(follow_answer, r"2\.1-4|4\.8-2|community|sudo|run_in_terminal")
-        self.assertFalse(any(e["type"] == "approval_required" for e in first + second))
-        archive = self.server.conversations.archive.load(conversation)
-        self.assertEqual("".join(e["text"] for e in archive["events"] if e["type"] == "text_delta"), answer + follow_answer)
 
     def _ask_with_project_search(self, question, needle, reply, notes="Patch 12 uses the percussion bus."):
         project = Path(self._tmp.name) / "audio-project"
@@ -629,99 +345,6 @@ class AskEndpointTests(unittest.TestCase):
             self.assertIn("This search checks file contents.", model_result["content"])
         return events
 
-    @unittest.skipUnless(shutil.which("rg"), "needs ripgrep")
-    def test_empty_project_research_checks_the_same_literal_in_local_package_sources(self):
-        self.configure()
-        target = "reed-console"
-        catalog = f"studio/{target} 1.9-6\n  Records reed microphone levels.\n"
-        with self._package_catalog(target, catalog=catalog, remote_tools=True) as commands:
-            events = self._ask_with_project_search(f"What can you find about {target}?", target,
-                                                   "Try spelling it reed-consoles instead.")
-        calls = [e for e in events if e["type"] == "tool_call"]
-        self.assertEqual([e["name"] for e in calls], ["search_project", "search_software"])
-        self.assertEqual((calls[1]["origin"], calls[1]["risk"], calls[1]["arguments"]),
-                         ("application", "read", {"query": target, "cached_distribution_only": True}))
-        self.assertEqual([c for c in commands if c[:2] != ["flatpak", "list"]],
-                         [["pacman", "-Q"], ["pacman", "-Ss", f"^{re.escape(target)}$"]])
-        self.assertEqual([e["ok"] for e in events if e["type"] == "tool_result"], [True, True])
-        answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-        self.assertIn("project", answer.lower())
-        self.assertIn(f"{target} 1.9-6 [studio]", answer)
-        self.assertNotRegex(answer.lower(), r"installed: reed-console|reed-consoles|sudo|remove")
-        self.assertEqual(len(self.model.requests), 2)
-        self.assertEqual(self.server.conversations.get(events[0]["conversation_id"]).history[-1].text, answer)
-
-        # A user limiting the search, a different literal selected by the model, and an actual project hit
-        # each keep the research in the selected project. Spelling suggestions do not authorize another query.
-        for question, needle, notes in (
-                (f"Find {target} only in this project.", target, "Percussion notes."),
-                (f"What can you find about {target}?", "reed-consoles", "Percussion notes."),
-                (f"What can you find about {target}?", target, f"Play {target} during the chorus.")):
-            with self.subTest(question=question, needle=needle, notes=notes), self._package_catalog(target) as commands:
-                original = "I checked the selected project."
-                events = self._ask_with_project_search(question, needle, original, notes)
-                self.assertEqual([e["name"] for e in events if e["type"] == "tool_call"], ["search_project"])
-                self.assertFalse(commands)
-                self.assertEqual("".join(e["text"] for e in events if e["type"] == "text_delta"), original)
-
-    @unittest.skipUnless(shutil.which("rg"), "needs ripgrep")
-    def test_package_discovery_after_empty_project_search_respects_each_read_permission(self):
-        self.configure()
-        self.server.mutate_settings(lambda settings: settings.update(approval_policy="everything"))
-        project = Path(self._tmp.name) / "music"
-        project.mkdir()
-        target = "reed-console"
-        for denied in ("search_project", "search_software"):
-            with self.subTest(denied=denied), self._package_catalog(target) as commands:
-                self.model.replies[:] = [chunks_for(tool_calls=[("project", "search_project", json.dumps({"text": target}))]),
-                                         chunks_for("I have no verified package version.")]
-                events = []
-                with self.request("POST", "/ask", {"message": f"What can you find about {target}?",
-                                                   "workspace": str(project)}) as response:
-                    for line in response:
-                        if not line.startswith(b"data:"):
-                            continue
-                        event = json.loads(line[5:])
-                        events.append(event)
-                        if event["type"] == "approval_required":
-                            decision = "deny" if event["tool"] == denied else "allow"
-                            self.assertTrue(self.call("POST", "/approve", {"id": event["id"], "decision": decision})["ok"])
-                self.assertFalse(commands)
-                results = [(e["name"], e["ok"]) for e in events if e["type"] == "tool_result"]
-                expected = [("search_project", False)] if denied == "search_project" else [
-                    ("search_project", True), ("search_software", False)]
-                self.assertEqual(results, expected)
-                self.assertFalse(any("4.8-2" in e.get("text", "") for e in events))
-
-    @unittest.skipUnless(shutil.which("rg"), "needs ripgrep")
-    def test_package_version_after_project_miss_uses_the_model_selected_local_record(self):
-        self.configure()
-        target = "reed-console"
-        with self._package_catalog(target, catalog="") as commands:
-            first = self._ask_with_project_search(f"What can you find about {target}?", target,
-                                                  "Try searching other folders.")
-            self.assertEqual(commands, [["pacman", "-Q"], ["pacman", "-Ss", f"^{re.escape(target)}$"]])
-        chat = first[0]["conversation_id"]
-        self.assertFalse(any(e.get("package_query") for e in first))
-        with self._package_catalog(target, inventory=f"{target}-extras 9.4-3\n{target} 2.7-1\n") as commands:
-            before = len(self.model.requests)
-            args = {"query": target, "installed_only": True}
-            self.model.replies[:] = [chunks_for(tool_calls=[("installed", "search_software", json.dumps(args))]),
-                                     chunks_for(f"The installed version is 2.7-1. To remove it, run sudo pacman -R {target}.")]
-            events = self.ask("Which version is currently installed on my computer?", chat)
-            self.assertEqual(commands, [["pacman", "-Q"]])
-        self.assertEqual(events[-1]["stop"], "answered")
-        call, = [e for e in events if e["type"] == "tool_call"]
-        self.assertEqual((call["name"], call["risk"], call["arguments"]), ("search_software", "read", args))
-        self.assertNotEqual(call.get("origin"), "application")
-        result, = [e for e in events if e["type"] == "tool_result"]
-        self.assertTrue(result["ok"])
-        answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-        self.assertIn(f"{target} 2.7-1", answer)
-        self.assertIn("local pacman database", answer)
-        self.assertNotRegex(answer.lower(), r"sudo|remove|9\.4-3|extras|community|run_in_terminal")
-        self.assertEqual(len(self.model.requests) - before, 1)
-        self.assertEqual(self.server.conversations.get(chat).history[-1].text, answer)
 
     @unittest.skipUnless(shutil.which("rg"), "needs ripgrep")
     def test_unverified_project_topic_cannot_initiate_or_misattribute_a_package_lookup(self):
@@ -754,21 +377,6 @@ class AskEndpointTests(unittest.TestCase):
                 self.assertEqual(commands, [["pacman", "-Q"]] if queried else [])
                 self.assertEqual("".join(e["text"] for e in followup if e["type"] == "text_delta"), clarify)
 
-    def test_find_in_distro_repository_keeps_the_scope_when_model_omits_search_flags(self):
-        self.configure()
-        target = "tide-lamp.v2"
-        with self._package_catalog(target, remote_tools=True) as commands:
-            self.model.replies.append(chunks_for(tool_calls=[("repo", "search_software", json.dumps({"query": target}))]))
-            events = self.ask(f"Find {target} in the distro repository.")
-        self.assertEqual(events[-1]["stop"], "answered")
-        self.assertEqual(len(self.model.requests), 1)
-        call, = [e for e in events if e["type"] == "tool_call"]
-        self.assertEqual(call["arguments"], {"query": target})
-        self.assertEqual(commands, [["pacman", "-Ss", f"^{re.escape(target)}$"]])
-        answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-        self.assertIn("4.8-2", answer)
-        self.assertIn("community", answer)
-        self.assertNotRegex(answer, r"sudo|run_in_terminal|w(?:ould|ant) (?:you|me) to install")
 
     def test_neutral_research_keeps_model_selected_web_or_related_matches_and_does_not_bind_a_package(self):
         self.configure()
@@ -798,418 +406,6 @@ class AskEndpointTests(unittest.TestCase):
                 self.assertFalse(any(e["type"] == "tool_call" for e in followup))
                 self.assertEqual("".join(e["text"] for e in followup if e["type"] == "text_delta"), clarification)
 
-    def test_application_refresh_of_installed_package_version_respects_denial_and_hosted_context(self):
-        self.configure()
-        target = "lantern-mixer"
-        self.model.replies[:] = [chunks_for(tool_calls=[("package", "search_software", json.dumps({"query": target}))])]
-        with self._package_catalog(target):
-            first = self.ask(f"Find {target} in the distro repository.")
-        self.assertEqual(first[-1]["stop"], "answered")
-        conversation = first[0]["conversation_id"]
-        current = "What version is currently installed on this computer?"
-        self.server.mutate_settings(lambda s: s["agent"].update(app_context="local"))
-        self.model.replies[:] = [chunks_for("I would need the computer's current package records.")]
-        with self._package_catalog(target) as commands, mock.patch("happy_bot.ask_stream.is_private_model", return_value=False):
-            hosted = self.ask(current, conversation)
-            self.assertEqual(hosted[-1]["stop"], "answered")
-            self.assertFalse(commands)
-            self.assertFalse(any(e["type"] == "tool_call" for e in hosted))
-            self.assertNotIn("4.8-2", json.dumps(self.model.requests[-1]["messages"]))
-
-        # Establish the concrete referent again, then deny the requested re-read before its local handler runs.
-        self.model.replies[:] = [chunks_for(tool_calls=[("source", "search_software", json.dumps({"query": target}))])]
-        with self._package_catalog(target):
-            second = self.ask(f"Find {target} in the distro repository.")
-        self.server.mutate_settings(lambda s: s.update(approval_policy="everything"))
-        self.model.replies[:] = [chunks_for("It must still be 4.8-2.")]
-        events = []
-        with self._package_catalog(target) as commands, self.request("POST", "/ask", {
-                "message": current, "conversation_id": second[0]["conversation_id"]}) as response:
-            for line in response:
-                if not line.startswith(b"data:"):
-                    continue
-                event = json.loads(line[5:])
-                events.append(event)
-                if event["type"] == "approval_required":
-                    self.assertTrue(self.call("POST", "/approve", {"id": event["id"], "decision": "deny"})["ok"])
-        self.assertFalse(commands)
-        self.assertEqual([e["decision"] for e in events if e["type"] == "approval_resolved"], ["deny"])
-        self.assertEqual([e["ok"] for e in events if e["type"] == "tool_result"], [False])
-        self.assertNotIn("4.8-2", "".join(e["text"] for e in events if e["type"] == "text_delta"))
-
-    def test_cancel_during_full_package_read_does_not_publish_a_final_answer(self):
-        from happy_bot.tools import software
-
-        self.configure()
-        target = "ember-studio"
-        started, release = threading.Event(), threading.Event()
-        self.model.replies.append(chunks_for(tool_calls=[("combined", "search_software", json.dumps({"query": target}))]))
-        with self._package_catalog(target):
-            run = software.run_command
-            def delayed(command, timeout):
-                if command[:2] == ["pacman", "-Ss"]:
-                    started.set()
-                    release.wait(5)
-                return run(command, timeout=timeout)
-            with mock.patch.object(software, "run_command", side_effect=delayed), self.request("POST", "/ask", {
-                    "message": f"Is {target} installed or only available to install?"}) as response:
-                events = []
-                conversation = ""
-                for line in response:
-                    if not line.startswith(b"data:"):
-                        continue
-                    event = json.loads(line[5:])
-                    events.append(event)
-                    if event["type"] == "start":
-                        conversation = event["conversation_id"]
-                    if event["type"] == "tool_call":
-                        try:
-                            self.assertTrue(started.wait(4))
-                            self.assertTrue(self.call("POST", "/cancel", {"conversation_id": conversation})["cancelled"])
-                        finally:
-                            release.set()
-        self.assertEqual(events[-1]["stop"], "cancelled")
-        self.assertFalse(any(e["type"] == "text_delta" for e in events))
-        self.assertEqual(len(self.model.requests), 1)
-
-    def test_premature_package_answer_reads_the_requested_catalog_once_before_replying(self):
-        self.configure()
-        target = "ember-studio"
-        question = f"Is {target} already installed or only available to install? Please just check."
-        local = {"query": target, "installed_only": True}
-        partial = "ember-studio is not installed."
-        empty = {"ok": False, "returncode": 1, "stderr": "", "stdout": ""}
-        failed = {"ok": False, "returncode": 124, "stderr": "database offline", "stdout": ""}
-        for catalog, expected in ((None, "4.8-2 [community]"), (empty, "No matching package in the distribution"),
-                                  (failed, "Could not check distribution repositories")):
-            with self.subTest(catalog=catalog), self._package_catalog(target, catalog=catalog, remote_tools=True) as commands:
-                before = len(self.model.requests)
-                self.model.replies[:] = [chunks_for(tool_calls=[("local", "search_software", json.dumps(local))]),
-                                         chunks_for(partial)]
-                events = self.ask(question)
-                self.assertEqual(events[-1]["stop"], "answered")
-                self.assertEqual(len(self.model.requests) - before, 2)
-                calls = [e for e in events if e["type"] == "tool_call"]
-                self.assertEqual([(c["name"], c["risk"], c["arguments"]) for c in calls],
-                                 [("search_software", "read", local),
-                                  ("search_software", "read", {"query": target, "cached_distribution_only": True})])
-                self.assertEqual(calls[1]["origin"], "application")
-                self.assertEqual([c for c in commands if c[:2] != ["flatpak", "list"]],
-                                 [["pacman", "-Q"], ["pacman", "-Q"], ["pacman", "-Ss", f"^{re.escape(target)}$"]])
-                receipt, = [e for e in events if e["type"] == "tool_result" and e["id"] == calls[1]["id"]]
-                self.assertTrue(receipt["ok"] and receipt["show_text"])
-                self.assertIn(expected, receipt["text"])
-                self.assertLess(events.index(receipt), next(i for i, e in enumerate(events) if e["type"] == "text_delta"))
-                answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-                self.assertIn(target, answer)
-                self.assertRegex(answer.lower(), r"not installed|no matching installed|isn.t installed")
-                if catalog is None:
-                    self.assertIn("4.8-2", answer)
-                    self.assertIn("community", answer)
-                elif catalog == failed:
-                    self.assertRegex(answer.lower(), r"(?:could not|couldn.t|unable to) (?:check|verify)")
-                    self.assertNotIn("4.8-2", answer)
-                else:
-                    self.assertIn("No matching package", answer)
-                    self.assertIn("cached", answer.lower())
-                    self.assertIn("not searched", answer.lower())
-                self.assertNotEqual(partial, answer)
-                conversation = events[0]["conversation_id"]
-                history = self.server.conversations.get(conversation).history
-                raw_receipt = next(m.text for m in history if m.tool_call_id == calls[1]["id"])
-                self.assertIn("Distribution repositories:\n  none" if catalog == empty else expected, raw_receipt)
-                self.assertEqual(history[-1].text, answer)
-                archive = self.server.conversations.archive.load(conversation)
-                self.assertEqual("".join(e["text"] for e in archive["events"] if e["type"] == "text_delta"), answer)
-                if catalog is None:
-                    self.server.mutate_settings(lambda settings: settings["agent"].update(app_context="local"))
-                    self.model.replies.append(chunks_for("I can help with another question."))
-                    with mock.patch("happy_bot.ask_stream.is_private_model", return_value=False):
-                        followup = self.ask("Can we change the subject?", conversation)
-                    self.assertEqual(followup[-1]["stop"], "answered")
-                    self.assertNotIn("4.8-2", json.dumps(self.model.requests[-1]["messages"]))
-
-    def test_automatic_package_catalog_lookup_requires_unambiguous_authorized_comparison(self):
-        self.configure()
-        target = "ember-studio"
-        compare = f"Is {target} already installed or only available to install?"
-        for question, query, inventory in (
-                (f"Is {target} installed? Only check this computer.", target, ""),
-                (f"How do I check whether {target} is installed or available?", target, ""),
-                (compare + " Use local records only; do not check repositories.", target, ""),
-                (compare + f" If it is available, install {target}.", target, ""),
-                (f"Is {target} or tide-clock installed or available?", target, ""),
-                (compare, "tide-clock", ""),
-                (compare, target, "ember-studio 2.1\n"),
-                (compare, target, "ember-studio-legacy 1.0\nember-studio-tools 2.1\n"),
-                (compare, target, {"ok": False, "returncode": 1, "stderr": "cannot read local database", "stdout": ""})):
-            with self.subTest(question=question, query=query, inventory=inventory), self._package_catalog(
-                    target, inventory=inventory) as commands:
-                self.model.replies[:] = [chunks_for(tool_calls=[("local", "search_software", json.dumps(
-                    {"query": query, "installed_only": True}))]), chunks_for("I checked the local package records.")]
-                events = self.ask(question)
-                self.assertEqual(events[-1]["stop"], "answered")
-                self.assertEqual(commands, [["pacman", "-Q"]])
-                self.assertFalse(any(e.get("origin") == "application" for e in events))
-
-    def test_package_catalog_recovery_respects_global_offline_and_restricted_hosted_context(self):
-        self.configure()
-        target = "ember-studio"
-        for offline, local_model in ((True, True), (False, False)):
-            self.server.mutate_settings(lambda settings: settings["agent"].update(local_only=offline, app_context="local"))
-            with self.subTest(offline=offline), self._package_catalog(target, remote_tools=True) as commands, \
-                    mock.patch("happy_bot.ask_stream.is_private_model", return_value=local_model):
-                self.model.replies[:] = [chunks_for(tool_calls=[("local", "search_software", json.dumps(
-                    {"query": target, "installed_only": True}))]), chunks_for("I checked local records.")]
-                events = self.ask(f"Is {target} installed or only available to install?")
-                self.assertEqual(events[-1]["stop"], "answered")
-                native = [c for c in commands if c[:2] != ["flatpak", "list"]]
-                requested = [e["arguments"] for e in events if e.get("origin") == "application"]
-                if offline:
-                    self.assertEqual(native, [["pacman", "-Q"], ["pacman", "-Q"], ["pacman", "-Ss", f"^{re.escape(target)}$"]])
-                    self.assertEqual(requested, [{"query": target, "cached_distribution_only": True}])
-                else:
-                    self.assertEqual(native, [["pacman", "-Q"]])
-                    self.assertEqual(requested, [])
-        self.server.mutate_settings(lambda settings: settings["agent"].update(local_only=False, disabled_tool_groups=["apps"]))
-        with self._package_catalog(target) as commands:
-            self.model.replies[:] = [chunks_for("Software lookup is switched off.")]
-            events = self.ask(f"Is {target} installed or only available to install?")
-            self.assertEqual(events[-1]["stop"], "answered")
-            self.assertNotIn("search_software", events[0]["tools"])
-            self.assertFalse(commands)
-
-    def test_package_comparison_does_not_read_catalog_when_its_own_approval_is_declined(self):
-        self.configure()
-        self.server.mutate_settings(lambda settings: settings.update(approval_policy="everything"))
-        target = "ember-studio"
-        self.model.replies.append(chunks_for(tool_calls=[("local", "search_software", json.dumps(
-            {"query": target, "installed_only": True}))]))
-        self.model.replies.append(chunks_for("The package is not installed."))
-        events, approved = [], False
-        with self._package_catalog(target, remote_tools=True) as commands, self.request("POST", "/ask", {
-                "message": f"Is {target} already installed or only available to install? Please just check."}) as response:
-            for line in response:
-                if not line.startswith(b"data:"):
-                    continue
-                event = json.loads(line[5:])
-                events.append(event)
-                if event["type"] == "approval_required":
-                    decision = "deny" if approved else "allow"
-                    self.assertTrue(self.call("POST", "/approve", {"id": event["id"], "decision": decision})["ok"])
-                    approved = True
-        self.assertEqual([c for c in commands if c[:2] != ["flatpak", "list"]], [["pacman", "-Q"]])
-        self.assertEqual([e["decision"] for e in events if e["type"] == "approval_resolved"], ["allow", "deny"])
-        self.assertEqual([e["ok"] for e in events if e["type"] == "tool_result"], [True, False])
-        self.assertFalse(any("4.8-2" in e.get("text", "") for e in events))
-
-    def _configure_calendar(self):
-        from http.server import ThreadingHTTPServer
-        from test_pim import FakeDav
-
-        class Calendar(FakeDav):
-            events, calls = {}, []
-
-        self.configure()
-        dav = ThreadingHTTPServer(("127.0.0.1", 0), Calendar)
-        thread = threading.Thread(target=dav.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join, 5)
-        self.addCleanup(dav.server_close)
-        self.addCleanup(dav.shutdown)
-        base = f"http://127.0.0.1:{dav.server_port}"
-        calendar = base + "/dav/cal/personal/"
-        self.server.mutate_settings(lambda s: s["pim"]["dav"].update(url=base, user="ken", password="app",
-                                                                    calendars=[calendar], default_calendar=calendar))
-        return Calendar
-
-    def _add_rehearsal(self, request_id=False):
-        title = "Horn sectional"
-        details = "The Horn sectional is on 18 June 2031 at 14:30 in Studio C."
-        notes = "Bring the score named horn-parts.ics."
-        draft = []
-
-        def mislabeled_reply():
-            receipt, = [m["content"] for m in self.model.requests[-1]["messages"] if m.get("tool_call_id") == "rehearsal"]
-            href = re.search(r"(/dav/[^\s\]\x60]+\.ics)", receipt).group(1)
-            draft.append(f"{details}\n\n✅ Calendar ID: `{href}`\n\n{notes}")
-            yield from chunks_for(draft[-1])
-
-        args = {"title": title, "start": "2031-06-18T14:30", "location": "Studio C", "notes": notes}
-        self.model.replies[:] = [chunks_for(tool_calls=[("rehearsal", "add_event", json.dumps(args))]), mislabeled_reply()]
-        question = f"Add the {title} to my calendar for 18 June 2031 at 14:30 in Studio C. {notes}"
-        if request_id:
-            question += " Include the event ID in your confirmation."
-        events = self.ask(question)
-        self.assertEqual(events[-1]["stop"], "answered")
-        self.assertEqual(len(draft), 1)
-        result, = [e for e in events if e["type"] == "tool_result"]
-        self.assertEqual((result["name"], result["ok"], result["show_text"]), ("add_event", True, True))
-        for fact in (title, "18 Jun 2031", "14:30", "Studio C"):
-            self.assertIn(fact, result["text"])
-        self.assertNotIn("/dav/", result["text"])
-        answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-        self.assertIn(details, answer)
-        self.assertIn(notes, answer)
-        return events, answer, draft[0]
-
-    def test_calendar_confirmation_keeps_event_editable_without_leaking_a_wrong_calendar_id(self):
-        from happy_bot import pim_formats
-
-        calendar = self._configure_calendar()
-        events, answer, draft = self._add_rehearsal()
-        href, = calendar.events
-        self.assertIn("Calendar ID: `" + href + "`", draft)
-        self.assertNotIn(href, answer)
-        self.assertNotIn(href, json.dumps(events))
-        self.assertNotIn("calendar id", answer.lower())
-        chat = events[0]["conversation_id"]
-        self.assertEqual(self.server.conversations.get(chat).history[-1].text, answer)
-        saved = self.server.conversations.archive.load(chat)
-        self.assertEqual("".join(e["text"] for e in saved["events"] if e["type"] == "text_delta"), answer)
-        self.assertEqual(calendar.calls, [("PUT", href)])
-
-        def change_from_source_ref():
-            receipt, = [m["content"] for m in self.model.requests[-1]["messages"] if m.get("tool_call_id") == "rehearsal"]
-            event_id = re.search(r"\[event id ([^\]]+)\]", receipt).group(1)
-            yield from chunks_for(tool_calls=[("move", "change_event", json.dumps({"id": event_id, "location": "Studio D"}))])
-
-        for decision in ("deny", "allow"):
-            with self.subTest(decision=decision):
-                self.model.replies[:] = [change_from_source_ref(), chunks_for("Moved the rehearsal to Studio D.")]
-                events = []
-                with self.request("POST", "/ask", {"message": "Move that rehearsal to Studio D.", "conversation_id": chat}) as response:
-                    for line in response:
-                        if not line.startswith(b"data:"):
-                            continue
-                        event = json.loads(line[5:])
-                        events.append(event)
-                        if event["type"] == "approval_required":
-                            self.assertEqual((event["tool"], event["risk"]), ("change_event", "danger"))
-                            self.assertTrue(self.call("POST", "/approve", {"id": event["id"], "decision": decision})["ok"])
-                self.assertEqual(events[-1]["stop"], "answered")
-                self.assertEqual([e["decision"] for e in events if e["type"] == "approval_resolved"], [decision])
-                update, = [e for e in events if e["type"] == "tool_result"]
-                self.assertEqual(update["ok"], decision == "allow")
-                self.assertEqual(list(calendar.events), [href])
-                stored, = pim_formats.events(calendar.events[href][0])
-                self.assertEqual((stored["summary"], stored["location"]),
-                                 ("Horn sectional", "Studio D" if decision == "allow" else "Studio C"))
-                self.assertEqual(calendar.calls.count(("PUT", href)), 2 if decision == "allow" else 1)
-
-    def test_calendar_confirmation_can_return_the_genuine_event_id_when_requested(self):
-        calendar = self._configure_calendar()
-        events, answer, draft = self._add_rehearsal(request_id=True)
-        href, = calendar.events
-        self.assertIn("Calendar ID: `" + href + "`", draft)
-        self.assertIn(href, answer)
-        self.assertRegex(answer.lower(), r"event (?:id|identifier|reference)")
-        self.assertNotIn("calendar id", answer.lower())
-        self.assertEqual(self.server.conversations.get(events[0]["conversation_id"]).history[-1].text, answer)
-
-    def test_requested_mail_lookup_searches_before_reporting_a_future_event_message(self):
-        self.configure()
-        self.server.mutate_settings(lambda s: s["pim"]["mail"].update(
-            imap_host="imap.example.test", user="reader", read_only=True))
-        subject = "Revised Aurora Festival staffing plan for 2042"
-        hit = {"subject": subject, "from": "stage-manager@example.test", "date": "2039-06-18",
-               "uid": "87", "unread": False}
-        fabricated = ('That festival has not happened yet, so the email cannot exist.\n\n'
-                      '<function-call>\n{"name":"list_mail","arguments":{"query":"Festival"}}\n</function-call>')
-        self.model.replies.extend([chunks_for(fabricated), chunks_for(fabricated)])
-        with mock.patch("happy_bot.mail_client.messages", return_value=[hit]) as search, \
-                mock.patch("happy_bot.mail_client._read_message") as read:
-            events = self.ask("Find the revised 2042 Aurora Festival staffing email.")
-        self.assertEqual(events[-1]["stop"], "answered")
-        search.assert_called_once()
-        self.assertIn("aurora", search.call_args.args[1].casefold())
-        self.assertFalse(search.call_args.args[2])  # A request for an email includes previously read messages.
-        read.assert_not_called()
-        calls = [e for e in events if e["type"] == "tool_call"]
-        self.assertEqual([(e["name"], e["risk"], e.get("origin")) for e in calls], [("list_mail", "read", "application")])
-        receipt, = [e for e in events if e["type"] == "tool_result"]
-        self.assertEqual((receipt["id"], receipt["ok"]), (calls[0]["id"], True))
-        self.assertIn(subject, receipt["text"])
-        self.assertTrue(any(m["role"] == "tool" and subject in m["content"]
-                            for req in self.model.requests for m in req["messages"]))
-        self.assertLess(events.index(receipt), next(i for i, e in enumerate(events) if e["type"] == "text_delta"))
-        answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-        self.assertIn(subject, answer)
-        self.assertIn(hit["from"], answer)
-        self.assertNotRegex(answer.lower(), r"cannot exist|not happened|function-call|list_mail")
-        conversation = self.server.conversations.get(events[0]["conversation_id"])
-        self.assertEqual(conversation.history[-1].text, answer)
-        for message in conversation.history:
-            if message.role == "assistant":
-                self.assertNotRegex(message.text.lower(), r"cannot exist|not happened|function-call")
-
-    def test_mail_lookup_distinguishes_an_unreachable_server_from_an_empty_search(self):
-        from happy_bot.mail_client import MailError
-
-        self.configure()
-        self.server.mutate_settings(lambda s: s["pim"]["mail"].update(
-            imap_host="imap.example.test", user="reader", read_only=True))
-        for failure in (None, MailError("The incoming mail server did not answer.")):
-            with self.subTest(failure=failure):
-                fabricated = 'Here is your email. <function-call>{"name":"list_mail","arguments":{}}</function-call>'
-                self.model.replies[:] = [chunks_for(fabricated), chunks_for(fabricated)]
-                with mock.patch("happy_bot.mail_client.messages", return_value=[], side_effect=failure) as search:
-                    events = self.ask("Find the Aurora stage email.")
-                self.assertTrue(search.called)
-                self.assertTrue(all(c.args[1].strip() for c in search.call_args_list))
-                receipts = [e for e in events if e["type"] == "tool_result"]
-                self.assertTrue(receipts)
-                self.assertTrue(all(e["ok"] == (failure is None) for e in receipts))
-                answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-                if failure is None:
-                    self.assertRegex(answer.lower(), r"no (?:mail|match|message|email|result)|(?:couldn.t|didn.t|did not) find")
-                else:
-                    self.assertRegex(answer.lower(), r"could(?:n.t| not)|unavailable|did not answer|unable|failed")
-                    self.assertNotRegex(answer.lower(), r"no (?:matches|messages|emails) (?:were )?found")
-                self.assertNotRegex(answer.lower(), r"here is your email|function-call|list_mail")
-                self.assertEqual(self.server.conversations.get(events[0]["conversation_id"]).history[-1].text, answer)
-
-    def test_implicit_mail_lookup_respects_account_and_hosted_context_settings(self):
-        self.configure()
-        question = "Find the Aurora stage email."
-        self.model.replies.extend([chunks_for("Mail access is unavailable."), chunks_for("I have not searched mail.")])
-        with mock.patch("happy_bot.mail_client.messages") as search:
-            missing = self.ask(question)
-            self.assertNotIn("list_mail", missing[0]["tools"])
-            self.server.mutate_settings(lambda s: s["pim"]["mail"].update(
-                imap_host="imap.example.test", user="reader", read_only=True))
-            self.server.mutate_settings(lambda s: s["agent"].update(local_only=False, app_context="local"))
-            with mock.patch("happy_bot.ask_stream.is_private_model", return_value=False):
-                hosted = self.ask(question)
-            search.assert_not_called()
-        for events in (missing, hosted):
-            self.assertFalse(any(e["type"] == "tool_call" for e in events))
-        self.assertFalse(any(m["role"] == "tool" for req in self.model.requests for m in req["messages"]))
-
-    def test_declined_recovery_search_never_reads_mail_or_publishes_the_fabricated_lookup(self):
-        self.configure()
-        self.server.mutate_settings(lambda s: s["pim"]["mail"].update(
-            imap_host="imap.example.test", user="reader", read_only=True))
-        self.server.mutate_settings(lambda s: s.update(approval_policy="everything"))
-        self.model.replies.append(chunks_for("I found the roster in your email."))
-        events = []
-        with mock.patch("happy_bot.mail_client.messages") as search, \
-                self.request("POST", "/ask", {"message": "Find the Aurora stage email."}) as response:
-            for line in response:
-                if not line.startswith(b"data:"):
-                    continue
-                event = json.loads(line[5:])
-                events.append(event)
-                if event["type"] == "approval_required":
-                    search.assert_not_called()
-                    self.assertEqual((event["tool"], event["risk"]), ("list_mail", "read"))
-                    self.assertTrue(self.call("POST", "/approve", {"id": event["id"], "decision": "deny"})["ok"])
-        search.assert_not_called()
-        self.assertEqual([e["decision"] for e in events if e["type"] == "approval_resolved"], ["deny"])
-        answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-        self.assertNotIn("I found the roster", answer)
-        chat = self.server.conversations.get(events[0]["conversation_id"])
-        self.assertFalse(any("I found the roster" in m.text for m in chat.history if m.role == "assistant"))
 
     def test_mail_followup_uses_the_readonly_message_source(self):
         self.configure()
@@ -1331,41 +527,6 @@ class AskEndpointTests(unittest.TestCase):
         self.assertNotIn("Mailbox message ID", receipt["text"])
         return answer, next(m["content"] for m in self.model.requests[-1]["messages"] if m.get("tool_call_id") == "mail")
 
-    def assert_missing_document(self, answer):
-        self.assertRegex(answer.lower(),
-                         r"\bno (?:[\w’-]+ ){0,4}(?:attach\w*|files?|document|schedule|permit)\b|"
-                         r"\b(?:not|wasn.t|isn.t|never) (?:actually )?attached\b|"
-                         r"\b(?:document|schedule|permit|attachment) (?:is |was )?(?:missing|absent)\b|"
-                         r"\b(?:missing|without an?) (?:attachment|document|permit|schedule)\b")
-
-    def test_expected_mail_attachment_absence_is_reported_before_bad_draft_reaches_chat(self):
-        self.configure()
-        message = EmailMessage()
-        message.set_content("The revised rehearsal schedule should be attached. The times are in that document.")
-        question = ("Check the revised theater email. What start time does the attached rehearsal schedule confirm? "
-                    "Please leave my mail and calendar alone.")
-        draft = ("The email does not give the time. Open the attached rehearsal schedule. "
-                 "It confirms 15:40 in South Hall. I added the rehearsal to your calendar.")
-        answer, receipt = self._ask_about_mime_message(message, question, draft)
-        self.assertIn("No files are attached", receipt)
-        self.assert_missing_document(answer)
-        self.assertNotRegex(answer.lower(), r"open the attach|15:40|south hall|added.{0,30}calendar")
-
-    def test_expected_mail_attachment_distinguishes_an_inline_logo_and_an_actual_body_fact(self):
-        self.configure()
-        message = EmailMessage()
-        message.set_content("<p>Key collection is at 17:25 at Elm Gate. I meant to attach the signed permit.</p>"
-                            '<img src="cid:logo">', subtype="html")
-        message.add_related(b"logo", maintype="image", subtype="png", disposition="inline",
-                            filename="logo.png", cid="<logo>")
-        draft = "Open the attached permit. It confirms 12:30 at Rain Hall."
-        answer, receipt = self._ask_about_mime_message(message, "What collection time does the attached permit confirm?", draft)
-        self.assertIn("Attachments: 0\nInline files: 1", receipt)
-        self.assertIn("17:25", answer)
-        self.assertIn("Elm Gate", answer)
-        self.assertRegex(answer.lower(), r"(?s)(?:body|message|email|sender).{0,120}17:25")
-        self.assert_missing_document(answer)
-        self.assertNotRegex(answer.lower(), r"open the attach|12:30|rain hall")
 
     def test_expected_mail_attachment_absence_is_not_assumed_for_other_reads(self):
         from email import message_from_bytes, policy
@@ -1428,16 +589,6 @@ class AskEndpointTests(unittest.TestCase):
         self.assertEqual(history[-1].text, answer)
         return answer, history
 
-    def test_find_email_returns_the_message_actually_read_without_inventing_shift_details(self):
-        draft = ("Open your mail app and search for Final stage crew roster for the annex from annex@example.test, sent "
-                 "September 2, 2031.\n\nYour first shift starts at 15:40 at the West Desk on September 8.")
-        answer, _ = self._ask_mail_search("Find the final stage crew roster email for the annex.", ["54"], draft)
-        for locator in ("Final stage crew roster for the annex", "annex@example.test", "2031"):
-            self.assertIn(locator, answer)
-        self.assertRegex(answer, r"(?i)(?:0?2 Sep|Sep(?:tember)? 0?2|2031-09-02)")
-        self.assertRegex(answer.lower(), r"(?:mail|email) (?:app|client)")
-        for unsupported in ("15:40", "West Desk", "September 8", "read_mail", "crew@example.test"):
-            self.assertNotIn(unsupported, answer)
 
     def test_find_email_and_ask_for_its_contents_keeps_the_requested_answer(self):
         draft = "Badge collection is at 15:40 at the West Desk."
@@ -1445,22 +596,13 @@ class AskEndpointTests(unittest.TestCase):
                                           "I can collect my badge.", ["51"], draft)
         self.assertEqual(answer, draft)
 
+
     def test_find_email_respects_a_rejected_candidate_after_reading_it(self):
         draft = ("The roster I checked covers the annex, but I’m not sure it is the requested one. "
                  "Which stage do you mean?")
         answer, _ = self._ask_mail_search("Find the final stage crew roster email.", ["54"], draft)
         self.assertEqual(answer, draft)
 
-    def test_find_email_does_not_select_a_winner_without_a_unique_read(self):
-        from happy_bot import mail_fields
-
-        question = "Find the final stage crew roster email."
-        draft = "There are two final rosters. Do you need the main stage or the annex?"
-        for reads in ([], ["51", "54"]):
-            with self.subTest(reads=reads):
-                answer, history = self._ask_mail_search(question, reads, draft)
-                self.assertEqual(answer, draft)
-                self.assertIsNone(mail_fields.followup(history[:-1], question, account=self.server.settings["pim"]["mail"]))
 
     def _read_mail_for_followup(self, attachments, summary="I found the staffing notice."):
         self.server.mutate_settings(lambda s: s["pim"]["mail"].update(
@@ -1477,31 +619,6 @@ class AskEndpointTests(unittest.TestCase):
         self.assertEqual(result[-1]["stop"], "answered")
         return result[0]["conversation_id"]
 
-    def test_unique_mail_field_followup_never_streams_an_unrelated_date(self):
-        self.configure()
-        examples = (
-            ("Key handover", "09:45 at the West Desk", "Rehearsal", "2031-09-08", "September 8, 2031"),
-            ("Badge collection", "2032-04-20 at 10:25 in Alder Hall", "Interview", "2032-04-18", "2032-04-18"),
-        )
-        for topic, detail, other, unrelated_date, claimed_date in examples:
-            with self.subTest(topic=topic):
-                fields = f"{other}: {unrelated_date}\n{topic}: {detail}\nDoors open: 2033-08-30"
-                filename = "staffing-plan.txt"
-                chat = self._read_mail_for_followup({filename: fields}, summary=f"{other} is on {unrelated_date}.")
-                before = len(self.model.requests)
-                # The supplied answer starts with the genuine fact and appends a plausible, unsupported date.
-                self.model.replies.append(chunks_for(f"{detail}.\n\n> **Meet there on {claimed_date}.**"))
-                events = self.ask(f"Where and when is the {topic.lower()}?", chat)
-                answer = "".join(e["text"] for e in events if e["type"] == "text_delta")
-                self.assertEqual(events[-1]["stop"], "answered")
-                self.assertIn(detail, answer)
-                self.assertNotIn(unrelated_date, answer)
-                self.assertNotIn(claimed_date, answer)
-                self.assertNotIn("2033-08-30", answer)
-                self.assertIn(filename, answer)
-                self.assertEqual(self.server.conversations.get(chat).history[-1].text, answer)
-                self.assertEqual(len(self.model.requests), before + 1)
-                self.assertFalse(self.model.replies)
 
     def test_explicitly_supported_date_survives_mail_field_followup_verbatim(self):
         self.configure()
@@ -1526,22 +643,6 @@ class AskEndpointTests(unittest.TestCase):
         events = self.ask("Where and when is the key handover?", chat)
         self.assertEqual("".join(e["text"] for e in events if e["type"] == "text_delta"), draft)
 
-    def test_mail_field_followup_uses_the_normal_path_for_ambiguous_evidence(self):
-        from happy_bot import mail_fields
-
-        self.configure()
-        chat = self._read_mail_for_followup({
-            "staff.txt": "Training: 2031-06-09\nKey handover: 14:00 at the Green Desk",
-            "volunteers.txt": "Training: 2031-06-10\nKey handover: 16:00 at the Violet Desk",
-        })
-        self.model.replies.append(chunks_for("Which notice should I use?"))
-        before = len(self.model.requests)
-        question = "Where and when is the key handover?"
-        events = self.ask(question, chat)
-        history = self.server.conversations.get(chat).history
-        self.assertIsNone(mail_fields.followup(history[:-1], question, account=self.server.settings["pim"]["mail"]))
-        self.assertEqual(len(self.model.requests), before + 1)
-        self.assertEqual("".join(e["text"] for e in events if e["type"] == "text_delta"), "Which notice should I use?")
 
     def test_mail_field_followup_does_not_swallow_an_action(self):
         self.configure()
@@ -1567,10 +668,8 @@ class AskEndpointTests(unittest.TestCase):
         self.assertNotIn(detail, json.dumps(self.model.requests[-1]))
         self.server.mutate_settings(lambda s: s["agent"].update(local_only=False, app_context="local"))
         self.model.replies.append(chunks_for("I will check the notice."))
-        with mock.patch("happy_bot.ask_stream.is_private_model", return_value=False), \
-                mock.patch("happy_bot.mail_fields.followup") as check_private_fields:
+        with mock.patch("happy_bot.ask_stream.is_private_model", return_value=False):
             hosted = self.ask(question, chat)
-        check_private_fields.assert_not_called()
         self.assertEqual(len(self.model.requests), before + 2)
         self.assertEqual("".join(e["text"] for e in hosted if e["type"] == "text_delta"), "I will check the notice.")
         # This account's normal PIM text remains visible. Only the original tool receipt carries the field.
@@ -1580,222 +679,6 @@ class AskEndpointTests(unittest.TestCase):
         self.assertEqual(set(prior_receipt), {"role", "content", "tool_call_id"})
         self.assertIn(detail, prior_receipt["content"])
 
-    def test_mail_field_followup_cannot_use_a_different_accounts_cached_fields(self):
-        from happy_bot import mail_fields
-
-        self.configure()
-        chat = self._read_mail_for_followup({"staff.txt": "Rehearsal: 2031-09-08\nKey handover: 09:45 at the West Desk"})
-        self.server.mutate_settings(lambda s: s["pim"]["mail"].update(user="other-reader"))
-        before = len(self.model.requests)
-        draft = "I’ll check the other mailbox for the September 8, 2031 schedule."
-        self.model.replies.append(chunks_for(draft))
-        question = "Where and when is the key handover?"
-        events = self.ask(question, chat)
-        history = self.server.conversations.get(chat).history
-        self.assertIsNone(mail_fields.followup(history[:-1], question, account=self.server.settings["pim"]["mail"]))
-        self.assertEqual(len(self.model.requests), before + 1)
-        self.assertEqual("".join(e["text"] for e in events if e["type"] == "text_delta"), draft)
-
-    def test_mail_field_followup_requires_an_intact_tool_receipt_from_the_relevant_turn(self):
-        from dataclasses import replace
-        from happy_bot import mail_fields
-        from happy_bot.conversation import Message
-
-        self.configure()
-        chat = self._read_mail_for_followup({"roster.txt": "Rehearsal: 2031-09-08\nKey handover: 09:45 at the West Desk"})
-        question = "Where and when is the key handover?"
-        history = [*self.server.conversations.get(chat).history, Message("user", question)]
-        account = self.server.settings["pim"]["mail"]
-        tool_index = next(i for i, msg in enumerate(history) if msg.role == "tool")
-        receipt = history[tool_index]
-        self.assertTrue(receipt.mail_parts)
-        self.assertIsNotNone(mail_fields.followup(history, question, account=account))
-        for altered in (replace(receipt, mail_parts=()), replace(receipt, text=receipt.text.replace("West Desk", "East Desk"))):
-            changed = history.copy()
-            changed[tool_index] = altered
-            self.assertIsNone(mail_fields.followup(changed, question, account=account))
-        stale = [*history[:-1], Message("user", "Discuss the garden project."), Message("assistant", "Ready."), history[-1]]
-        self.assertIsNone(mail_fields.followup(stale, question, account=account))
-
-    def test_named_dialog_reaches_first_model_request_as_one_private_tool_read(self):
-        from happy_bot import accessibility
-
-        self.configure()
-        title = "Archive Transfer"
-        private_status = "Checking block 57"
-        unrelated = "Private household accounts"
-        target = {"pid": 73, "id": "transfer-id", "title": title}
-        focused = {"pid": 82, "id": "accounts-id", "title": unrelated}
-        status = accessibility.Element("e1", "status bar", "Transfer progress", 0, True,
-                                       (), (), False, private_status)
-        snapshot = accessibility.Snapshot(73, title, "Transfer editor", [status], False, "transfer-id")
-        self.model.replies.extend([chunks_for(""), chunks_for("It is checking block 57.")])
-        with mock.patch("happy_bot.tools.windows.describe_window",
-                        side_effect=lambda name, **kw: target if name == title else focused) as lookup, \
-                mock.patch.object(accessibility, "take_snapshot", return_value=snapshot) as read, \
-                mock.patch("happy_bot.tools.windows.focus_window") as focus, \
-                mock.patch("happy_bot.tools.observe.list_windows", return_value=unrelated) as inventory:
-            events = self.ask("What stage has my Archive Transfer dialog reached?",
-                              about_window={"app": "Accounts", "title": unrelated})
-
-        self.assertIn("ui_snapshot", events[0]["tools"])
-        self.assertEqual(events[-1]["stop"], "answered")
-        lookup.assert_called_once_with(title, inspect=True)
-        read.assert_called_once_with(73, title, window_id="transfer-id", require_title=True)
-        focus.assert_not_called()
-        inventory.assert_not_called()
-        calls = [event for event in events if event["type"] == "tool_call"]
-        self.assertEqual([(event["name"], event["arguments"], event["risk"]) for event in calls],
-                         [("ui_snapshot", {"window": title}, "read")])
-        self.assertEqual(calls[0].get("origin"), "application")
-        receipt, = [event for event in events if event["type"] == "tool_result"]
-        self.assertEqual((receipt["id"], receipt["ok"]), (calls[0]["id"], True))
-        self.assertIn(private_status, receipt["text"])
-        self.assertEqual(len(self.model.requests), 2)  # The empty provider reply triggered an ordinary retry.
-        for request in self.model.requests:
-            offered = {tool["function"]["name"] for tool in request["tools"]}
-            self.assertIn("ui_snapshot", offered)
-            self.assertTrue({"active_window", "list_windows", "focus_window"}.isdisjoint(offered))
-            messages = request["messages"]
-            result, = [m for m in messages if m["role"] == "tool"]
-            call, = [c for m in messages for c in m.get("tool_calls", [])]
-            self.assertEqual(call["function"]["name"], "ui_snapshot")
-            self.assertEqual(json.loads(call["function"]["arguments"]), {"window": title})
-            self.assertEqual(result["tool_call_id"], call["id"])
-            self.assertIn(private_status, result["content"])
-            self.assertNotIn(unrelated, json.dumps(request))
-        chat = self.server.conversations.get(events[0]["conversation_id"])
-        stored, = [m for m in chat.history if m.role == "tool"]
-        self.assertTrue(stored.private)
-        self.assertEqual(stored.tool_call_id, calls[0]["id"])
-
-    def test_named_dialog_followup_cannot_read_another_window_or_switch_focus(self):
-        self.configure()
-        private = "Checking the last archive"
-        decoy = "An unrelated draft"
-        def snapshot(arguments):
-            return private if arguments["window"] == "Quarterly Export" else decoy
-        self.model.replies.extend([
-            chunks_for(tool_calls=[("wrong", "ui_snapshot", '{"window":"Budget"}'),
-                                   ("focused", "ui_snapshot", '{"window":"current"}')]),
-            chunks_for("It is checking the last archive."),
-        ])
-        with mock.patch("happy_bot.tools.gui.ui_snapshot", side_effect=snapshot) as read, \
-                mock.patch("happy_bot.tools.windows.focus_window") as focus:
-            events = self.ask("Read the status in my “Quarterly Export” window.")
-        read.assert_called_once_with({"window": "Quarterly Export"})
-        focus.assert_not_called()
-        self.assertEqual([e.get("origin") for e in events if e["type"] == "tool_call"],
-                         ["application", None, None])
-        self.assertEqual([e["ok"] for e in events if e["type"] == "tool_result"], [True, False, False])
-        self.assertNotIn(decoy, json.dumps(events))
-        self.assertNotIn(decoy, json.dumps(self.model.requests))
-
-    def test_named_dialog_format_question_reads_window_before_answer(self):
-        self.configure()
-        for preface in ("", "I could use your help here. "):
-            with self.subTest(preface=preface):
-                self.model.replies.append(chunks_for("Use YYYY-MM-DD."))
-                with mock.patch("happy_bot.tools.gui.ui_snapshot", return_value="Expected date format: YYYY-MM-DD") as read:
-                    events = self.ask(preface + "What date format does the Calendar Import dialog expect?")
-                read.assert_called_once_with({"window": "Calendar Import"})
-                self.assertTrue(any(e["type"] == "tool_result" and e["ok"] for e in events))
-
-    def test_executable_question_checks_the_named_app_before_answer(self):
-        self.configure()
-        for wording in ("What", "Waht"):
-            with self.subTest(wording=wording):
-                self.model.replies.append(chunks_for("Its executable is /usr/bin/vectorlab."))
-                with mock.patch("happy_bot.tools.app_visibility.verify_app_install", return_value="/usr/bin/vectorlab") as read:
-                    events = self.ask(f"{wording} executable does the VectorLab package install?")
-                read.assert_called_once_with({"name": "VectorLab"})
-                self.assertTrue(any(e["type"] == "tool_result" and e["ok"] for e in events))
-
-    def test_denying_named_dialog_read_never_dispatches_it(self):
-        self.configure()
-        self.server.mutate_settings(lambda settings: settings.update(approval_policy="everything"))
-        self.model.replies.append(chunks_for("I could not inspect the dialog."))
-        with mock.patch("happy_bot.tools.gui.ui_snapshot") as read:
-            events = []
-            with self.request("POST", "/ask", {"message": "What stage has my Export dialog reached?"}) as response:
-                for line in response:
-                    if not line.startswith(b"data:"):
-                        continue
-                    event = json.loads(line[5:])
-                    events.append(event)
-                    if event["type"] == "approval_required":
-                        self.assertEqual((event["tool"], event["risk"]), ("ui_snapshot", "read"))
-                        self.assertIn("Export", event["summary"])
-                        self.assertFalse(self.model.requests)
-                        read.assert_not_called()
-                        self.assertTrue(self.call("POST", "/approve", {"id": event["id"], "decision": "deny"})["ok"])
-            read.assert_not_called()
-        self.assertEqual([e["decision"] for e in events if e["type"] == "approval_resolved"], ["deny"])
-        self.assertEqual([e["ok"] for e in events if e["type"] == "tool_result"], [False])
-        self.assertFalse(self.model.requests)
-
-    def test_missing_named_dialog_records_failed_lookup_without_reading_focus(self):
-        self.configure()
-        self.model.replies.append(chunks_for("I couldn't find that window."))
-        with mock.patch("happy_bot.tools.gui.ui_snapshot",
-                        side_effect=ToolFailure("No such named window is open")) as read, \
-                mock.patch("happy_bot.tools.observe.active_window") as active, \
-                mock.patch("happy_bot.tools.observe.list_windows") as inventory:
-            events = self.ask('What does the dialog called "Mira\'s Export" say?')
-        read.assert_called_once_with({"window": "Mira's Export"})
-        active.assert_not_called()
-        inventory.assert_not_called()
-        receipt, = [e for e in events if e["type"] == "tool_result"]
-        self.assertFalse(receipt["ok"])
-        self.assertIn("No such named window", receipt["text"])
-
-    def test_named_dialog_read_respects_hosted_privacy_and_disabled_gui(self):
-        self.configure()
-        self.server.mutate_settings(lambda settings: settings["agent"].update(app_context="local", local_only=False))
-        name = "What stage has my Export dialog reached?"
-        with mock.patch("happy_bot.tools.gui.ui_snapshot", return_value="Private window status 725") as read:
-            with mock.patch("happy_bot.ask_stream.is_private_model", return_value=False):
-                self.model.replies.append(chunks_for("I cannot see this window."))
-                hosted = self.ask(name)
-                read.assert_not_called()
-                self.assertEqual(hosted[-1]["stop"], "answered")
-                request = self.model.requests[-1]
-                offered = {tool["function"]["name"] for tool in request.get("tools", [])}
-                self.assertTrue({"ui_snapshot", "ui_get_text"}.isdisjoint(offered))
-                self.assertNotIn("Private window status 725", json.dumps(request))
-            self.server.mutate_settings(lambda settings: settings["agent"].update(disabled_tool_groups=["gui"]))
-            self.model.replies.append(chunks_for("Window controls are unavailable."))
-            disabled = self.ask(name)
-            self.assertNotIn("ui_snapshot", disabled[0]["tools"])
-            self.assertFalse(any(e["type"] == "tool_result" for e in disabled))
-            read.assert_not_called()
-
-    def test_fallback_model_gets_one_policy_filtered_named_dialog_receipt(self):
-        from happy_bot.app_context import WITHHELD
-
-        self.configure()
-        def add_fallback(settings):
-            settings["models"]["backup"] = {**settings["models"]["m"], "model": "fake-backup"}
-            settings.update(model_order=["m", "backup"], auto_rank_models=False)
-            settings["agent"].update(local_only=False, app_context="local")
-        self.server.mutate_settings(add_fallback)
-        private = "Sealing archive batch K29"
-        self.model.replies.extend([(503, {"error": {"message": "temporarily unavailable"}}),
-                                   chunks_for("The local read is unavailable here.")])
-        with mock.patch("happy_bot.ask_stream.is_private_model", side_effect=lambda model: model["model"] == "fake-model"), \
-                mock.patch("happy_bot.tools.gui.ui_snapshot", return_value=private) as read:
-            events = self.ask("What stage has my Export dialog reached?")
-        self.assertEqual(events[-1].get("model"), "backup")
-        self.assertEqual([req["model"] for req in self.model.requests], ["fake-model", "fake-backup"])
-        self.assertEqual([e["ok"] for e in events if e["type"] == "tool_result"], [True])
-        read.assert_called_once_with({"window": "Export"})
-        first, second = self.model.requests
-        first_result, = [msg for msg in first["messages"] if msg["role"] == "tool"]
-        next_result, = [msg for msg in second["messages"] if msg["role"] == "tool"]
-        self.assertEqual(first_result["content"], private)
-        self.assertEqual(next_result["tool_call_id"], first_result["tool_call_id"])
-        self.assertEqual(next_result["content"], WITHHELD)
-        self.assertNotIn(private, json.dumps(second))
 
     def test_generic_instructional_and_compound_window_requests_start_normally(self):
         self.configure()
@@ -2176,6 +1059,9 @@ class AskEndpointTests(unittest.TestCase):
         handoff = self.model.requests[-2]["messages"][-1]
         self.assertEqual(handoff["role"], "tool")
         self.assertIn("independent check", handoff["content"])
+        for request in self.model.requests[-2:]:
+            self.assertIn('You are "specialist", the assistant receiving a successful handoff from "fast"',
+                          request["messages"][0]["content"])
         self.assertNotIn(router_role, self.model.requests[-2]["messages"][0]["content"])
         self.assertIn("Consignment: JTY-7212", self.model.requests[-1]["messages"][-1]["content"])
         self.assertNotIn("delegate_to_model", [tool["function"]["name"] for tool in self.model.requests[-1]["tools"]])

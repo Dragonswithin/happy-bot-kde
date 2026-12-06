@@ -5,7 +5,9 @@ offered this tool. It writes the prompt from the user's request; ``edit`` names 
 instead of starting afresh: a picture made earlier in the conversation (its ``id`` from an earlier
 result) or a picture file on this computer (an attached picture's ``path``, which attachments.py puts in
 the request). With ``detailed_prompts`` off (pictures.py), the model is told to use the user's own
-words instead of writing a full description. ``pictures.generate`` checks family-safe, the spending limit and Local only, asks the
+words instead of writing a full description. ``lettering`` is the model's own reading of whether the user
+asked for words in the picture; it alone decides whether pictures.py leaves its "no text" sentence off.
+``pictures.generate`` checks family-safe, the spending limit and Local only, asks the
 service, keeps the picture and records its cost. The result text the AI reads holds the picture's id and
 cost, never the picture; the popup draws it as a card (``picture_card``, PicturesCard.qml) with Save,
 Copy, Open and Set as wallpaper.
@@ -38,7 +40,7 @@ def make(read_settings: Callable[[], dict[str, Any]], arguments: dict[str, Any])
     if not isinstance(edit, list) or len(edit) > MAX_EDIT_INPUTS or not all(isinstance(item, str) for item in edit):
         raise ToolFailure(f"edit must list at most {MAX_EDIT_INPUTS} picture ids or picture file paths")
     try:
-        made = pictures.generate(read_settings(), prompt, size, edit)
+        made = pictures.generate(read_settings(), prompt, size, edit, lettering=arguments.get("lettering") is True)
     except pictures.PictureError as error:
         raise ToolFailure(str(error)) from error
     return json.dumps({"pictures": [{"id": item["id"], "cost": item.get("cost", 0)} for item in made],
@@ -87,6 +89,10 @@ def picture_tools(read_settings: Callable[[], dict[str, Any]] | None) -> list[To
             "edit": {"type": "array", "items": {"type": "string"},
                      "description": "Pictures to change instead of starting afresh: an id from an earlier "
                                     "make_picture result, or the path of a picture file the user attached"},
+            "lettering": {"type": "boolean",
+                          "description": "True when the user asks for words in the picture (a caption, a sign, a "
+                                         "title, a logo with a name); put the exact words in the prompt in quotes. "
+                                         "Otherwise omit it, and stray text is kept out."},
         }, ["prompt"]),
         RISK_CHANGE, lambda arguments: make(read_settings, arguments),
         summarize=lambda arguments: (f"Change a picture: {arguments.get('prompt', '?')}" if arguments.get("edit")

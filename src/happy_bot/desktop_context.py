@@ -12,6 +12,9 @@ Nothing here changes desktop state except ``take_screenshot``, which writes a
 PNG into the daemon's runtime directory. A missing tool, a DBus failure or a
 timeout is reported in the returned dictionary (``available``/``error``),
 never raised.
+
+``wayland_clipboard_text`` and ``set_wayland_clipboard`` read and set the clipboard with ``wl-paste`` and
+``wl-copy`` (wl-clipboard); selection_fix.py and tools/system.py share them.
 """
 
 from __future__ import annotations
@@ -72,6 +75,27 @@ def run_command(command: list[str], timeout: float = 5.0) -> dict[str, Any]:
 def qdbus_call(args: list[str], timeout: float = 4.0) -> dict[str, Any]:
     command = [shutil.which("qdbus6") or "/usr/bin/qdbus6", *args]
     return run_command(command, timeout=timeout)
+
+
+def wayland_clipboard_text() -> str | None:
+    if not shutil.which("wl-paste"):
+        return None
+    try:
+        done = subprocess.run(["wl-paste", "--no-newline", "--type", "text/plain"], capture_output=True,
+                              timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
+
+
+def set_wayland_clipboard(text: str) -> None:
+    if not shutil.which("wl-copy"):
+        raise RuntimeError("wl-copy (from wl-clipboard) is needed to set the clipboard")
+    try:
+        subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8"], input=text.encode("utf-8"),
+                       timeout=5, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"the clipboard could not be set ({error})") from error
 
 
 def clipboard_context() -> dict[str, Any]:

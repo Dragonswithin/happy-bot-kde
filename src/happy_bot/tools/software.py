@@ -32,6 +32,14 @@ model what it needs to choose well and report accurately:
 - ``firmware_updates`` lists available firmware updates (``fwupdmgr``).
 
 Everything is ``read`` except changing a Flatpak permission (``change``).
+
+``search_software`` returns facts by default (``operation`` "inspect"). The model asks for more only when
+the user's request needs it: "install" adds the install commands, "remove" the removal command of the
+installed copy, and "commands" the programs an installed package provides and whether it has a menu entry
+(``installed_software.report``). ``check_updates`` likewise lists by default; ``source`` narrows it to one
+source and ``include_update_command`` adds the one command that applies everything. The AUR counts as a
+source only on Arch-based systems. ``firmware_updates`` labels each device's name, installed version and
+offered versions, says when external power is required, and tells "no updates" from "could not check".
 """
 
 from __future__ import annotations
@@ -48,7 +56,7 @@ from typing import Any
 from ..desktop_context import run_command
 from . import installed_software
 from .power import run_checked
-from .registry import AssessedArguments, RISK_CHANGE, RISK_READ, Tool, ToolFailure, ToolResult, object_schema
+from .registry import RISK_CHANGE, RISK_READ, Tool, ToolFailure, ToolResult, object_schema
 
 PACMAN_LOG = Path("/var/log/pacman.log")
 MAX_HITS = 15
@@ -58,13 +66,6 @@ _PACKAGE_ACTION = ("For a requested install or removal, "
                    "submit the matching command with run_in_terminal once the target and source are clear. "
                    "Submitting a system installation or removal opens its approval card. When the user asks "
                    "to approve the change, use that card. If they decline, stop.")
-
-
-def _optional(command: list[str], timeout: float = 60) -> str:
-    if not shutil.which(command[0]):
-        return ""
-    result = run_command(command, timeout=timeout)
-    return result["stdout"] if result["ok"] else ""
 
 
 def _catalogue_search(command, source, *, timeout=60, empty_exit=None):
@@ -87,10 +88,7 @@ def _catalogue_section(title, entries, warning, visible):
 
 
 def _search_scope(arguments):
-    scope = getattr(arguments, "package_scope", None)
-    if scope in ("installed", "distribution"):
-        return scope
-    if arguments.get("installed_only") is True:
+    if arguments.get("operation") in ("remove", "commands") or arguments.get("installed_only") is True:
         return "installed"
     return "distribution" if arguments.get("cached_distribution_only") is True else "combined"
 
@@ -108,28 +106,27 @@ def search_software(arguments: dict[str, Any]) -> str:
     query = str(arguments.get("query") or "").strip()
     if not query or not re.fullmatch(r"[\w+@][\w .+:@-]{0,254}", query):
         raise ToolFailure("'query' must be a short name to search for")
-    evidence = arguments if isinstance(arguments, AssessedArguments) else None
-    overview = getattr(evidence, "package_overview", False)
     search_scope = _search_scope(arguments)
-    user_scope = getattr(arguments, "package_scope", None)
-    if evidence is not None:
-        evidence.package_read = search_scope
-    # An explicit distribution-only find does not need the installed inventory. The ordinary
-    # cached comparison checks both, including when only its second half was missing.
-    local = None if user_scope == "distribution" else installed_software.report(query, evidence=evidence)
+    operation = arguments.get("operation", "inspect")
+    if operation == "commands":
+        return installed_software.report(query, commands=True)
+    if operation not in ("inspect", "install", "remove"):
+        raise ToolFailure("Choose inspect, commands, install or remove for operation.")
+    action_hint = " " + _PACKAGE_ACTION if operation != "inspect" else ""
+    local = installed_software.report(query, removal=operation == "remove")
     if search_scope == "installed":
         scope = "Repository availability was not checked."
-        if user_scope == "installed" or overview:
-            return ToolResult(f"{local}\n{scope}", f"Package: {query}\n{local.user_text}\n{scope}")
+        if operation == "remove":
+            return ToolResult(f"{local}\n{_PACKAGE_ACTION}", f"Package: {query}\n{local.user_text}\n{scope}")
         return ToolResult(f"{local}\n{scope} If the user also asks whether this package is available to install, "
                           "call search_software again with the same query and installed_only=false before answering. "
-                          f"For an installed-only question, report the local result. {_PACKAGE_ACTION}",
+                          f"For an installed-only question, report the local result.{action_hint}",
                           f"Package: {query}\n{local.user_text}\n{scope}")
-    sections = [local] if local else []
-    if local and not overview:
-        sections.append("For a lookup only, report the results and stop. " + _PACKAGE_ACTION)
+    sections = [local]
+    if action_hint:
+        sections.append(_PACKAGE_ACTION)
     installed = []
-    visible = [local.user_text] if local else []
+    visible = [local.user_text]
     # pacman and yay end an installed package's line with "[installed]" or "(Installed)"; the rest of
     # the line is captured so that mark is kept, and installed ones are also named up front.
     cached = search_scope == "distribution"
@@ -157,7 +154,7 @@ def search_software(arguments: dict[str, Any]) -> str:
     for repository, name, version, rest, description in repo[:MAX_HITS]:
         mark = _mark(rest)
         repo_lines.append(f"  {name} {version} [{repository}]{mark} - {description[:100]}")
-        if not user_scope and not overview and package_command and not mark and _PACKAGE_NAME.fullmatch(name) and _PACKAGE_NAME.fullmatch(repository):
+        if operation == "install" and package_command and not mark and _PACKAGE_NAME.fullmatch(name) and _PACKAGE_NAME.fullmatch(repository):
             # pacman resolves a unique name directly. Qualify it when another configured repository has a match.
             target = name
             if seen_names.count(name) > 1:
@@ -169,11 +166,9 @@ def search_software(arguments: dict[str, Any]) -> str:
                   if name.casefold() == query.casefold()]
     if exact_repo:
         visible.append("Available in distribution repositories: " + ", ".join(exact_repo[:3]))
-        if overview:
+        if repo:
             repository, _, _, _, description = repo[0]  # Exact name matches sort first.
             visible.append(f"Catalog description ({repository}): {description.strip()[:240]}")
-        if evidence is not None:
-            evidence.package_found = True
     elif repo:
         note = "Related packages matched the search. No exact distribution package name was verified."
         repo_lines.append("  " + note)
@@ -193,14 +188,14 @@ def search_software(arguments: dict[str, Any]) -> str:
                  if name.casefold() == query.casefold()]
     if aur:
         visible.extend(exact_aur[:3] or [f"Related AUR results: {len(aur)}."])
-        if overview and exact_aur:
+        if exact_aur:
             description = next(row[3] for row in aur if row[0].casefold() == query.casefold())
             visible.append(f"Catalog description (AUR): {description.strip()[:240]}")
     elif not aur_warning:
         visible.append("No matching package in the AUR.")
     aur_lines = [f"  {name} {version}{_mark(rest)} - {description[:100]}" for name, version, rest, description in aur[:MAX_HITS]]
     sections.append(_catalogue_section("AUR (community; prefer names ending in -bin for pre-built)", aur_lines, aur_warning, visible))
-    columns = "--columns=name,application,remotes" + (",description" if overview else "")
+    columns = "--columns=name,application,remotes"
     flatpaks, flatpak_warning = _catalogue_search(["flatpak", "search", columns, query], "Flatpak remotes")
     rows = [row for row in (line.split("\t") for line in flatpaks.splitlines()) if len(row) >= 3]
     if not rows and not flatpak_warning and flatpaks.strip() not in ("", "No matches found", gettext.dgettext("flatpak", "No matches found")):
@@ -217,23 +212,15 @@ def search_software(arguments: dict[str, Any]) -> str:
                      if query.casefold() in (row[0].casefold(), row[1].casefold())]
     if rows:
         visible.extend(exact_flatpak[:3] or [f"Related Flatpak results: {len(rows)}."])
-        if overview and exact_flatpak:
-            row = next(row for row in rows if query.casefold() in (row[0].casefold(), row[1].casefold()))
-            if len(row) >= 4 and row[3].strip():
-                visible.append(f"Catalog description ({row[2]}): {row[3].strip()[:240]}")
     elif not flatpak_warning:
         visible.append("No matching package in the configured Flatpak remotes.")
     flatpak_lines = [f"  {row[0]} [{row[1]}] from {row[2]}{' [installed]' if row[1] in have else ''}" for row in rows[:MAX_HITS]]
     sections.append(_catalogue_section("Flatpak (all configured remotes)", flatpak_lines, flatpak_warning, visible))
-    if shelly and not overview:
+    if operation == "install" and shelly:
         sections.append(SHELLY_INSTALLS)
-    if installed and not overview:
-        sections.insert(0, "Already installed (start it or say so; do not offer to install it again): "
+    if installed:
+        sections.insert(0, "Already installed: "
                         + ", ".join(dict.fromkeys(installed)))
-    if evidence is not None:
-        evidence.combined_catalog_read = True
-        if exact_aur or exact_flatpak:
-            evidence.package_found = True
     return ToolResult("\n".join(sections), "\n".join([f"Package: {query}", *visible]))
 
 
@@ -280,7 +267,7 @@ _KERNEL = re.compile(r"^linux(-[a-z]+)?$")
 def _waiting(command: list[str], none_code: int | None, timeout: float) -> list[str] | None:
     """Lines listing updates, [] for none, or None when the source could not be checked."""
     if not shutil.which(command[0]):
-        return []
+        return None
     result = run_command(command, timeout=timeout)
     if result["ok"]:
         return [line.strip() for line in result["stdout"].splitlines() if line.strip()]
@@ -290,14 +277,21 @@ def _waiting(command: list[str], none_code: int | None, timeout: float) -> list[
 def check_updates(arguments: dict[str, Any]) -> str:
     from .shell import pending_reboot
 
-    if not shutil.which("checkupdates") and not shutil.which("flatpak"):
+    commands = {
+        "distribution": (["checkupdates"], 2, 180),
+        "AUR": (["yay", "-Qua"], 1, 180),
+        "Flatpak": (["flatpak", "remote-ls", "--updates", "--columns=application,version"], None, 120),
+    }
+    source = arguments.get("source", "all")
+    if source != "all" and source not in commands:
+        raise ToolFailure("Choose all, distribution, AUR or Flatpak.")
+    if source == "all" and not any(shutil.which(command[0]) for command, _, _ in commands.values()):
         return ("This computer's updates are not checked here. Open Discover's Updates page with the command "
                 "plasma-discover --mode update.")
-    sources = {
-        "distribution": _waiting(["checkupdates"], 2, 180),
-        "AUR": _waiting(["yay", "-Qua"], 1, 180),
-        "Flatpak": _waiting(["flatpak", "remote-ls", "--updates", "--columns=application,version"], None, 120),
-    }
+    # The AUR exists only on Arch-based systems. Elsewhere it is not a source that failed to answer.
+    arch_based = any(shutil.which(program) for program in ("pacman", "checkupdates", "yay"))
+    sources = {name: _waiting(*spec) for name, spec in commands.items()
+               if source == name or (source == "all" and (name != "AUR" or arch_based))}
     failed = [name for name, lines in sources.items() if lines is None]
     found = {name: lines for name, lines in sources.items() if lines}
     total = sum(len(lines) for lines in found.values())
@@ -315,6 +309,8 @@ def check_updates(arguments: dict[str, Any]) -> str:
     reboot = pending_reboot()
     if reboot:
         report.append(f"A restart is already needed: {reboot}.")
+    if arguments.get("include_update_command") is not True or source != "all":
+        return "\n".join(report)
     steps = []
     if "distribution" in found or "AUR" in found:
         steps.append("yay -Syu" if shutil.which("yay") else "sudo pacman -Syu")
@@ -349,35 +345,60 @@ def set_flatpak_permission(arguments: dict[str, Any]) -> str:
 
 
 def firmware_updates(arguments: dict[str, Any]) -> str:
-    output = _optional(["fwupdmgr", "get-updates", "--json"], timeout=120)
+    if not shutil.which("fwupdmgr"):
+        return "Could not check firmware updates: fwupdmgr is unavailable."
+    result = run_command(["fwupdmgr", "get-updates", "--json"], timeout=120)
+    if result.get("returncode") == 2:
+        return "No firmware updates are available."
+    if not result["ok"]:
+        return "Could not check firmware updates: " + (result["stderr"].strip() or "fwupdmgr failed.")
     try:
-        devices = json.loads(output or "{}").get("Devices", [])
-    except ValueError:
-        devices = []
-    if not devices:
-        return "No firmware updates are available (or fwupd is not installed)."
-    return "\n".join(f"{device.get('Name')}: {', '.join(release.get('Version', '?') for release in device.get('Releases', []))}"
-                     for device in devices) + "\nInstall them with fwupdmgr update in a terminal."
+        devices = json.loads(result["stdout"])["Devices"]
+        if not isinstance(devices, list):
+            raise ValueError
+        records = []
+        for device in devices:
+            releases = device.get("Releases", [])
+            if not releases:
+                continue
+            versions = ", ".join(release.get("Version") or "unknown" for release in releases)
+            fields = [f"Device name: {device.get('Name') or 'unknown'}",
+                      f"Installed version: {device.get('Version') or 'unknown'}",
+                      f"Available firmware: {versions}"]
+            if "require-ac" in device.get("Flags", []):
+                fields.append("Requires external AC power.")
+            records.append("\n".join(fields))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return "Could not read firmware update information from fwupdmgr."
+    return "\n\n".join(records) or "No firmware updates are available."
+
 
 
 def software_tools() -> list[Tool]:
     return [
         Tool("search_software", "Find installed packages and available distribution, AUR and Flatpak software. "
+             "Use operation=commands for executable paths provided by installed packages. "
              "For installed versus available, omit installed_only or set it to false to check both in one lookup. "
-             "Before removal, look up the name or launcher ID with installed_only=true. For a requested change, "
+             "For a removal, use operation=remove with the package name or launcher ID to read its local removal command. For an installation, use operation=install. To request approval, "
              "call run_in_terminal with the matching command to start the approval workflow. For a lookup "
              "only, report the results. After installing an app use verify_app_install.",
-             object_schema({"query": {"type": "string"}, "installed_only": {"type": "boolean",
-                            "description": "True checks only local installations, e.g. before removal. "
+             object_schema({"query": {"type": "string"}, "operation": {"type": "string",
+                            "enum": ["inspect", "commands", "install", "remove"], "description": "Default inspect returns package facts. Select install or remove to obtain commands for a requested change."},
+                            "installed_only": {"type": "boolean",
+                            "description": "True limits inspection to local installations. Removal already uses this scope. "
                                            "False (default) checks installed copies and available software sources."},
                             "cached_distribution_only": {"type": "boolean", "description":
                                 "Check local installations and the exact package in the cached distribution catalog, "
                                 "without refreshing or contacting online sources. Installed-only takes precedence."}},
                            ["query"]), RISK_READ, search_software,
              summarize=_lookup_summary),
-        Tool("check_updates", "What updates are waiting (distribution, AUR, Flatpak), whether a restart will be "
-             "needed, and the one command that installs them all. Use before updating the computer, then run that "
-             "command with run_in_terminal.", object_schema(), RISK_READ, check_updates,
+        Tool("check_updates", "List pending package updates and versions for Flatpak apps, distribution packages "
+             "or the AUR. Reports unavailable sources and restart requirements. Read-only.",
+             object_schema({"source": {"type": "string", "enum": ["all", "distribution", "AUR", "Flatpak"],
+                                       "description": "Check only this source. Defaults to all."},
+                            "include_update_command": {"type": "boolean", "description":
+                                "For an all-source check, include the command to apply pending updates."}}),
+             RISK_READ, check_updates,
              summarize=lambda a: "Check for updates"),
         Tool("recent_updates", "Read package history to find when an app was installed, upgraded, or removed, "
              "or show what the last system update changed and whether a reboot is needed.",

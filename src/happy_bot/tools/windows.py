@@ -261,10 +261,11 @@ def window_tools() -> list[Tool]:
     return [
         tool("focus_window", "Bring a window to the front and give it keyboard focus.", {}, focus_window, "Focus"),
         tool("close_window", "Ask a window to close, as if its close button were clicked.", {}, close_window, "Close"),
-        tool("arrange_window", "Place a window in a standard position on its screen: a half, a quarter, maximized, "
-             "centered, or restored. For fullscreen use set_window_state. To put two windows side by side, call this once for each.",
+        tool("arrange_window", "Place a window on its current or another display. Pass the requested display connector in screen "
+             "and position in layout in the same call. Supports halves, quarters, maximize, center and restore. "
+             "For fullscreen use set_window_state. For side-by-side windows, call once per window.",
              {"layout": {"type": "string", "enum": list(LAYOUTS)},
-              "screen": {"type": "string", "description": "Screen name from list_windows; default is the window's own"}},
+              "screen": {"type": "string", "description": "Target connector from the request or list_displays. Omit to stay on the current output."}},
              arrange_window, "Arrange"),
         tool("move_resize_window", "Set a window's exact position and size in pixels. Omitted values stay as they are.",
              {name: {"type": "integer"} for name in ("x", "y", "width", "height")}, move_resize_window, "Move"),

@@ -23,16 +23,20 @@ previous ones (``undo_journal`` kind ``display_mode``).
 Changes to the volume, colour scheme, a KDE setting and the clipboard record
 the previous value in ``undo_journal`` so they can be undone
 (``tools/undo.py``).
+
+The clipboard is set through Klipper; when that fails in a Wayland session it is set with ``wl-copy``
+(``desktop_context.set_wayland_clipboard``), and the text it held is read the same two ways for undo.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from typing import Any
 
-from .. import undo_journal
+from .. import desktop_context, undo_journal
 from ..desktop_context import run_command
 from ..shell_risk import SYSTEM_PATHS
 from ..tool_storage import checked_kde_file
@@ -312,13 +316,28 @@ def read_kde_value(file: str, group: str, key: str) -> str | None:
     return None if value == _UNSET else value
 
 
+def write_clipboard(text: str) -> None:
+    try:
+        _run(["qdbus6", "org.kde.klipper", "/klipper", "org.kde.klipper.klipper.setClipboardContents", text])
+    except ToolFailure:
+        if not os.environ.get("WAYLAND_DISPLAY"):
+            raise
+        try:
+            desktop_context.set_wayland_clipboard(text)
+        except RuntimeError as error:
+            raise ToolFailure(str(error)) from error
+
+
 def set_clipboard(arguments: dict[str, Any]) -> str:
     text = _text(arguments, "text")
     previous = run_command(["qdbus6", "org.kde.klipper", "/klipper", "org.kde.klipper.klipper.getClipboardContents"],
                            timeout=5) if shutil.which("qdbus6") else {"ok": False}
-    _run(["qdbus6", "org.kde.klipper", "/klipper", "org.kde.klipper.klipper.setClipboardContents", text])
-    if previous["ok"]:
-        undo_journal.record("clipboard", "Replaced the clipboard", {"text": previous["stdout"].rstrip("\n")})
+    prior_text = previous["stdout"].removesuffix("\n") if previous["ok"] else None
+    if prior_text is None and os.environ.get("WAYLAND_DISPLAY"):
+        prior_text = desktop_context.wayland_clipboard_text()
+    write_clipboard(text)
+    if prior_text is not None:
+        undo_journal.record("clipboard", "Replaced the clipboard", {"text": prior_text})
     return f"Clipboard set ({len(text)} characters)."
 
 

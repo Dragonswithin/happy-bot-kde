@@ -1,4 +1,11 @@
-"""Read installed package databases and resolve launcher names to their owning packages."""
+"""Read installed package databases and resolve launcher names to their owning packages.
+
+``report`` lists the installed packages that match a name or launcher, each with the database that recorded
+it; a local package database does not say which repository a copy came from, and the result says so. With
+``removal`` it adds each copy's removal command and the cautions that go with it. With ``commands`` it lists
+the programs the package installs into the command directories and whether it ships a menu entry, read from
+the package manager's file list (pacman, rpm or dpkg).
+"""
 
 from __future__ import annotations
 
@@ -105,11 +112,31 @@ def _remove(package, shelly, duplicates):
     return "Remove via run_in_terminal: " + shlex.join(words)
 
 
-def report(query, *, evidence=None):
+def _command_paths(package):
+    queries = {"pacman": ["pacman", "-Qlq"], "rpm": ["rpm", "-ql"],
+               "dpkg-query": ["dpkg-query", "-L"]}
+    if package.database not in queries:
+        return "Host command paths are unavailable for this installation."
+    result = run_command([*queries[package.database], "--", package.name], timeout=15)
+    if not result["ok"]:
+        return "Could not read the installed package file list."
+    files = result["stdout"].splitlines()
+    desktop_entries = [path for path in files if "/share/applications/" in path and path.endswith(".desktop")]
+    launcher = ("Desktop entry files listed: " + ", ".join(desktop_entries[:5]) if desktop_entries else
+                "No application menu entry file listed in this package.")
+    paths = sorted({path for path in files
+                    if re.fullmatch(r"/(?:usr/)?s?bin/[^/]+", path)})
+    if not paths:
+        return "No files listed in standard command directories. " + launcher
+    limit = 30
+    extra = f" (+{len(paths) - limit} more)" if len(paths) > limit else ""
+    return "Package files in command directories: " + ", ".join(paths[:limit]) + extra + "\n    " + launcher
+
+
+def report(query, *, removal=False, commands=False):
     """Local inventory only. A search result or a .desktop ID alone cannot establish installation or ownership."""
     query = query.casefold().removesuffix(".desktop")
-    indexes_only = getattr(evidence, "package_indexes_only", False)
-    matches = [] if indexes_only else match_applications(query, installed_applications())
+    matches = match_applications(query, installed_applications())
     paths = list(dict.fromkeys(app["path"] for app in matches[:20]))
     exact_launcher = any(query in (app["name"].casefold(), app["id"].casefold().removesuffix(".desktop"))
                          for app in matches)
@@ -144,39 +171,42 @@ def report(query, *, evidence=None):
                 if (exact_launcher and package.name in owners
                         or query in (name, package.name.casefold(), package.display.casefold())):
                     exact.add(package)
-                elif indexes_only:
-                    continue
                 found.append(package)
     lines, visible = [], []
     if found:
         lines.append("Verified installed packages:")
-        if len(found) > 1:
+        if removal and len(found) > 1:
             lines.append("Resolve which installed copy the user means before removing anything when several fit.")
         if not exact:
-            lines.append("Only related names matched. Confirm the exact package with the user before removal.")
+            lines.append("Only related names matched.")
+            if removal:
+                lines.append("Confirm the exact package with the user before removal.")
+        if commands and exact:
+            found = [package for package in found if package in exact]
         found.sort(key=lambda package: package not in exact)
         shelly = bool(shutil.which("shelly"))
-        if evidence is not None and len(found) == len(exact) == 1 and not errors:
-            command = _remove(found[0], shelly, False)
-            _, separator, command = command.partition("Remove via run_in_terminal: ")
-            if separator:
-                evidence.package_removal_command = command
         for package in found[:15]:
             source = package.database
             if source == "flatpak":
                 source = f"Flatpak {package.installation}, {package.ref}" + (f", origin {package.origin}" if package.origin else "")
             display = f" ({package.display})" if package.display else ""
-            lines.append(f"  {package.name} {package.version} [{source}]{display}")
+            provenance = " — installation source unknown" if package.database != "flatpak" else ""
+            lines.append(f"  {package.name} {package.version} [{source}]{display}{provenance}")
             if package in exact and len(visible) < 3:
                 recorded_by = source if package.database == "flatpak" else f"local {source} database"
+                # The provenance note is for the model, which otherwise names a repository; the user's
+                # card states what was verified and nothing more.
                 visible.append(f"Installed: {package.name} {package.version} [{recorded_by}]")
-            if getattr(evidence, "package_scope", "") != "installed" and not getattr(evidence, "package_overview", False):
+            if commands:
+                lines.append("    " + _command_paths(package))
+            if removal:
                 copies = [p for p in found if p.database == package.database and p.name == package.name
                           and p.installation == package.installation]
                 lines.append("    " + _remove(package, shelly, len(copies) > 1))
         if any(package.database != "flatpak" for package in found):
             lines.append("The bracketed local package manager records the installed version. "
-                         "These local records do not identify its originating repository.")
+                         "A matching catalog entry shows where a copy is available today. Even an identical version "
+                         "does not establish where the installed copy came from.")
         if len(found) > 15:
             lines.append(f"  … {len(found)-15} more. Search with a more specific name.")
         if not exact:
@@ -192,7 +222,4 @@ def report(query, *, evidence=None):
     if not checked and not errors:
         lines.append("No supported local package database was found.")
         visible.append(lines[-1])
-    if evidence is not None:
-        evidence.package_absent = bool(checked and not found and not errors and not matches)
-        evidence.package_found = len(exact) == 1
     return ToolResult("\n".join(lines), "\n".join(visible))

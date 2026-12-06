@@ -267,11 +267,12 @@ def workspace_tools() -> list[Tool]:
     return [
         Tool("list_workspaces", "Virtual desktops and activities, and which are current.", object_schema(),
              RISK_READ, list_workspaces, summarize=lambda a: "List desktops and activities"),
-        Tool("desktop_action", "Switch to, create, rename or remove a virtual desktop.",
+        Tool("desktop_action", "Manage Plasma virtual desktops. To add a desktop, use action=create with its new name. "
+             "Creation keeps the current desktop selected and preserves all existing desktops.",
              object_schema({"action": {"type": "string", "enum": ["switch", "create", "rename", "remove"]},
-                            "desktop": {"type": "string", "description": "Exact existing name or number from list_workspaces. "
+                            "desktop": {"type": "string", "description": "For switch, rename or remove only. Exact existing name or number from list_workspaces. "
                                         "For 'rename my Work desktop to Office', pass desktop 'Work' and name 'Office'."},
-                            "name": {"type": "string", "description": "New name"}}, ["action"]),
+                            "name": {"type": "string", "description": "Name for the additional desktop (create) or replacement name (rename)."}}, ["action"]),
              RISK_CHANGE, desktop_action, summarize=lambda a: f"Virtual desktop: {a.get('action', '?')} {a.get('desktop') or a.get('name') or ''}"),
         Tool("activity_action", "Switch to or create a Plasma activity.",
              object_schema({"action": {"type": "string", "enum": ["switch", "create"]}, "name": {"type": "string"}},

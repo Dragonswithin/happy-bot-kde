@@ -137,7 +137,7 @@ def verify_app_install(arguments: dict[str, Any]) -> str:
         if not executable:
             raise
         return (f"Found executable {os.path.abspath(executable)} on PATH. No launcher entry for "
-                f"'{command}' was found. The executable's package ownership was not checked.")
+                f"'{command}' was found. A menu refresh indexes existing entries and cannot create this missing launcher. The executable's package ownership was not checked.")
     root = _root_of(app["path"])
     lines = [f"Found {app['name']}: launcher entry {app['path']}."]
     shell = shell_data_dirs()
@@ -151,9 +151,9 @@ def verify_app_install(arguments: dict[str, Any]) -> str:
     if searched and cached:
         lines.append("It is visible in the launcher. " + _how_to_open(app))
     elif not searched:
-        lines.append(f"NOT visible yet: the running Plasma shell does not search {root}. Call refresh_app_menu.")
+        lines.append(f"NOT visible yet: the running Plasma shell does not search {root}.")
     else:
-        lines.append("NOT visible yet: the menu cache has not picked it up. Call refresh_app_menu.")
+        lines.append("NOT visible yet: the menu cache has not picked it up.")
     return "\n".join(lines)
 
 
@@ -211,8 +211,8 @@ def app_visibility_tools() -> list[Tool]:
              "launcher entry. Use this to diagnose a missing launcher or find the installed executable path.",
              object_schema({"name": name}, ["name"]),
              RISK_READ, verify_app_install, summarize=lambda a: f"Checked that {a.get('name', '')} is in the launcher"),
-        Tool("refresh_app_menu", "Make newly installed applications appear in the launcher: rebuilds the menu "
-             "cache and, if needed, restarts the Plasma panel right after this request.",
+        Tool("refresh_app_menu", "Rebuild the menu index of existing desktop entries. Cannot create a missing launcher. Changes the session "
+             "cache and may restart the Plasma panel.",
              object_schema({"name": name}), RISK_CHANGE, refresh_app_menu,
              summarize=lambda a: "Refresh the application launcher" + (f" for {a['name']}" if a.get("name") else "")),
     ]

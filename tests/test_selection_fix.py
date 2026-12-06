@@ -89,16 +89,16 @@ class RewriteTests(unittest.TestCase):
             with self.subTest(source=source), mock.patch.object(text_rewrite, "create_provider", return_value=FakeProvider(reply)):
                 self.assertEqual(text_rewrite.rewrite(settings(), source, "fix")["text"], expected)
 
-    def test_spelling_reuses_source_layout_and_other_requests_can_change_it(self) -> None:
+    def test_freeform_rewrites_preserve_model_output_across_wordings(self) -> None:
         source = "\t Realy?!\r\n\r\n  donnt\t wory.\n"
         with mock.patch.object(text_rewrite, "create_provider", return_value=FakeProvider("Really don't worry")):
             for instruction in ("Fix the spelling.", "Can you correct my typos?", "Fix the speling here."):
                 self.assertEqual(text_rewrite.rewrite(settings(), source, "", instruction)["text"],
-                                 "\t Really?!\r\n\r\n  don't\t worry.\n")
+                                 "\t Really don't worry\n")
             self.assertEqual(text_rewrite.rewrite(settings(), source, "", "Fix the spelling and remove punctuation.")["text"],
                              "\t Really don't worry\n")
         with mock.patch.object(text_rewrite, "create_provider", return_value=FakeProvider("A lot of mail")):
-            self.assertEqual(text_rewrite.rewrite(settings(), "Alot of mail.", "", "Fix the typos.")["text"], "A lot of mail.")
+            self.assertEqual(text_rewrite.rewrite(settings(), "Alot of mail.", "", "Fix the typos.")["text"], "A lot of mail")
 
     def test_truncated_responses_are_never_replacements(self) -> None:
         for truncated in (FakeProvider("<think>thinking only"), FakeProvider("Partial result", stop="length")):
@@ -273,7 +273,7 @@ class RouteTests(unittest.TestCase):
 
     def test_selection_route_returns_only_the_finished_spelling_correction(self) -> None:
         body = {"text": "  The NB-8605 parcell has arived.\n", "instruction": "Correct the spelling in this note."}
-        provider = FakeProvider("The selection has a spelling error.\n</think>\n\nThe NB-8605 parcel has arrived")
+        provider = FakeProvider("The selection has a spelling error.\n</think>\n\nThe NB-8605 parcel has arrived.")
         with mock.patch.object(text_rewrite, "create_provider", return_value=provider):
             status, result = daemon_routes.selection_rewrite(self.server, {}, body)
         self.assertEqual(status, 200)

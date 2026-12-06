@@ -276,7 +276,8 @@ def remove_added(data: dict[str, Any]) -> str:
 
 
 def widget_tools(local_only: bool = False) -> list[Tool]:
-    settings = {"type": "object", "description": "The widget's own settings to set, as {\"Group/key\": value}"}
+    settings = {"type": "object", "description": "Map exact case-sensitive setting names to values. A bare key "
+                "uses General. Preserve a key supplied by the user verbatim. Use Group/key for an explicit group."}
     return [
         Tool("list_widgets", "List the Plasma widgets on the desktop and the panels (with ids), and the widgets Plasma "
              "can add: KDE ships many (weather report, clocks, notes, calculator, system monitors). Check here before "

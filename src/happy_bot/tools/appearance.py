@@ -28,15 +28,22 @@ package's picture for each screen).
 Wallpaper and the global, cursor and Plasma themes record their previous value in
 ``undo_journal`` (kinds ``wallpaper`` and ``theme``). Everything that
 changes is ``change``; the lists are ``read``.
+
+``list_themes`` lists all kinds or one (``kind``: global, cursor, plasma or icons). Cursor themes come with
+the description from their ``index.theme``, and icon themes are found by reading the icon folders'
+``index.theme`` files; ``set_theme`` accepts an icon theme's name or its folder id. ``set_input_device``
+also accepts a device name followed by its type, as the device list shows it.
 """
 
 from __future__ import annotations
 
+import configparser
 import hashlib
 import json
 import os
 import re
 import shutil
+from pathlib import Path
 from typing import Any
 
 from .. import session_dbus, undo_journal
@@ -187,6 +194,28 @@ def set_accent_color(arguments: dict[str, Any]) -> str:
 
 def _themes(kind: str) -> tuple[list[tuple[str, str]], str]:
     """``([(label, id)], current id)`` from a plasma-apply-* --list-themes listing."""
+    if kind == "icons":
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        roots = [data / "icons", Path.home() / ".icons"]
+        roots.extend(Path(root) / "icons" for root in
+                     (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if root)
+        names = {}
+        for root in roots:
+            for manifest in root.glob("*/index.theme"):
+                ident = manifest.parent.name
+                if ident in names:
+                    continue
+                config = configparser.ConfigParser(interpolation=None, strict=False)
+                try:
+                    config.read(manifest, encoding="utf-8")
+                    if not config.get("Icon Theme", "Directories", fallback="").strip():
+                        continue
+                    names[ident] = config.get("Icon Theme", "Name", fallback=ident)
+                except (configparser.Error, UnicodeError, OSError):
+                    continue
+        current = run_command(["kreadconfig6", "--file", "kdeglobals", "--group", "Icons", "--key", "Theme"],
+                              timeout=5)["stdout"].strip()
+        return sorted((name, ident) for ident, name in names.items()), current
     themes, current = [], ""
     if kind == "global":  # the global theme (look and feel): one package id a line, the current one in kdeglobals
         idents = [line.strip() for line in run_checked([_THEME_COMMANDS[kind], "--list"]).splitlines() if line.strip()]
@@ -203,12 +232,46 @@ def _themes(kind: str) -> tuple[list[tuple[str, str]], str]:
     return themes, current
 
 
+def _cursor_description(ident: str) -> str:
+    if not ident or Path(ident).name != ident or ident in (".", ".."):
+        return ""
+    search_path = os.environ.get("XCURSOR_PATH")
+    if search_path:
+        roots = [Path(root).expanduser() for root in search_path.split(":") if root]
+    else:
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        roots = [Path.home() / ".icons", data / "icons"]
+        roots.extend(Path(root) / "icons" for root in
+                     (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if root)
+    for root in roots:
+        manifest = root / ident / "index.theme"
+        if not manifest.is_file():
+            continue
+        config = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            config.read(manifest, encoding="utf-8")
+            return config.get("Icon Theme", "Comment", fallback="").strip()
+        except (configparser.Error, OSError, UnicodeError):
+            return ""
+    return ""
+
+
 def list_themes(arguments: dict[str, Any]) -> str:
     lines = []
-    for kind in ("global", "cursor", "plasma"):
+    selected = arguments.get("kind")
+    kinds = ("global", "cursor", "plasma", "icons")
+    if selected is not None and selected not in kinds:
+        raise ToolFailure("Choose global, cursor, plasma or icons.")
+    for kind in (selected,) if selected else kinds:
         themes, current = _themes(kind)
-        lines.append(f"{kind.capitalize()} themes: " + ", ".join(
+        title = "Icon" if kind == "icons" else kind.capitalize()
+        lines.append(f"{title} themes: " + ", ".join(
             f"{label}{' (current)' if ident == current else ''}" for label, ident in themes))
+        if kind == "cursor":
+            for label, ident in themes:
+                description = _cursor_description(ident)
+                if description:
+                    lines.append(f"  {label}: {description}")
     return "\n".join(lines)
 
 
@@ -218,7 +281,15 @@ def set_theme(arguments: dict[str, Any]) -> str:
         changer = next((path for path in ICON_CHANGER_PATHS if os.path.exists(path)), "")
         if not changer:
             raise ToolFailure("plasma-changeicons is not installed")
-        run_checked([changer, str(arguments.get("name") or "").strip()])
+        themes, _ = _themes("icons")
+        requested = str(arguments.get("name") or "").strip()
+        ident = next((ident for _, ident in themes if ident.casefold() == wanted), None)
+        if ident is None:
+            matches = [ident for label, ident in themes if label.casefold() == wanted]
+            if len(matches) > 1:
+                raise ToolFailure("Several icon themes have this name. Choose an ID: " + ", ".join(matches))
+            ident = matches[0] if matches else requested
+        run_checked([changer, ident])
         return f"Icon theme set to {arguments.get('name')}."
     if kind not in _THEME_COMMANDS:
         raise ToolFailure("'kind' must be global, cursor, plasma or icons")
@@ -307,6 +378,13 @@ def set_input_device(arguments: dict[str, Any]) -> str:
     else:
         chosen = [device for device in devices if wanted and wanted in str(device.get("name", "")).lower()]
     if not chosen:
+        # Accept a listed name followed by its displayed device type.
+        for device in devices:
+            kind = "touchpad" if device.get("touchpad") else "mouse"
+            name = str(device.get("name") or device["sysname"]).strip().lower()
+            if wanted in (f"{name} {kind}", f"{name} ({kind})"):
+                chosen.append(device)
+    if not chosen:
         raise ToolFailure(f"no matching device. {input_devices({})}")
     changes = {key: arguments[key] for key in _INPUT_FIELDS if arguments.get(key) is not None}
     if not changes:
@@ -364,8 +442,9 @@ def appearance_tools() -> list[Tool]:
         Tool("set_accent_color", "Set the accent colour used for highlights.",
              object_schema({"color": {"type": "string", "description": "#rrggbb or a colour name"}}, ["color"]),
              RISK_CHANGE, set_accent_color, summarize=lambda a: f"Set the accent colour to {a.get('color', '?')}"),
-        Tool("list_themes", "The installed global themes (the whole look, such as Breeze Dark), cursor and Plasma themes "
-             "and which are in use.", object_schema(),
+        Tool("list_themes", "List installed icon, cursor, global and Plasma themes. Includes the active theme "
+             "and available cursor theme descriptions.",
+             object_schema({"kind": {"type": "string", "enum": ["cursor", "global", "plasma", "icons"]}}),
              RISK_READ, list_themes, summarize=lambda a: "List themes"),
         Tool("set_theme", "Switch the global theme (colours, Plasma style, icons and cursor together, such as Breeze "
              "Dark), the cursor theme, the Plasma (panel and widget) theme, or the icon theme.",
