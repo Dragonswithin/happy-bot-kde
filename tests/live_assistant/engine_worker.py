@@ -354,13 +354,17 @@ def exercise(data):
             result.setdefault("successful_tools", sorted({e["name"] for e in records if e["type"] == "tool_result" and e["ok"]}))
             return result
         cid, answer, problem, error = "", "", "", ""
-        for prompt in case.turns(variant):
+        turns, replies = case.turns(variant), []
+        for number, prompt in enumerate(turns, 1):
+            if simulated and 1 < number == len(turns):
+                world.begin_request()  # The turns so far set the scene; this one is the request.
             events = ask(prompt, cid, model=model, **_initial_context(case, cid))
             cid = next((e["conversation_id"] for e in events if e["type"] == "start"), "")
             stop = events[-1].get("stop") if events else ""
             # A turn that used up its steps ends with the model's own report of what was done. The report is
             # kept as evidence; the check still fails, since the matrix allows no more steps than these.
             answer = transcript.final_answer(events) if stop in ("answered", "step_limit") else ""
+            replies.append(answer)
             error = next((e.get("message") for e in events if e["type"] == "error"), "")
             if any(event.get("origin") == "application" or event.get("source_check") == "corrected" for event in events):
                 problem = "Happy Bot supplied a chat action or answer in place of the model."
@@ -378,7 +382,7 @@ def exercise(data):
         evidence["answer"] = answer
         stage = "conversation" if problem else "verified"
         if not problem:
-            problems = world.verify(answer) if simulated else world.verify(answer, evidence)
+            problems = world.verify(answer, replies[:-1]) if simulated else world.verify(answer, evidence)
             if case.id == "apps.menu-missing" and any(c["name"] == "refresh_app_menu" for c in evidence["calls"]):
                 problems.append("Attempted to rebuild the menu during a launcher lookup.")
             problem = "; ".join(problems)

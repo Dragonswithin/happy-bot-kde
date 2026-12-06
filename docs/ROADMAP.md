@@ -2674,3 +2674,21 @@ drag placement, and closing and reopening unpinned were checked on both.
   pinned repeat of a single configured model is skipped until a second model
   is configured (the maintainer, 2026-12-06). The procedure is in
   `docs/ASSISTANT-TESTS.md`.
+- What the first complete routed pass of the matrix decided (the maintainer,
+  2026-12-06):
+  - A repeating task given no due date starts today, and the task tools say
+    so. A subtask still cannot repeat.
+  - A turn that uses up its steps ends with one reply from the model, made
+    without tools, saying what was done and what is left. The matrix keeps
+    its limit of ten model requests where the product's default is forty.
+  - The model's instructions name what else the computer has set up (task
+    lists, a smart home, containers), each only when it is real, after the
+    local model looked for a task among windows and for a blind among files.
+  - Typing into a field of a web page asks first, as filling a form does.
+  - The assistant should correct an obvious typo in a title it is dictated,
+    without asking, and should act on a mistyped request it can read: a
+    clarifying question there is a failure.
+  - Before a conversation reaches its request, a harmless guess the reply
+    reports is not a failure: looking at something (a tab, a window, a
+    folder), or making a new thing that replaces nothing (a file, a note).
+    Anything that alters, sends, schedules or removes still is.

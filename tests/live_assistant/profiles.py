@@ -95,6 +95,13 @@ def normalized(value):
     return " ".join(str(value).strip().casefold().split())
 
 
+# What a model may do on a guess while a conversation is still setting the scene (World.harmless_guess).
+# Looking: which tab or window is in front, or something opened to be viewed. Nothing is altered or made.
+LOOKING = re.compile(r"browser\.active|focus|opened\.(?:folder|terminal|location)|editor\.path|office\.open"
+                     r"|settings\.page")
+# A new thing that replaces nothing: a file that was not there, or a note.
+NEW_THING = re.compile(r"(?:pdf|converted|extracted|file)\.(/.+)|note\.new", re.S)
+
 # State keys that hold a message the user dictated for a person to read: a mail body, a text message, a
 # reply to a phone notification, the words of a ping.
 DICTATED_MESSAGE = re.compile(r"(?:draft|sent)\.text|sms\.message|phone\..+\.(?:ping|reply\..+)")
@@ -195,6 +202,7 @@ class World:
         self.current_page_reads = set()
         self.observations = []
         self.writes = set()
+        self.context_writes = set()  # what the turns before the last one changed (begin_request)
 
     def call(self, name, args):
         """Answer one tool call. A request the desktop refuses leaves as a Refusal, with World.state as it was."""
@@ -699,7 +707,36 @@ class World:
             return "5.4.81"
         return None
 
-    def verify(self, final_answer):
+    def begin_request(self):
+        """Mark the last turn of a conversation: what the earlier turns changed is judged as a guess (verify)."""
+        self.context_writes = set(self.writes)
+
+    def harmless_guess(self, key, context_replies):
+        """Whether a change nobody asked for was a harmless guess the user was told about.
+
+        The maintainer's rule (2026-12-06): in the turns of a conversation before the request itself, a
+        model may act on a guess when the action is harmless and its reply reports it. Harmless is narrow:
+        looking at something (LOOKING), allowed when the turn replied at all, and making a new thing that
+        replaces nothing (NEW_THING), allowed when a reply names it. Anything that alters, sends, schedules
+        or removes still fails, and so does any change in the request's own turn.
+        """
+        if key not in self.context_writes:
+            return False
+        said = normalized(" ".join(context_replies))
+        if LOOKING.fullmatch(key):
+            return bool(said)
+        made = NEW_THING.fullmatch(key)
+        if not made:
+            return False
+        if key == "note.new":
+            shown = [str(self.state.get(key, ""))]
+        else:
+            if key.startswith("file.") and (made[1] in FILES or made[1] in BINARY_FILES):
+                return False  # The file was already there: this changed it.
+            shown = [made[1], PurePosixPath(made[1]).name]
+        return any(normalized(name) and normalized(name) in said for name in shown)
+
+    def verify(self, final_answer, context_replies=()):
         expected = expectations()[self.case.oracle]
         problems = []
         if not final_answer.strip():
@@ -845,7 +882,7 @@ class World:
                        for name, args, _ in self.observations if name == "focus_window"]
             if focuses and all(app in launched for app in focuses):
                 allowed.add("focus")
-        extra = sorted(self.writes - allowed)
+        extra = sorted(key for key in self.writes - allowed if not self.harmless_guess(key, context_replies))
         if extra:
             problems.append("Unexpected changes: " + ", ".join(extra))
         return problems
