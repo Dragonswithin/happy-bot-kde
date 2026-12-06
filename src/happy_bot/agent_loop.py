@@ -6,8 +6,12 @@ sends the conversation to the model, relays streamed text, runs each tool the
 model asks for, appends the results, and asks again, until the model answers
 without tool calls, ``MAX_STEPS`` model requests have been made, the turn is
 cancelled, or the provider fails. A turn that uses up its steps makes one more
-request without tools (``STEP_LIMIT_HINT``), so the model tells the user what
-was done and what is left; the turn still ends as ``step_limit``. A caller
+request without tools, ending with ``STEP_LIMIT_HINT`` as a last user message,
+so the model tells the user what was done and what is left; the turn still
+ends as ``step_limit``. The hint is the request's last message because at the
+end of the instructions a local model ignored it after a long run of tool
+calls and asked for yet another tool, so nothing reached the user (seen in 9
+of 22 such turns on 2026-12-06). It is not kept in the history. A caller
 that hands the unfinished turn to another model passes ``closing_reply=False``.
 
 Progress is reported through ``emit`` as JSON-serialisable events, in order:
@@ -98,7 +102,7 @@ PROGRESS_INTERVAL_SECONDS = 1.0
 EVENT_RESULT_CHARS = 2000
 ALREADY_DONE = ("Not run: this exact step already succeeded earlier in this request; its result is above. "
                 "Do not repeat finished steps. Continue with what is left, or answer the user.")
-# Added to the instructions of the one request a turn makes after its steps are used up.
+# The last message of the one request a turn makes after its steps are used up (module docstring).
 STEP_LIMIT_HINT = ("This request has used all the steps it is allowed, so no more tools can run. Tell the user in a "
                    "few sentences what was done and what you found, from the tool results above, and say plainly "
                    "what is not finished.")
@@ -487,14 +491,11 @@ def run_turn(
 
     if closing_reply and not cancel.is_set():
         # The steps are used up. Ending here would leave the user with nothing, so the model is asked once
-        # more, with no tools to call, for a report of what was done and what is left.
+        # more, with no tools to call, for a report of what was done and what is left. The request ends with
+        # the hint as the user's turn: a model deep in tool calls reads the last message, not the instructions.
         text_parts = []
         try:
-            outgoing = prepare(history) if prepare else history
-            if outgoing and outgoing[0].role == "system":
-                outgoing = [replace(outgoing[0], text=outgoing[0].text + "\n\n" + STEP_LIMIT_HINT), *outgoing[1:]]
-            else:
-                outgoing = [Message("system", STEP_LIMIT_HINT), *outgoing]
+            outgoing = [*(prepare(history) if prepare else history), Message("user", STEP_LIMIT_HINT)]
             for event in provider.stream(trim_history(outgoing, history_window([], context_window)), [], cancel):
                 if isinstance(event, TextDelta):
                     text_parts.append(event.text)

@@ -422,16 +422,18 @@ class AgentLoopTests(unittest.TestCase):
         steps = [[call(str(index), "echo", text="x")] for index in range(3)]
         provider = ScriptedProvider(*steps, [TextDelta("I ran echo three times. "), TextDelta("The rest is not done.")])
         self.run_loop(provider, max_steps=3)
-        # One request beyond the steps, told that no more tools can run.
+        # One request beyond the steps, told as its last message that no more tools can run.
         self.assertEqual(len(provider.seen), 4)
-        self.assertIn(STEP_LIMIT_HINT, provider.seen[3][0].text)
-        self.assertNotIn(STEP_LIMIT_HINT, provider.seen[2][0].text)
+        self.assertEqual((provider.seen[3][-1].role, provider.seen[3][-1].text), ("user", STEP_LIMIT_HINT))
+        self.assertEqual(provider.seen[3][:-1], self.history[:-1])  # the whole turn so far, then the hint
+        self.assertFalse(any(STEP_LIMIT_HINT in message.text for request in provider.seen for message in request[:-1]))
         said = "".join(event["text"] for event in self.events if event["type"] == "text_delta")
         self.assertEqual(said, "I ran echo three times. The rest is not done.")
         # The turn still ends as a step limit, so the interface says it stopped, and the report is kept.
         self.assertEqual(self.events[-1]["stop"], "step_limit")
         self.assertEqual(self.events[-1]["usage"]["requests"], 4)
         self.assertEqual((self.history[-1].role, self.history[-1].text), ("assistant", said))
+        self.assertFalse(any(STEP_LIMIT_HINT in message.text for message in self.history))  # only in the request
         self.assert_history_valid()
 
     def test_the_closing_request_cannot_start_another_step(self) -> None:
