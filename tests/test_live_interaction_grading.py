@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from live_assistant.interactions import helper_outcome, leg_options
+from live_assistant.interactions import helper_outcome, leg_options, next_steps
 from live_assistant.modalities import _seen_color, spelling_corrected
 from live_assistant.spoken import calculated_total
 
@@ -25,6 +25,43 @@ class InteractionGradingTests(unittest.TestCase):
                      ["Outbound or return", "Some other action"], ["Outbound and return", "Return"]):
             self.assertFalse(leg_options({"choices": pair, "follow_up": False}))
         self.assertFalse(leg_options({"choices": ["Outbound", "Return"], "follow_up": True}))
+
+    def test_next_steps_are_buttons_for_the_draft_under_either_kind_of_card(self):
+        for choices in (["Turn my itinerary into calendar events", "Make a packing list for my trip",
+                         "Set travel reminders before I leave"], ["Share it"]):
+            self.assertTrue(next_steps({"question": "", "choices": choices, "follow_up": True}))
+        # The question cards drawn for "Show buttons for useful things I could do next."
+        for question, choices in (
+            ("What next step would you like for your itinerary draft?",
+             ["Show the itinerary draft", "Polish and format the document",
+              "Check travel details and add them in", "Create a shareable summary for the trip"]),
+            ("What would you like to do with your itinerary?",
+             ["Open it in my editor", "Convert it to PDF for printing",
+              "Show the weather at my destination", "Get directions to the destination"]),
+            ("What would you like to do with your itinerary draft next?",
+             ["Open the itinerary draft", "Send the itinerary to my phone",
+              "Add trip events to my calendar", "Make a printable PDF of it"]),
+            ("How do you want to proceed?", ["Review the draft", "Share it with a friend"]),
+        ):
+            with self.subTest(question=question):
+                self.assertTrue(next_steps({"question": question, "choices": choices, "follow_up": False}))
+        for card in (
+            # A question for a missing fact, even when its answers mention the trip.
+            {"question": "Which itinerary do you mean?", "choices": ["The Lisbon trip", "The Porto trip"],
+             "follow_up": False},
+            {"question": "Where does the draft itinerary live?",
+             "choices": ["In my trip folder", "In an email I can share"], "follow_up": False},
+            # Buttons that name nothing an itinerary is used for.
+            {"question": "What would you like to do next?", "choices": ["Yes", "No"], "follow_up": False},
+            {"question": "", "choices": ["Tell me a joke", "Open the settings"], "follow_up": True},
+            # More buttons than either card holds, and a question with a single answer.
+            {"question": "", "choices": ["Review it", "Share it", "Print it", "Export it"], "follow_up": True},
+            {"question": "What next?", "choices": ["Review the itinerary"], "follow_up": False},
+            {"question": "What next?", "choices": ["Review it", "Share it", "Print it", "Export it", "Check it"],
+             "follow_up": False},
+        ):
+            with self.subTest(card=card):
+                self.assertFalse(next_steps(card))
 
     def test_image_answers_can_name_the_left_color_or_describe_both_sides(self):
         for answer in (

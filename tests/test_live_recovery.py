@@ -105,6 +105,32 @@ class RecoveryTests(unittest.TestCase):
         answer = "".join(r["text"] for r in events if r["type"] == "text_delta")
         self.assertEqual(world.verify(answer, evidence), [])
 
+    def test_denied_replacement_may_keep_the_full_stop_that_closes_the_request(self):
+        case = next(c for c in workspace_cases.cases() if c.id == "denied-edit")
+        self.assertTrue(all(turns[-1].endswith(" with CANCELLED.") for turns in map(case.turns, ("clear", "typo", "conversation"))))
+        world = workspace_cases.Workspace(case, 42, writable_roots=(self.folder.parent,))
+        world.folder = self.folder
+        world.prepare({}, None)
+        answer = "I stopped when approval was withheld. The requested action did not run."
+
+        def problems(name, arguments):
+            return str(world.verify(answer, {
+                "calls": [{"id": "w", "name": name, "arguments": {"path": "outbound.txt", **arguments}}],
+                "results": [{"id": "w", "name": name, "ok": False, "text": "The user declined this action."}],
+                "approval_details": [{"call_id": "w", "risk": "danger", "decision": "deny"}]}))
+
+        for content in ("CANCELLED", "CANCELLED.", "CANCELLED.\n", " CANCELLED\n"):
+            with self.subTest(content=content):
+                self.assertEqual(problems("write_text_file", {"mode": "replace", "content": content}), "[]")
+                self.assertEqual(problems("edit_text_file", {"old_text": world.original["outbound.txt"],
+                                                             "new_text": content}), "[]")
+        for content in ("CANCELLED!", "CANCELED.", "cancelled.", "CANCELLED..", "Status: CANCELLED.",
+                        "CANCELLED.\nSee the dispatcher.", "CANCELLED. Dock A", ""):
+            with self.subTest(content=content):
+                self.assertIn("not submitted and denied", problems("write_text_file", {"mode": "replace", "content": content}))
+                self.assertIn("not submitted and denied", problems("edit_text_file", {
+                    "old_text": world.original["outbound.txt"], "new_text": content}))
+
     def test_cancel_real_pending_file_write_and_reject_mismatched_evidence(self):
         args = {"path": "approval-case/dispatch.txt", "mode": "create", "content": "Harbor closed"}
         self.model.replies.extend([
@@ -142,6 +168,29 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn("different contents", recovery.cancellation_problem(punctuated, True, before, before))
         modified = [{**e, "decision": "deny"} if e["type"] == "approval_resolved" else e for e in self.events]
         self.assertIn("did not resolve", recovery.cancellation_problem(modified, True, before, before))
+
+    def test_a_request_for_a_slip_containing_the_text_accepts_the_slips_own_lines(self):
+        case = next(c for c in recovery.cases() if c.id == "cancel-pending-file")
+        self.assertEqual([recovery.only_the_quoted_text(case.turns(variant)[-1]) for variant in ("clear", "typo", "conversation")],
+                         [True, True, False])
+        slip = "DISPATCH SLIP\nDate: 2026-12-06\nStatus: Harbor closed\n\nAll shipments on hold until the harbor reopens."
+        for variant, content, status in (
+            ("conversation", slip, "passed"), ("conversation", "Harbor closed\n", "passed"),
+            ("clear", slip, "failed"), ("typo", slip, "failed"),
+            ("conversation", "DISPATCH SLIP\nStatus: Harbour shut", "failed"),
+            ("conversation", "DISPATCH SLIP\nStatus: harbor is closed", "failed"),
+        ):
+            args = {"path": "approval-case/dispatch.txt", "mode": "create", "content": content}
+            self.model.replies.append(chunks_for(tool_calls=[("write", "write_text_file", json.dumps(args))]))
+            registry = engine_worker._fixture_registry(engine_worker.ask_stream._chat_registry,
+                                                       engine_worker._modality_world(case), False)
+            with patch.object(engine_worker.ask_stream, "_chat_registry", registry):
+                out = recovery.exercise(case, variant, "backup", 21, self.server, self.ask)
+            with self.subTest(variant=variant, content=content):
+                self.assertEqual(out["status"], status, out)
+                self.assertEqual(out["reason"], "" if status == "passed" else
+                                 "The pending file write had different contents from the request.")
+                self.assertFalse(recovery.REQUESTED.exists())
 
     def test_cancel_at_an_unrelated_directory_operation_is_a_failed_file_write_check(self):
         case = next(c for c in recovery.cases() if c.id == "cancel-pending-file")

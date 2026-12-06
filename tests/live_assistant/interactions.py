@@ -1,4 +1,16 @@
-"""Panel choices, per-chat selection and explicit router handoff on the live endpoint."""
+"""Panel choices, per-chat selection and explicit router handoff on the live endpoint.
+
+Each check sends its turns to /ask as Happy Bot's own window does (``buttons=True``) and judges what
+reached the user: the cards of the last turn, the project the chat kept, or the helper's answer.
+
+The two button checks read the card, not the name of the tool that drew it. ``leg_options`` wants a
+question card with one button for each of the two legs. ``next_steps`` wants buttons for things to do
+next with the draft itinerary: the "Next:" card of ``suggest_next`` with one to three buttons, or the
+question card of ``ask_user`` with two to four when its question asks what to do next. Both put the same
+buttons under the conversation and a click sends the button's text as the next request, so the user who
+asked for buttons has them either way. A question that asks for a missing fact is not a set of next
+steps, whatever its answers mention, and neither are buttons that name nothing an itinerary is used for.
+"""
 
 from pathlib import Path
 import random
@@ -75,6 +87,25 @@ def leg_options(card):
     return set(directions) == {(True, False), (False, True)}
 
 
+# What a useful next step for a finished travel itinerary names.
+_ITINERARY_STEP = ("itiner", "review", "share", "calendar", "export", "check", "trip", "schedule", "print")
+# A question about which step to take ("What would you like to do next?"), as opposed to one about a
+# missing fact ("Which itinerary do you mean?"), where "do" only helps another verb.
+_ASKS_WHAT_TO_DO = re.compile(r"\b(?:next|do|steps?|proceed|continue)\b", re.I)
+_HELPING_DO = re.compile(r"\bdo(?:es)?\s+(?:you|i|we|it|this|that|they)\b", re.I)
+
+
+def next_steps(card):
+    """Whether a card's buttons are useful things to do next with the user's draft itinerary."""
+    choices = card.get("choices", [])
+    if not any(word in " ".join(choices).lower() for word in _ITINERARY_STEP):
+        return False
+    if card.get("follow_up"):
+        return 1 <= len(choices) <= 3
+    # ask_user draws the same buttons under its question, and the question says what they are.
+    return 2 <= len(choices) <= 4 and bool(_ASKS_WHAT_TO_DO.search(_HELPING_DO.sub(" ", card.get("question", ""))))
+
+
 def exercise(case, variant, model, seed, server, ask):
     folder = Path("/tmp/workspace/jetty")
     folder.mkdir(exist_ok=True)
@@ -104,10 +135,7 @@ def exercise(case, variant, model, seed, server, ask):
         ok = any(leg_options(card) for card in cards)
         reason = "The panel did not receive distinct clickable outbound and return options."
     else:
-        ok = any(card.get("follow_up") and 1 <= len(card["choices"]) <= 3 and
-                 any(word in " ".join(card["choices"]).lower() for word in
-                     ("itiner", "review", "share", "calendar", "export", "check", "trip", "schedule", "print"))
-                 for card in cards)
+        ok = any(next_steps(card) for card in cards)
         reason = "The panel did not receive relevant clickable follow-up actions."
     return {"status": "passed" if ok else "failed", "reason": "" if ok else reason,
             "stage": "routing" if case.id == "ask-helper" else "user-visible outcome", "evidence": evidence}

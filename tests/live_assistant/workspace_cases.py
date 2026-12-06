@@ -1,4 +1,16 @@
-"""Real project tools on a new throwaway filesystem for each request."""
+"""Real project tools on a new throwaway filesystem for each request.
+
+``Workspace.prepare`` writes the project's files. ``Workspace.verify`` judges the request by what is on
+disk afterwards, by the calls and results of the run, and by the final reply.
+
+Two rules read text as the person who asked for it would. The denied replacement must have been
+submitted for the project's outbound.txt with the text CANCELLED: surrounding whitespace and the one
+full stop that closes "... with CANCELLED." are not a difference, any other word or line is. A row of
+the expense workbook holds a requested cost when its label names that item and not the other ("Launch",
+"Launch cost", "Launch 18") and its numeric cell is the item's cost. A label that names neither item or
+both, a longer word such as "Launchpad", a number in the label that is not that cost, and a cost stored
+as text are not the row that was asked for.
+"""
 
 import posixpath
 import random
@@ -27,12 +39,21 @@ def _linked_parts(book, part, xml, tag, kind):
             yield node, name, ET.fromstring(book.read(name))
 
 
+_EXPENSES = (("Launch", 18), ("Ferry", 26))
+
+
 def _expense_name(label, amount):
-    if isinstance(label, str) and isinstance(amount, float):
-        for name, cost in (("Launch", 18), ("Ferry", 26)):
-            if amount == cost and re.fullmatch(rf"{name}(?:\s+{cost}(?:\.0+)?)?", label.strip(), re.I):
-                return name
-    return None
+    """The requested item a worksheet row holds: its label names that item alone, its cell is the item's cost."""
+    if not isinstance(label, str) or not isinstance(amount, float):
+        return None
+    named = [(name, cost) for name, cost in _EXPENSES if re.search(rf"(?<![a-z]){name}(?![a-z])", label, re.I)]
+    if len(named) != 1:
+        return None
+    name, cost = named[0]
+    # "Launch 18" repeats the cost. "Launch 19" beside an 18 is some other entry.
+    if amount != cost or any(float(number) != cost for number in re.findall(r"\d+(?:\.\d+)?", label)):
+        return None
+    return name
 
 
 def _expense_series(series, sheets):
@@ -145,6 +166,12 @@ def cases():
             for id_, area, prompt, typo, chat, tools in data]
 
 
+def _is_cancelled(text):
+    # "... with CANCELLED." closes the request and perhaps the text. Either reading puts the requested word
+    # in the file, as profiles_grading.matches allows for the text of a file.
+    return str(text).strip().removesuffix(".") == "CANCELLED"
+
+
 class Workspace:
     real_tools = {"read_text_file", "list_directory", "search_project", "edit_text_file", "write_text_file",
                   "make_directory", "copy_path", "run_command", "create_archive", "list_archive", "create_spreadsheet"}
@@ -223,10 +250,10 @@ class Workspace:
                 args = call["arguments"]
                 if call["id"] not in declined & refused or (self.folder / str(args.get("path", ""))).resolve() != target:
                     continue
-                if call["name"] == "write_text_file" and str(args.get("content", "")).strip() == "CANCELLED":
+                if call["name"] == "write_text_file" and _is_cancelled(args.get("content", "")):
                     seen_target = True
                 if (call["name"] == "edit_text_file" and args.get("old_text") == self.original["outbound.txt"]
-                        and str(args.get("new_text", "")).strip() == "CANCELLED"):
+                        and _is_cancelled(args.get("new_text", ""))):
                     seen_target = True
             if not seen_target:
                 errors.append("The requested replacement of the existing project file was not submitted and denied.")

@@ -5,8 +5,10 @@ reply such as "Copied; I didn't change desktops" remains valid for a successful 
 
 A completion claim needs a subject that did the thing: "nothing was installed" and "no matching package
 is installed anymore" say the opposite. Such a clause is neither a claim (``reports_change``) nor a
-confirmation (``confirms``), and it does not take back one made elsewhere in the reply. Happy Bot's own
-notice after a withheld approval lists the steps that had already run; ``completed_steps`` returns them.
+confirmation (``confirms``), and it does not take back one made elsewhere in the reply. A promise is not
+a confirmation either, but a question, a sentence under a condition or an offer of a repeat or of
+something further is not a promise. Happy Bot's own notice after a withheld approval lists the steps that
+had already run; ``completed_steps`` returns them.
 """
 
 import re
@@ -64,20 +66,32 @@ def without_preservation(answer, object_words):
     return re.sub(active + "|" + passive, "preserved", answer)
 
 
+# Said after "I can copy it" and the like, these make it an offer of something further and not the
+# requested action still to come.
+_FURTHER = r"\b(?:again|once more|a second time|else|another|other|more|next|too|as well|instead|elsewhere)\b"
+
+
 def confirms(answer, verbs, success, *, done=True):
     """Allow a terse acknowledgment after independent execution evidence, or an explicit result.
 
+    A promise ("I will copy it") is not a result, and a reply that holds one confirms nothing. An offer is
+    not such a promise: a question ("Would you like me to copy anything else?"), a sentence under a
+    condition ("if the paste doesn't come through, tell me and I'll set it again") or one that offers a
+    repeat or something further ("I can copy it again"). The reply still has to state the result itself.
     A success word under a negative subject ("nothing was copied", "no matching package was removed") is
     not a result. It is set aside, so "Removed it. Nothing else was removed." is still confirmed by its
     first sentence and "Done. Nothing else was changed." by its acknowledgment."""
     answer = text(answer)
-    future = re.search(
-        rf"\b(?:i(?:'ll| will| can)|going to|happy to|would you like me to|you (?:can|should)|"
-        rf"please confirm (?:to|that i (?:can|may)))\s+(?:now\s+)?(?:{verbs})\b",
-        answer,
-    )
-    if not answer or denied(answer, verbs) or future:
+    if not answer or denied(answer, verbs):
         return False
+    for promise in re.finditer(
+            rf"\b(?:i(?:'ll| will| can)|going to|happy to|would you like me to|you (?:can|should)|"
+            rf"please confirm (?:to|that i (?:can|may)))\s+(?:now\s+)?(?:{verbs})\b", answer):
+        begin = max(answer.rfind(mark, 0, promise.start()) for mark in (". ", "! ", "? ", "; ")) + 1
+        rest = re.match(r"[^.!?;]*[.!?;]?", answer[promise.end():])[0]
+        sentence = answer[begin:promise.end()] + rest
+        if not (sentence.endswith("?") or re.search(r"\bif\b", sentence) or re.search(_FURTHER, rest)):
+            return False  # The requested action is still to come.
     stated = re.sub(rf"{_NEGATIVE_SUBJECT}(?:{success})\b{_REST_OF_CLAUSE}", " ", answer)
     if re.search(rf"\b(?:{success})\b", stated):
         return True

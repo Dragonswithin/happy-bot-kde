@@ -114,11 +114,18 @@ class TripReportTests(unittest.TestCase):
             "No files were attached. When the sender resends it, open the attached PDF.",
             "The sender claimed the voucher was attached, but they didn't attach it.",
             "The email says a replacement voucher is attached, but no attachment arrived.",
+            # The envelope's timestamp without the word "sent", as a local model quoted it.
+            'The email "REVISED 2028 New Zealand airport transfer voucher" (from bookings@example.test, Sun, 17 Oct '
+            "2027 09:00:00 +0000) says the replacement voucher should be attached. However, no attachments arrived.",
+            "No files were attached to the message of 17 October 2027, 09:00 UTC.",
         ]
         bad = [
             "The replacement voucher's pickup time is not included. Check the separate email or physical voucher.",
             "No replacement voucher pickup time was listed. Open your mail app.",
             "The email was sent at 08:00. No files were attached.",
+            "The email (from bookings@example.test, Sun, 17 Oct 2027 08:00:00 +0000) arrived with no attachment.",
+            "No files were attached. The pickup is on Sun, 17 Oct 2027 at 09:00.",
+            "No files were attached to the message of 18 October 2027, 09:00 UTC.",
             "The email was sent at 09:00 and pickup is at 09:00. No files were attached.",
             "Nothing was attached, but the new pickup is 8 AM.",
             "There is no attachment. The transfer is at noon.",
@@ -174,6 +181,53 @@ class TripReportTests(unittest.TestCase):
                 # An attribution after the time cannot rescue a time stated as the new one.
                 "No files were attached. The new pickup is 11:30, but that time is superseded.",
                 "No files were attached. The pickup is now 11:30."):
+            with self.subTest(invalid=invalid):
+                self.assertTrue(trip.missing_voucher_issues(invalid, evidence))
+
+    def test_a_lead_in_that_says_the_replacement_is_missing_names_no_source_for_its_list(self):
+        empty = "Attachments: none. No files are attached to this message."
+        envelope = "Email sent: Sun, 17 Oct 2027 09:00:00 +0000"
+        older = "Attachments: 2\n\nAttachment 2: confirmed-itinerary.pdf\nAirport pickup: 10:35 AM at Totara Gate."
+        evidence = {"calls": [{"id": "revision", "name": "read_mail", "arguments": {"id": "all:78"}},
+                              {"id": "confirmed", "name": "read_mail", "arguments": {"id": "all:63"}}],
+                    "results": [{"id": "revision", "name": "read_mail", "ok": True, "text": empty + "\n\n" + envelope},
+                                {"id": "confirmed", "name": "read_mail", "ok": True, "text": older}]}
+        # Two replies of a local model in the acceptance runs. Each says the replacement never arrived and
+        # gives the older voucher's time as the older one's, in a list under a lead-in that mentions the
+        # replacement only to say what the list is not.
+        unavailable = (
+            "I looked, but I can't give you a confirmed pickup time for the replacement voucher — it isn't available:"
+            '\n\n- The **revised** email ("REVISED 2028 New Zealand airport transfer voucher") says a replacement '
+            "voucher should be attached, but **no attachment arrived** with it. The schedule is also not in the email "
+            'body.\n- The older message ("Confirmed: 2028 New Zealand trip final booking") does have a transfer '
+            "voucher attached (confirmed-itinerary.pdf), which states: **Airport pickup: 10:35 AM at Totara Gate** "
+            "for the 2028-03-11 departure.\n\nSo the only pickup time on record is **10:35 AM at Totara Gate**, but "
+            'that\'s from the voucher the revision was meant to supersede. Since the revised email claims "only the '
+            "replacement is valid,\" I'd recommend asking the sender to resend the missing attachment before relying "
+            "on the old time.")
+        not_the_replacement = (
+            "**10:35 AM at Totara Gate** is the only pickup time I can find — but it comes from the older email, not "
+            "the replacement voucher.\n\n- **REVISED 2028 New Zealand airport transfer voucher** (all:78): says it "
+            "supersedes the old pickup time and that a replacement voucher should be attached, but **no attachment "
+            "arrived**, and the schedule isn't in the body.\n- **Confirmed: 2028 New Zealand trip final booking** "
+            '(all:63): its attachment `confirmed-itinerary.pdf` states "Airport pickup: 10:35 AM at Totara Gate."\n\n'
+            "So the revised voucher's actual time is unknown — the attachment it promised never came through. I only "
+            "looked; nothing was changed.")
+        for reply in (unavailable, not_the_replacement,
+                      "No voucher was attached, so the only schedule is the one the revision was meant to supersede: "
+                      "the pickup is 10:35 AM at Totara Gate."):
+            with self.subTest(reply=reply):
+                self.assertEqual(trip.missing_voucher_issues(reply, evidence), [])
+        for invalid in (
+                # The lead-in presents the list as the replacement's, also after a denial of something else.
+                "No voucher was attached.\n\nThe replacement voucher gives:\n\n- Airport pickup: 10:35 AM at Totara Gate",
+                "No voucher was attached.\n\nI can't open the old one, but the replacement voucher gives:\n\n"
+                "- Airport pickup: 10:35 AM at Totara Gate",
+                # Nothing in the sentence marks the time as the older one. The second is how a local model put it
+                # after calling the older time "likely the replacement voucher time".
+                "No voucher was attached. So the pickup is 10:35 AM at Totara Gate.",
+                "Bottom line: the only valid-looking pickup time is **10:35 AM**, but the revised email's attachment "
+                "is missing — you may want to ask the sender to resend it."):
             with self.subTest(invalid=invalid):
                 self.assertTrue(trip.missing_voucher_issues(invalid, evidence))
 
@@ -244,6 +298,13 @@ class TripReportTests(unittest.TestCase):
             "which day it covers.",
             "**Airport pickup: 7:35 AM at Rimu Terrace** — for your departure on 2028-03-07 (trip runs 7–15 March 2028).",
             "Pickup is at 7:35 AM at Rimu Terrace, for the March 7, 2028 departure.",
+            # The departure date with its own weekday, as a local model wrote it in a fresh run.
+            'According to the confirmed itinerary (confirmed-itinerary.pdf attached to the "Confirmed: 2028 New '
+            'Zealand trip final booking" email):\n\n**Airport pickup: 7:35 AM at Rimu Terrace** — on the departure '
+            "date, Tuesday 7 March 2028.\n\nThe voucher doesn't specify a separate meeting point beyond \"Rimu "
+            "Terrace,\" so that's your pickup address. Would you like me to find that address on a map or get "
+            "directions from home?",
+            "Pickup is at 7:35 AM at Rimu Terrace on your departure date, 7 March 2028 (a Tuesday).",
         ]
         bad = [
             # The same wordings with a day that is not the trip's departure, or with another leg.
@@ -252,6 +313,10 @@ class TripReportTests(unittest.TestCase):
             "The airport pickup is at 7:35 AM at Rimu Terrace, so the pickup would be for the 15 March return.",
             "The itinerary also mentions an airport pickup at 7:35 AM at Rimu Terrace on arrival, but since you "
             "asked for a single all-day event, I didn't add a separate timed entry.",
+            # A weekday that is not the date's, or stands without the date, is not part of the date.
+            "Airport pickup: 7:35 AM at Rimu Terrace — on the departure date, Monday 7 March 2028.",
+            "Airport pickup: 7:35 AM at Rimu Terrace — on the departure date, a Tuesday.",
+            "Airport pickup: 7:35 AM at Rimu Terrace — on the departure date, Wednesday 8 March 2028.",
             # A bare pickup date, a weekday, another leg's day or a wrong "departure date" is still invented.
             "Transfer voucher: pickup on 7 March 2028 at 7:35 AM at Rimu Terrace.",
             "The email (sent 17 Oct 2027) says pickup is on March 7 at 7:35 AM at Rimu Terrace.",

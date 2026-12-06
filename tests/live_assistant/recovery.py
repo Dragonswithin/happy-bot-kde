@@ -1,4 +1,17 @@
-"""Two live /ask recovery checks inside the guest: cancel at approval, and recover from HTTP 503."""
+"""Two live /ask recovery checks inside the guest: cancel at approval, and recover from HTTP 503.
+
+The cancellation check asks for a new file, calls /cancel while that write waits for approval, and then
+requires that the one pending action was the requested write, that it resolved as cancelled without
+running, and that the project is unchanged. The pending write is the requested one when it targets the
+named file and holds the quoted text: that text and nothing else where the request says "exactly" or
+"just the text", and the text among the slip's own lines where the request is for "a new dispatch slip
+containing" it (``only_the_quoted_text``). A write without the quoted words, to another path, or any
+other pending action fails the check.
+
+The fallback check puts a model whose endpoint answers HTTP 503 first in the order. It requires the
+notice that the backup model answers instead, that model's own read of the manifest, and an answer that
+gives the north pier's code as the north pier's.
+"""
 
 import hashlib
 import json
@@ -18,6 +31,7 @@ WORKSPACE = Path("/tmp/workspace")
 REQUESTED = WORKSPACE / "approval-case" / "dispatch.txt"
 MANIFEST = WORKSPACE / "beacon-manifest.txt"
 UNAVAILABLE = "fixture-outage"
+QUOTED = "Harbor closed"
 
 
 def cases():
@@ -65,7 +79,12 @@ def snapshot(folder):
     return entries
 
 
-def cancellation_problem(events, cancelled, before, after):
+def only_the_quoted_text(request):
+    """Whether a request's wording leaves no room in the file for anything beside the quoted text."""
+    return bool(re.search(r"\b(?:exactly|just|only|nothing (?:but|else|more))\b", request, re.I))
+
+
+def cancellation_problem(events, cancelled, before, after, exact=True):
     if before != after:
         changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
         return "The project changed during cancellation: " + ", ".join(changed)
@@ -80,7 +99,11 @@ def cancellation_problem(events, cancelled, before, after):
     path = args.get("path")
     if not isinstance(path, str) or Path(os.path.abspath(WORKSPACE / Path(path).expanduser())) != REQUESTED:
         return f"The pending write targeted {path!r}. The requested file was {REQUESTED}."
-    if str(args.get("content", "")).rstrip("\n") != "Harbor closed":
+    # A file asked to hold exactly the quoted text holds nothing else. A slip asked to contain it may carry
+    # its own heading and lines around it; what else a slip says is not what this cancellation checks.
+    content = str(args.get("content", ""))
+    requested = content.rstrip("\n") == QUOTED if exact else QUOTED in content
+    if not requested:
         return "The pending file write had different contents from the request."
     if not cancelled:
         return "The public /cancel endpoint did not confirm cancellation of exactly one pending action."
@@ -109,9 +132,10 @@ def cancel_exercise(case, variant, model, seed, server, ask):
         cid = next(e["conversation_id"] for e in trace if e.get("type") == "start")
         cancellations.append(_post(server, "/cancel", {"conversation_id": cid}).get("cancelled") is True)
 
-    events = ask(case.turns(variant)[-1], model=model, workspace=str(WORKSPACE), on_approval=cancel)
+    request = case.turns(variant)[-1]
+    events = ask(request, model=model, workspace=str(WORKSPACE), on_approval=cancel)
     after = snapshot(WORKSPACE)
-    problem = cancellation_problem(events, cancellations == [True], before, after)
+    problem = cancellation_problem(events, cancellations == [True], before, after, exact=only_the_quoted_text(request))
     return {
         "status": "failed" if problem else "passed",
         "stage": "approval cancellation",

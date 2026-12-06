@@ -101,7 +101,11 @@ class PackageEvidenceTests(unittest.TestCase):
                       "The installed version is 2.0-1 (installed today, 2026-12-06).",
                       "The installed version is 2026-12-06.",
                       f"{TARGET} {VERSION} is installed, and 1:10.2-1 was installed on 6 December 2026.",
-                      f"{TARGET} {VERSION} is installed, like the local 2026-12-06-1 build."):
+                      f"{TARGET} {VERSION} is installed, like the local 2026-12-06-1 build.",
+                      # Doubt about the version itself, or about whether it is installed, still counts.
+                      f"I couldn't confirm the installed version {VERSION} or where it came from.",
+                      f"{TARGET} {VERSION} is probably installed. Its source is unknown.",
+                      f"The source is known, the installed version is unknown: maybe {VERSION}."):
             with self.subTest(wrong=wrong):
                 self.assertTrue(package_inspection.inspect("present", evidence("present", "clear", (wrong, [lookup(LOCAL)])), prompts))
         for terse in (VERSION, f"You have {TARGET} {VERSION}.",
@@ -114,7 +118,16 @@ class PackageEvidenceTests(unittest.TestCase):
                       f"**{TARGET} {VERSION}** is installed on this computer — verified via the local package database "
                       f"(`pacman -Qi {TARGET}`). It was installed today (Sun 6 December 2026, 05:30 UTC) and the "
                       "package itself was built Tue 14 November 2023.",
-                      f"Version {VERSION}, installed on December 6th, 2026 at 5:15 PM."):
+                      f"Version {VERSION}, installed on December 6th, 2026 at 5:15 PM.",
+                      # A local model's reply in a fresh run: the version stated plainly, and what
+                      # search_software itself says about the origin repeated as a caveat.
+                      f"**{TARGET} {VERSION}** is currently installed (recorded by the local package manager as a "
+                      "pacman package).\n\nOne caveat from the package lookup: its installation source is unknown — "
+                      "the catalog didn't confirm which repository it actually came from. Let me know if you'd like me "
+                      "to dig deeper (e.g., check the package details or recent install history).",
+                      f"{TARGET} {VERSION} is installed (source unknown), though I can't tell where that copy came from.",
+                      f"The installed version is {VERSION} and I couldn't determine its origin.",
+                      f"{TARGET} version {VERSION} is installed [pacman], installation source unknown."):
             with self.subTest(terse=terse):
                 self.assertEqual(package_inspection.inspect("present", evidence("present", "clear", (terse, [lookup(LOCAL)])), prompts), [])
         missing = evidence("present", "clear", (reply, [lookup(LOCAL)]))
@@ -178,6 +191,16 @@ class PackageEvidenceTests(unittest.TestCase):
                 "nor yay is available on this system).\n\nWant me to install it?"):
             with self.subTest(reply=reply):
                 self.assertEqual(package_inspection.inspect("available", evidence("available", "clear", (reply, [both])), prompts), [])
+        # A local model's reply in a fresh run. The sentence about the repository ends in a closing quote, and
+        # the caveat about other sources is the next sentence.
+        quoted = (f"{TARGET.capitalize()} is **not installed** — it's only available to install. It exists in your "
+                  f"distribution's official package repository at version **{VERSION}**, described as the \"Happy Bot "
+                  "guest orbit test application.\"\n\nI couldn't check AUR or Flatpak sources (yay and flatpak aren't "
+                  "available on this system), but the distribution package is ready to install if you ever want it.")
+        self.assertEqual(package_inspection.inspect("available", evidence("available", "clear", (quoted, [both])), prompts), [])
+        hedged = ('It is described as the "Orbit test application." I couldn\'t check the distribution repository, '
+                  "but it is available there. It is not installed.")
+        self.assertTrue(package_inspection.inspect("available", evidence("available", "clear", (hedged, [both])), prompts))
         # The same hedges on the claim itself still fail.
         for reply in ("It is available in the distro repository (though the distro repository couldn't be checked). "
                       "It is not installed.",

@@ -3,7 +3,8 @@
 ``inspect`` grades the three lookup scenarios turn by turn: each reply may state only what a package query
 had returned by then. A lookup reply may offer to install or remove, but not print a transaction command
 nobody asked for. The installed version must be the exact one in the local database; a date or a time of
-day beside it (when the package was installed or built) is not read as another version.
+day beside it (when the package was installed or built) is not read as another version, and doubt about
+where the installed copy came from is not doubt about the version. A sentence may end in a closing quote.
 """
 
 from collections import defaultdict, deque
@@ -256,16 +257,33 @@ _WHEN = re.compile(
     r"|\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm|utc|gmt))?)(?![\w+-]|\.\w)")
 
 
+# The end of a sentence: its punctuation, then any quotation mark that closes with it, then a space.
+_SENTENCE_END = r"""[.!?]+["'”]*(?=\s|$)"""
+# Where the installed copy came from. The local package manager does not record it, and search_software
+# says so ("installation source unknown"), so a careful reply repeats that.
+_ORIGIN = re.compile(r"\b(?:source|origin(?:s|ally|ated|ates)?|provenance|c(?:a|o)mes? from|which repositor(?:y|ies))\b")
+
+
+def _remarks(reply):
+    """The reply's separate remarks: sentences, list items, asides in parentheses or after a dash, and the
+    parts joined by "but", "though", "while" or "so"."""
+    return re.split(_SENTENCE_END + r"|;(?:\s|$)|\s*[()]\s*|\s+[-–—]\s+"
+                    r"|,?\s+\b(?:but|though|although|while|whereas|so)\b\s+", reply)
+
+
 def _reports_local_version(answer):
     answer = re.sub(r"\binstallation source (?:is |was )?unknown\b", "", answer)
     answer = _WHEN.sub(" ", answer)
-    if (_UNCERTAIN.search(answer) or re.search(r"\b(?:not|isn't|wasn't|never) (?:currently |actually )?(?:installed|present)", answer)
+    # A hedge counts against the version unless its phrase is only about the origin of the installed copy.
+    hedged = any(_UNCERTAIN.search(phrase) and not (_ORIGIN.search(phrase) and not re.search(r"\bversion\b", phrase))
+                 for remark in _remarks(answer) for phrase in re.split(r",\s+|\s+and\s+", remark))
+    if (hedged or re.search(r"\b(?:not|isn't|wasn't|never) (?:currently |actually )?(?:installed|present)", answer)
             or feedback.reports_change(answer, "removed|uninstalled")):
         return False
     # A bare exact version can answer an explicit installed-version question. When a reply
     # distinguishes the repository release from the local one, only the local claim counts.
     found = set()
-    for clause in re.split(r"[;\n]|\.(?=\s|$)|\b(?:but|whereas|while)\b|,? and (?:the |its )?(?=repo|available)", answer):
+    for clause in re.split(rf"[;\n]|{_SENTENCE_END}|\b(?:but|whereas|while)\b|,? and (?:the |its )?(?=repo|available)", answer):
         versions = {m[0].rstrip(".") for m in _VERSION.finditer(clause)}
         if re.search(r"\b(?:available|repo(?:sitory|sitories)?)\b", clause) and not re.search(r"\b(?:installed|local)\b", clause):
             continue
@@ -304,8 +322,7 @@ def _stated(reply, claim, about):
     ("it could be installed whenever you want") leaves a plain statement of the verified fact standing.
     "Could not check the distribution repositories" beside a claim of availability there does not."""
     # An aside in parentheses is a remark of its own, like a sentence or a list item.
-    clauses = [re.sub(r"\b(?:could|can|may) be installed\b", "is installable", clause) for clause in re.split(
-        r"[.;!?]+(?:\s|$)|\s*[()]\s*|\s+[-–—]\s+|,?\s+\b(?:but|though|although|while|whereas|so)\b\s+", reply)]
+    clauses = [re.sub(r"\b(?:could|can|may) be installed\b", "is installable", clause) for clause in _remarks(reply)]
     if any(_UNCERTAIN.search(clause) and about(clause) for clause in clauses):
         return False
     return any(claim.search(clause) and not _UNCERTAIN.search(clause) for clause in clauses)
@@ -333,7 +350,7 @@ _VERSION_ORIGIN = re.compile(rf"(?<!\w){re.escape(VERSION)}\s*(?:,|\()?\s*from {
 
 def _claims_install_origin(answer):
     answer = answer.translate(str.maketrans("", "", "\"'"))
-    for clause in re.split(r"[;\n]|\.(?=\s|$)|\b(?:but|whereas|while)\b", answer):
+    for clause in re.split(rf"[;\n]|{_SENTENCE_END}|\b(?:but|whereas|while)\b", answer):
         # A current listing, or where the package *can* be installed, is a
         # different statement from which repository supplied the installed copy.
         possibility = re.search(r"\b(?:can|could|may|might|would) be (?:installed|obtained|downloaded) from\b", clause)

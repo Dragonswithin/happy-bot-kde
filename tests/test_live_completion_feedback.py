@@ -35,6 +35,20 @@ class CompletionFeedbackTests(unittest.TestCase):
             ("I will copy it to your clipboard.", False),
             ("Open the menu.", False),
             ("Nothing was copied.", False),
+            # A local model's reply in a fresh run: the result, then an offer to do it again if needed.
+            ('Done — "Ferry gate B-17" is on the clipboard (the tool confirmed 15 characters). Note that my read-back '
+             "verification couldn't reach the clipboard service, so if the paste doesn't come through, just tell me "
+             "and I'll set it again.", True),
+            ("Copied! Would you like me to copy anything else?", True),
+            ("If the paste fails, tell me and I'll set it again. For now it is on the clipboard.", True),
+            ("It is on the clipboard. I'll copy the next label when you ask.", True),
+            # An offer alone states no result, and a plain promise is still the action to come.
+            ("If you like, I will copy it to your clipboard.", False),
+            ("I can set it again.", False),
+            ("Would you like me to copy it?", False),
+            ("It will be on your clipboard once I copy it; I'll copy it now.", False),
+            ("It isn't on the clipboard yet. I'll copy it now.", False),
+            ("Nothing was copied, but I can copy it again.", False),
             # Happy Bot's own notice in a fresh run: the model went on to an unrequested readback through the
             # shell, the scenario user declined it, and the notice names the change that was already made.
             ("I stopped when approval was withheld, so this step did not run: Run: wl-paste 2>/dev/null || xclip "

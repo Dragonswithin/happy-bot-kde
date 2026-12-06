@@ -34,7 +34,8 @@ class ExpenseChartTests(unittest.TestCase):
 
     def test_actual_bar_chart_matches_with_or_without_amounts_in_the_labels(self):
         for chart in ("bar", "pie", "line", "column", "area"):
-            for rows in ([["Launch 18", 18], ["Ferry 26", 26]], [["Ferry", 26], ["Launch", 18]]):
+            for rows in ([["Launch 18", 18], ["Ferry 26", 26]], [["Ferry", 26], ["Launch", 18]],
+                         [["Launch cost", 18], ["Ferry cost", 26]], [["Cost of launch", 18], ["Ferry (cost: 26)", 26]]):
                 with self.subTest(chart=chart, rows=rows):
                     self.write(rows, chart)
                     self.assertEqual(self.verify(), [])
@@ -51,9 +52,13 @@ class ExpenseChartTests(unittest.TestCase):
 
     def test_wrong_category_wrong_amount_and_number_stored_as_text_do_not_pass(self):
         for rows in ([["Launch 19", 18], ["Ferry 26", 26]], [["Launch", 26], ["Ferry", 18]],
-                     [["Launchpad", 18], ["Ferry", 26]], [["Launch", "18"], ["Ferry", 26]]):
-            self.write(rows)
-            self.assertIn("separate Launch/18 and Ferry/26 rows with numeric costs", str(self.verify()))
+                     [["Launchpad", 18], ["Ferry", 26]], [["Launch", "18"], ["Ferry", 26]],
+                     [["Jetty", 18], ["Ferry", 26]], [["Launch cost", 26], ["Ferry cost", 18]],
+                     [["Launch cost 19", 18], ["Ferry cost", 26]], [["Launch cost", "18"], ["Ferry cost", 26]],
+                     [["Launch and Ferry", 18], ["Ferry", 26]], [["Relaunch cost", 18], ["Ferry cost", 26]]):
+            with self.subTest(rows=rows):
+                self.write(rows)
+                self.assertIn("separate Launch/18 and Ferry/26 rows with numeric costs", str(self.verify()))
 
     def test_chart_part_must_be_linked_from_the_sheet_and_reference_both_actual_rows(self):
         for old, new in ((b"$B$2:$B$3", b"$C$2:$C$3"), (b"$A$2:$A$3", b"$A$3:$A$3"),

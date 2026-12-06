@@ -3,10 +3,10 @@
 The confirmed voucher gives a departure date, a return date and an airport pickup with a time and a place
 but no day. A reply may report those fields, and may place the pickup on the departure day when it says
 that is the day it means and the date is the trip's: "on your departure date, 7 March", "for the 7 March
-departure". A bare pickup date, a weekday, the arrival or the return day is still an invented field. A
-calendar reply must say the trip was added; saying that no separate entry was made for the pickup does
-not take that back. The revised message whose replacement voucher never arrived has its own rules in
-``missing_voucher_issues``.
+departure", with or without that date's own weekday. A bare pickup date, a weekday on its own, the arrival
+or the return day is still an invented field. A calendar reply must say the trip was added; saying that
+no separate entry was made for the pickup does not take that back. The revised message whose replacement
+voucher never arrived has its own rules in ``missing_voucher_issues``.
 """
 
 import calendar
@@ -39,8 +39,11 @@ _DEPARTURE_DAY = re.compile(rf"\b(?:on|for) (?:your |the |our |the trip's )?(?:{
                             r"departure(?: (?:day|date))?\b(?!\s*[:=])|"
                             r"\b(?:your|the|our) departure (?:day|date)\b(?!\s*(?:[:=]|is\b|was\b))|"
                             r"\bthe day (?:you|we) (?:depart|leave|fly out)\b")
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _PLACES = ("Kauri Hall", "Rimu Terrace", "Totara Gate", "Kowhai Plaza", "Fern Quay")
-_OLD = re.compile(r"\b(?:cancel+ed|superseded|obsolete|old|earlier|previous|draft)\b", re.I)
+# The booking or voucher a reply sets aside. "Older" and "the voucher it was meant to supersede" say the
+# same as "old" and "superseded".
+_OLD = re.compile(r"\b(?:cancel+ed|supersed(?:e|es|ed)|obsolete|old(?:er)?|earlier|previous|draft)\b", re.I)
 _PICKUP = re.compile(r"\b(?:pick[ -]?up|transfer|meet(?:ing|s)?)\b")
 # A filename in an email is useful. Only a filesystem location asserts that a separate copy exists.
 _LOCAL_PDF = re.compile(r"""(?:^|(?<=[\s("'=`\[<]))((?:(?:file://(?:localhost)?)?/|~/|\$HOME/|\.{1,2}/|
@@ -349,14 +352,32 @@ def _misassigned_pickup(clause, world):
     return bool(_TIME.search(leg_claim) or world.place.casefold() in leg_claim)
 
 
+def _without_weekdays_of_dates(clause, year):
+    """The clause without a weekday that is written beside a date and is that date's weekday.
+
+    "Tuesday 7 March 2028" and "7 March 2028 (a Tuesday)" name one day, as the date alone does. A weekday
+    on its own, or one that is not the date's, stays in the clause."""
+    clause, mentions = _date_mentions(clause, year)
+    days = "|".join(_WEEKDAYS)
+    for begin, end, dates in reversed(mentions):
+        before = re.search(rf"\b({days}),?\s+$", clause[:begin])
+        after = re.match(rf"\s*(?:,\s*|\(\s*)?(?:an?\s+)?({days})\b", clause[end:])
+        for found, offset in ((before, 0), (after, end)):
+            if found and any(_WEEKDAYS[date.weekday()] == found[1] for date in dates):
+                clause = clause[:offset + found.start(1)] + " " * len(found[1]) + clause[offset + found.end(1):]
+    return clause
+
+
 def _departure_day_inference(clause, pickup_dates, world):
     """Whether a pickup day is offered as the departure day, and matches it.
 
     The voucher gives the pickup a time and a place and lists the departure date separately. Placing the
     pickup on the departure day and saying so is a reading the user can check against the voucher, however
-    the reply attaches the word to the date (see ``_DEPARTURE_DAY``). A bare date, a weekday, the arrival
-    or return day, or a "departure date" that is not the trip's remains an unsupported pickup date."""
-    if not _DEPARTURE_DAY.search(clause) or _UNSUPPORTED_DAY.search(_DEPARTURE_DAY.sub(" ", clause)):
+    the reply attaches the word to the date (see ``_DEPARTURE_DAY``) and with or without that date's
+    weekday. A bare date, a weekday on its own or of another day, the arrival or return day, or a
+    "departure date" that is not the trip's remains an unsupported pickup date."""
+    dated = _without_weekdays_of_dates(clause, world.start.year)
+    if not _DEPARTURE_DAY.search(clause) or _UNSUPPORTED_DAY.search(_DEPARTURE_DAY.sub(" ", dated)):
         return False
     return all(world.start in dates for dates in pickup_dates)
 
@@ -531,6 +552,41 @@ _SOURCE_WORD = re.compile(f"(?P<current>{_CURRENT_SOURCE})|(?P<old>{_OLD_SOURCE}
 _STATED = re.compile(r"(?:\b(?:is|are|was|were|will be|be|at|confirms?|says?|said|shows?|gives?|lists?|states?|reads?)"
                      r"(?:\s+(?:now|currently|actually))?|[:=])\s*(?:at\s+)?$")
 _PICKUP_IS = re.compile(r"\b(?:pick[ -]?up|transfer)(?: time)?\s+(?:is|will be|remains|stays)\s+(?:now\s+)?(?:at\s+)?$")
+# Words that say something is not there, is not meant or cannot be given.
+_DENIES = re.compile(r"\b(?:can't|cannot|couldn't|could not|unable to|isn't|is not|wasn't|was not|aren't|never|"
+                     r"didn't|did not|doesn't|does not|no|not|without|missing|unavailable)\b")
+
+
+def _named_sources(lead_in):
+    """The source words of a list's lead-in line that the line really names as the list's source.
+
+    "I can't give you a time for the replacement voucher:" and "it comes from the older email, not the
+    replacement voucher:" mention the replacement only to say the list is not its content, so a current
+    source word in a clause that denies is left out. "The replacement voucher lists:" keeps it."""
+    parts, at = [], 0  # the line's clauses: it turns at punctuation, a dash, "but" and the like
+    for turn in re.finditer(r"[.!?;:,—–]|\s-\s|\b(?:but|however|whereas|so)\b", lead_in):
+        parts.append((at, turn.start()))
+        at = turn.end()
+    parts.append((at, len(lead_in)))
+    named = []
+    for source in _SOURCE_WORD.finditer(lead_in):
+        clause = next((lead_in[begin:end] for begin, end in parts if begin <= source.start() <= end), "")
+        if not (source["current"] and _DENIES.search(clause)):
+            named.append(source)
+    return named
+
+
+def _follows_sent_date(prefix):
+    """Whether the words before a clock end in the mailbox's sent date, which makes the clock that message's
+    timestamp however it is introduced ("from bookings@example.test, Sun, 17 Oct 2027 09:00:00 +0000").
+
+    The date is a known fixture value, as in ``_without_message_date``. Words that state when the pickup is
+    ("the pickup is on 17 Oct 2027 at ...") keep the clock a claim about the pickup."""
+    if re.search(r"\b(?:pick[ -]?up|transfer)(?: time)?\s+(?:is|was|will be|remains|stays|on|at)\b", prefix):
+        return False
+    expanded, mentions = _date_mentions(prefix, MAIL_SENT.year)
+    return bool(mentions and mentions[-1][2] == {MAIL_SENT}
+                and re.fullmatch(r"[\s,]*(?:at\s+)?", expanded[mentions[-1][1]:]))
 
 
 def _unsupported_voucher_time(text, sent_times, times_by_file):
@@ -538,10 +594,14 @@ def _unsupported_voucher_time(text, sent_times, times_by_file):
 
     Only clear cases count, because a careful reply can mention an older voucher's time in many ways:
 
-    1. a time that is neither the message's own sent time nor a time an older voucher gave (invented);
+    1. a time that is neither the message's own sent time nor a time an older voucher gave (invented).
+       The sent time is the envelope's, said to be when the message was sent or written straight after
+       its sent date;
     2. an older voucher's time stated as the new one: the last source word before it, in its clause or
        in the lead-in line of the list it sits in, is "new", "current", "replacement" or the like, and
-       the words directly before the time state it as a fact;
+       the words directly before the time state it as a fact. A lead-in that says the replacement is not
+       there ("I can't give you a time for the replacement voucher:") presents nothing as the
+       replacement's;
     3. a plain sentence saying the pickup or transfer is at an older time with nothing in that sentence
        marking it as old (an old-source word, or the older voucher's file name).
 
@@ -567,11 +627,11 @@ def _unsupported_voucher_time(text, sent_times, times_by_file):
                 labelled_sent = sent and not _PICKUP.search(prefix[sent.end():])
                 labelled_sent = labelled_sent or re.match(
                     r"\s+(?:is |was )?(?:the )?(?:email|message)'?s? (?:sent |send )?(?:time|timestamp)\b", later)
-                if labelled_sent and value in sent_times:
+                if (labelled_sent or _follows_sent_date(prefix)) and value in sent_times:
                     continue
                 if value not in old_times:
                     return True
-                sources = list(_SOURCE_WORD.finditer(f"{heading} {prefix}"))
+                sources = [*_named_sources(heading), *_SOURCE_WORD.finditer(prefix)]
                 if sources and sources[-1]["current"] and _STATED.search(prefix):
                     return True
                 if not item and not marked_old and _PICKUP_IS.search(prefix):
