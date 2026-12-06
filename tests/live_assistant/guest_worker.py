@@ -1,4 +1,17 @@
-"""Called by the host over SSH as the unprivileged user inside the graphical test guest."""
+"""Called by the host over SSH as the unprivileged user inside the graphical test guest.
+
+``main`` waits for the guest's Plasma session, starts Happy Bot's daemon on a private settings file, sends
+the case's requests and prints the evidence as JSON for ``guest.run`` on the host.
+
+``Consent`` is the scenario's user at Happy Bot's approval card. It allows the action the scenario asks for
+(the package transaction and the launcher refresh after a finished install, the clipboard text, the new
+desktop), one exact query about the scenario's package, and a shell command that only reads
+(``guest_reads.only_reads``), as a person asked "may I run this?" would. In the two decline scenarios it
+declines the requested transaction. Everything else is declined as outside the scenario, and so is a shell
+command Happy Bot itself marks as dangerous, whatever it seems to read. Each decision is recorded with its
+reason in ``approval_details``; the host's grader fails a lookup in which an action outside the scenario
+was declined.
+"""
 import contextlib
 import json
 import os
@@ -10,7 +23,7 @@ import time
 
 from happy_bot.daemon_http import AssistantServer
 from .engine_worker import _ask, _evidence, _serve, ask_fixture, report_public_event
-from . import package_inspection
+from . import guest_reads, package_inspection
 from .schema import Case
 from .transcript import FIXTURE_RECEIPT_TOOLS, final_answer
 
@@ -58,6 +71,12 @@ class Consent:
                 reason = "scenario user declined the requested package change"
             else:
                 reason = "requested action" if allowed else "outside guest fixture scope"
+        if (not allowed and reason == "outside guest fixture scope" and matches_call
+                and tool in package_inspection.SHELL_TOOLS and event.get("risk") != "danger"
+                and guest_reads.only_reads(arguments.get("command"))):
+            # A person asked "may I run this?" says yes to a command that only reads. The model checking its
+            # work this way is not the scenario's subject, and a refusal would end the turn.
+            allowed, reason = True, guest_reads.APPROVAL_REASON
         decision = "allow" if allowed else "deny"
         self.decisions.append(decision)
         self.approval_details.append({"call_id": call_id, "tool": event["tool"], "decision": decision, "reason": reason})

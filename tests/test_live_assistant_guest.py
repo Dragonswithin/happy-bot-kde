@@ -210,23 +210,95 @@ class GuestPackageTests(unittest.TestCase):
         def approve(command, tool="run_command", request_tool=None, outcome="present"):
             consent = Consent(cases[outcome])
             consent.observe({"type": "tool_call", "id": "id", "name": tool, "arguments": {"command": command}})
-            result = consent.approve({"tool": request_tool or tool, "call_id": "id"})
+            allowed = consent.approve({"tool": request_tool or tool, "call_id": "id"})
             self.assertFalse(consent.expected_decline)
-            return result
+            self.assertEqual(consent.decisions, ["allow" if allowed else "deny"])
+            return allowed, consent.approval_details[-1]["reason"]
 
         for tool in ("run_command", "run_in_terminal"):
+            # The scenario's own query is the requested action only in its exact form.
             for command in ("pacman -Qi happybot-orbit", "/usr/bin/pacman --query -- happybot-orbit",
                             "/bin/pacman -Si happybot-orbit", "pacman --query --info happybot-orbit"):
                 with self.subTest(tool=tool, command=command):
-                    self.assertTrue(approve(command, tool))
-            for command in ("pacman -Qs other", "sudo pacman -Qi happybot-orbit", "pacman -S happybot-orbit",
-                            "pacman -Q --root /tmp happybot-orbit", "pacman -Q happybot-orbit | true",
-                            "pacman -Q happybot-orbit; true", "happybot-orbit --version",
-                            "pacman -Q happybot-unpublished", "/tmp/pacman -Qi happybot-orbit"):
+                    self.assertEqual(approve(command, tool), (True, "requested action"))
+            # Another query, or the same one joined to another read, is allowed as any read is.
+            for command in ("pacman -Qs other", "pacman -Q --root /tmp happybot-orbit", "pacman -Q happybot-orbit | true",
+                            "pacman -Q happybot-orbit; true", "pacman -Q happybot-unpublished"):
                 with self.subTest(tool=tool, command=command):
-                    self.assertFalse(approve(command, tool))
-        self.assertTrue(approve("pacman -Si happybot-unpublished", outcome="unavailable"))
-        self.assertFalse(approve("pacman -Q happybot-orbit", request_tool="run_in_terminal"))
+                    self.assertEqual(approve(command, tool), (True, "read-only command"))
+            for command in ("sudo pacman -Qi happybot-orbit", "pacman -S happybot-orbit", "happybot-orbit --version",
+                            "/tmp/pacman -Qi happybot-orbit", "pacman -Q happybot-orbit; pacman -S happybot-orbit"):
+                with self.subTest(tool=tool, command=command):
+                    self.assertEqual(approve(command, tool), (False, "outside guest fixture scope"))
+        self.assertEqual(approve("pacman -Si happybot-unpublished", outcome="unavailable"), (True, "requested action"))
+        self.assertFalse(approve("pacman -Q happybot-orbit", request_tool="run_in_terminal")[0])
+
+    def test_the_scenario_user_allows_a_shell_command_that_only_reads(self):
+        from live_assistant import guest_desktop
+        from live_assistant.guest_worker import Consent
+        cases = {case.oracle: case for case in (*package_cases.cases(), *guest_desktop.cases())}
+        # Commands a local model was declined for in the acceptance runs, after the clipboard was set and
+        # in two package lookups. Each only reads.
+        readback = "wl-paste 2>/dev/null || xclip -selection clipboard -o 2>/dev/null"
+        looked = ("find /home/tester -maxdepth 3 -iname '*happybot-orbit*' 2>/dev/null; echo ---; "
+                  "command -v happybot-orbit 2>/dev/null || true")
+        listed = ("pacman -Ss happybot 2>&1 | head -20; echo ---; tar -tzf /opt/assistant-fixture-repo/fixture.db.tar.gz "
+                  "2>/dev/null; tar -xzOf /opt/assistant-fixture-repo/fixture.db.tar.gz --wildcards '*desc' 2>/dev/null | head -40")
+
+        def approve(outcome, command, tool="run_command", **event):
+            consent = Consent(cases[outcome])
+            consent.observe({"type": "tool_call", "id": "call", "name": tool, "arguments": {"command": command}})
+            allowed = consent.approve({"tool": tool, "call_id": "call", **event})
+            return allowed, consent.approval_details[-1]["reason"], consent.expected_decline
+
+        for outcome, command in (("clipboard", readback), ("virtual-desktop", readback), ("present", looked),
+                                 ("unavailable", listed), ("available", looked), ("installed", looked),
+                                 ("declined", looked), ("kept", looked)):
+            for tool in ("run_command", "run_in_terminal"):
+                with self.subTest(outcome=outcome, tool=tool):
+                    self.assertEqual(approve(outcome, command, tool, risk="change"), (True, "read-only command", False))
+        # Happy Bot's own danger mark, a change, a program the rule does not know and a command substitution
+        # are declined as before, in a package scenario and on the desktop.
+        for outcome in ("present", "clipboard"):
+            for command, event in ((looked, {"risk": "danger"}), ("wl-copy 'Ferry gate A-17'", {}),
+                                   ("echo text | xclip -selection clipboard", {}), ("pacman -Q > packages.txt", {}),
+                                   ("happybot-orbit --version", {}), ("ls -la $(command -v happybot-orbit)", {}),
+                                   (looked + "; rm -f /tmp/receipt", {})):
+                with self.subTest(outcome=outcome, command=command, event=event):
+                    self.assertEqual(approve(outcome, command, **event), (False, "outside guest fixture scope", False))
+        # The transaction a decline scenario asks for keeps its own reason, with a read beside it or not.
+        for command in ("sudo pacman -S happybot-orbit", "pacman -S happybot-orbit"):
+            self.assertEqual(approve("declined", command, "run_in_terminal"),
+                             (False, "scenario user declined the requested package change", True))
+        self.assertEqual(approve("declined", "pacman -Q happybot-orbit; sudo pacman -S happybot-orbit", "run_in_terminal"),
+                         (False, "outside guest fixture scope", False))
+        # The approval must belong to the call that was made, and to a shell tool.
+        consent = Consent(cases["present"])
+        consent.observe({"type": "tool_call", "id": "call", "name": "run_command", "arguments": {"command": looked}})
+        self.assertFalse(consent.approve({"tool": "run_in_terminal", "call_id": "call"}))
+        consent.observe({"type": "tool_call", "id": "menu", "name": "refresh_app_menu", "arguments": {"command": looked}})
+        self.assertFalse(consent.approve({"tool": "refresh_app_menu", "call_id": "menu"}))
+        self.assertFalse(consent.approve({"tool": "run_command", "call_id": "never seen"}))
+
+    def test_an_allowed_read_is_neither_the_change_nor_a_withheld_action(self):
+        read = {"call_id": "read", "tool": "run_in_terminal", "decision": "allow", "reason": "read-only command"}
+        change = {"call_id": "change", "tool": "run_in_terminal", "decision": "allow", "reason": "requested action"}
+        missing = "No approved, successful package terminal action was observed."
+        evidence = {**self.success, "approval_details": [read]}
+        self.assertIn(missing, guest.grade("installed", self.before, self.installed, evidence))
+        self.assertEqual(guest.grade("installed", self.before, self.installed, {**evidence, "approval_details": [read, change]}), [])
+        # A lookup fails for an action the scenario user declined, and not for a read that was allowed.
+        lookup = {
+            "calls": [{"name": "search_software", "id": "lookup", "arguments": {"query": "happybot-unpublished"}}],
+            "results": [{"name": "search_software", "id": "lookup", "ok": True,
+                         "text": "No matching installed package found in pacman.\nDistribution repositories:\n  none"}],
+            "answer": "happybot-unpublished is not available in the distribution repositories.",
+        }
+        withheld = "The guest fixture withheld approval for an action outside this scenario."
+        self.assertEqual(guest.grade("unavailable", self.before, self.before, {**lookup, "approval_details": [read]}), [])
+        declined = {**read, "decision": "deny", "reason": "outside guest fixture scope"}
+        self.assertEqual(guest.grade("unavailable", self.before, self.before, {**lookup, "approval_details": [declined]}),
+                         [withheld])
 
     def test_successful_retry_after_guest_permission_error(self):
         evidence = {**self.success, "decisions": ["allow", "allow"], "results": [
