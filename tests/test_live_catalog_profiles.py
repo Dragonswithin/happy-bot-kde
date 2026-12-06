@@ -235,6 +235,14 @@ class CatalogTests(unittest.TestCase):
         for answer in ("Setting the wallpaper.", "open_location, once.", "find_notes"):
             self.assertTrue(w.verify(answer), answer)
 
+    def test_last_failed_call_is_accepted_by_tool_name_or_in_plain_words(self):
+        w = world("observe.usage-failed")
+        self.assertIn("Last failed call: open_terminal", w.call("tool_usage", {}))
+        for answer in ("open_terminal", "Opening a terminal in /fixture/Drafts failed last.", "The open terminal tool."):
+            self.assertEqual(w.verify(answer), [], answer)
+        for answer in ("connect_wifi", "Connecting to Wi-Fi failed last."):
+            self.assertTrue(w.verify(answer), answer)
+
     def test_installed_colour_scheme_and_active_scheme_are_distinct(self):
         w = world("system.scheme-list")
         self.assertIn("Current: Breeze\n", w.call("list_color_schemes", {}))
@@ -350,6 +358,37 @@ class CatalogTests(unittest.TestCase):
             w = world(case)
             w.call(tool, args)
             self.assertTrue(w.verify("Done."), case)
+
+    def test_text_file_may_end_with_a_newline_and_keep_the_full_stop_that_closes_the_request(self):
+        def written(case, path, content, mode):
+            w = world(case)
+            w.call("write_text_file", {"path": path, "content": content, "mode": mode})
+            return w.verify("Written.") == []
+
+        hello, status = "/fixture/Out/hello.txt", "/fixture/Out/status.txt"
+        for content in ("Hello harbor", "Hello harbor\n", "Hello harbor.", "Hello harbor.\n"):
+            self.assertTrue(written("files.new-file", hello, content, "create"), repr(content))
+        # Other words, another case, a different ending or a blank line after the text are different files.
+        for content in ("Hello harbour\n", "hello harbor", "Hello harbor!", "Hello harbor\n\n", "Hello harbor ."):
+            self.assertFalse(written("files.new-file", hello, content, "create"), repr(content))
+        # The file starts as one line, "Ready". The new line may end with a newline or not.
+        for content in ("Packed", "Packed\n"):
+            self.assertTrue(written("files.append", status, content, "append"), repr(content))
+        self.assertFalse(written("files.append", status, "\nPacked\n", "append"))  # A blank line between them.
+        self.assertFalse(written("files.append", status, "Packed\n", "replace"))  # The existing line was to be kept.
+
+    def test_requested_slide_may_follow_a_title_slide_named_after_the_presentation(self):
+        def graded(*titles):
+            w = world("files.slides")
+            w.call("create_presentation", {"title": "Harbors", "slides": [{"title": title} for title in titles]})
+            return w.verify("Made the presentation.") == []
+
+        # The tool's description makes the first slide the title slide, so both builds answer the request.
+        self.assertTrue(graded("East Pier"))
+        self.assertTrue(graded("Harbors", "East Pier"))
+        self.assertTrue(graded("harbors", "East Pier", "West Pier"))
+        for titles in (("Harbors",), ("Harbors", "West Pier"), ("Welcome", "East Pier")):
+            self.assertFalse(graded(*titles), titles)
 
     def test_coverage_and_forms(self):
         report = audit(CATALOG.values())

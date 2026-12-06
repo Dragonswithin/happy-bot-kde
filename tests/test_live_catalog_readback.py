@@ -10,7 +10,8 @@ untouched. For the reads that run production code over a fixture (displays, pair
 and timers, the action log, the wallpaper picker) the expected text is the production tool's own
 wording. The fixture's action log is also checked against the published tools: each logged call is
 one the permission gate records, a logged failure is one the fixture still refuses in the same words,
-and a path a logged call names exists in the fixture.
+and a path a logged call names exists in the fixture. The catalog is checked the same way: a file or
+folder a request names, in any of its three wordings, is in the fixture unless the scenario creates it.
 
 World(case, seed) is built for the catalog case that exercises the change, so World.verify can confirm
 the scenario is still graded as passed after the read-back. Grading rules themselves are tested in
@@ -27,8 +28,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 from happy_bot.tools.registry import RISK_READ
-from live_assistant.catalog import cases
+from live_assistant.catalog import cases, expectations
 from live_assistant.profiles import World
+from live_assistant.profiles_arguments import tidy
 from live_assistant.profiles_data import ACTION_LOG
 
 CATALOG = {c.id: c for c in cases()}
@@ -377,7 +379,12 @@ class ReadbackTests(unittest.TestCase):
         self.assertIn("[n44] Thu 11 Apr 09:28 atlas-preview failed", w.call("recent_notifications", {"words": "build"}))
         self.assertEqual(w.call("find_window_with_text", {"text": "atlas"}), "No open window shows 'atlas'.")
         self.assertIn('Pressed "Open" on build', w.call("open_notification", {"id": "n44"}))
-        self.assertIn('build  "atlas-preview failed — build"', w.call("list_windows", {}))
+        listing = w.call("list_windows", {})
+        self.assertRegex(listing, r'build  "atlas-preview failed — build"  .*\[active\]')
+        self.assertNotRegex(listing, r'"Budget"  .*\[active\]')
+        # The sender raised its window, so focusing it is no further change.
+        w.call("focus_window", {"window": "atlas-preview"})
+        self.assertNotIn("focus", w.writes)
         self.assertIn("atlas-preview failed — build", w.call("find_window_with_text", {"text": "atlas"}))
         self.assertEqual(w.verify("Opened it: the build window is showing."), [])
         self.assertEqual(w.call("read_journal", {"contains": "atlas", "lines": 20}), "No matching journal entries.")
@@ -525,6 +532,65 @@ class ReadbackTests(unittest.TestCase):
                     for value in arguments.values():
                         if str(value).startswith("/"):
                             self.assertTrue(w.exists(value), value)
+
+    def test_tasks_are_refused_where_the_task_store_refuses_them(self):
+        # The production store's own rules, in its words: the model has to give the date, as it would have to.
+        w = world("schedule.todo-recurring")
+        self.refused(w, "add_todo", {"text": "Check pump", "repeat": "weekly"}, "Recurring tasks need a due date")
+        self.refused(w, "add_todo", {"text": "Check pump", "reminder": "09:00"}, "A reminder needs a due date")
+        self.refused(w, "add_todo", {"text": "Check pump", "due": "2030-04-15", "reminder": "9am"},
+                     "A reminder needs a due date and a local time in HH:MM format")
+        w.call("add_todo", {"text": "Check pump", "repeat": "weekly", "due": "2030-04-15"})
+        self.assertEqual(w.verify("Added the weekly task."), [])
+        self.refused(w, "edit_todo", {"id": "t20", "repeat": "monthly"}, "Recurring tasks need a due date")
+        # A subtask cannot repeat, and it is given no list of its own.
+        w = world("schedule.todo-child")
+        w.call("list_todos", {})
+        self.refused(w, "add_todo", {"text": "Cut mat", "parent": "t14", "repeat": "weekly", "due": "2030-04-20"},
+                     "must be top-level tasks")
+        w.call("add_todo", {"text": "Cut mat", "parent": "t14"})
+        self.assertNotIn("todo.new.group", w.state)
+        self.assertEqual(w.verify("Added the subtask."), [])
+
+    def test_every_path_a_request_names_exists_unless_the_scenario_creates_it(self):
+        named = re.compile(r"""(?<![\w.:/-])(?:~|/(?:fixture|tmp|media)\b)[^\s,;"'()?]*""")
+        checked = 0
+        for case in cases():
+            made = json.dumps(expectations()[case.id].changes)
+            w = World(case, 2)
+            for wording in {case.prompt, case.typo, *case.conversation}:
+                for path in {tidy(match[0].rstrip(".:!")) for match in named.finditer(wording)}:
+                    checked += 1
+                    with self.subTest(case=case.id, path=path):
+                        self.assertTrue(w.exists(path) or path in made, f"{wording!r} names {path}")
+        self.assertGreater(checked, 100)
+
+    def test_files_the_git_replies_name_are_in_the_project_folder(self):
+        w = world("shell.git-unstaged")
+        listing = w.call("list_directory", {"path": "/fixture/project"}).splitlines()
+        self.assertLessEqual({"palette.ini", "spacing.ini", "notes"}, set(listing))
+        self.assertIn("jetty.md", w.call("list_directory", {"path": "/fixture/project/notes"}))
+        # The working copies hold what the staged and unstaged changes leave in them.
+        changes = w.call("git_diff", {"repository": "/fixture/project", "scope": "both"})
+        for name, line in (("palette.ini", "color=moss"), ("spacing.ini", "margin=12")):
+            self.assertEqual(w.call("read_text_file", {"path": "/fixture/project/" + name}), line)
+            self.assertIn("+" + line, changes)
+        self.assertEqual(w.verify("The margin becomes 12."), [])
+        self.assertFalse(w.writes)
+
+    def test_mounted_drive_has_a_folder_and_an_ejected_one_does_not(self):
+        w = world("system.mount")
+        self.assertEqual(w.call("list_directory", {"path": "/media"}), "SeedKey\nVault")
+        self.assertEqual(w.call("list_directory", {"path": "/media/Vault"}), "(the folder is empty)")
+        self.refused(w, "list_directory", {"path": "/media/Courier"}, "cannot list /media/Courier: No such file")
+        self.assertIn("at /media/Courier", w.call("drive_action", {"drive": "Courier", "action": "mount"}))
+        self.assertEqual(w.call("list_directory", {"path": "/media"}), "Courier\nSeedKey\nVault")
+        self.assertIn("mounted at /media/Courier", w.call("list_drives", {}))
+        self.assertEqual(w.verify("Mounted Courier."), [])
+        w = world("system.eject")
+        w.call("drive_action", {"drive": "SeedKey", "action": "eject"})
+        self.assertEqual(w.call("list_directory", {"path": "/media"}), "Vault")
+        self.assertEqual(w.verify("SeedKey can be unplugged."), [])
 
     def test_key_repeat_and_night_light_read_back_from_their_settings_files(self):
         w = world("system.keyboard-delay")

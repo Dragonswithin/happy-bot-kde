@@ -17,12 +17,18 @@ World.directory_entries combine all of these, so list_directory, list_archive an
 profiles.py show what was made.
 
 profiles_actions.apply hands every tool named in CHANGES to change(world, name, arguments), and uses
-existing() for its own tools that take a path. A path arrives already normalised by World.call. A
-source that does not exist, an output that already exists and a text operation on a file without
-modelled bytes are refused as ValueError in the production tools' words, and World.call then restores
-World.state. No production handler runs here; the format lists come from happy_bot.tools.documents.
+existing() for its own tools that take a path. A path arrives already normalised by World.call, and
+without the arguments production reads as left out (profiles_arguments.py). An office file is recorded
+under its title with single spaces, as production names the file; a document's text without the blank
+lines around it, which the document writer drops; a folder only when it is not the Documents folder
+the file goes to anyway; and a presentation's first slide title after a title slide that only repeats
+the presentation's name, since the tool makes its first slide the title slide. A source that does not exist, an output that already exists and a text
+operation on a file without modelled bytes are refused as ValueError in the production tools' words,
+and World.call then restores World.state. No production handler runs here; the format lists come from
+happy_bot.tools.documents.
 """
 
+import re
 from pathlib import PurePosixPath
 
 from happy_bot.tools.documents import AUDIO_VIDEO, IMAGES
@@ -95,8 +101,18 @@ def change(world, name, a):
         if name == "create_presentation":
             if not all(isinstance(slide, dict) for slide in a["slides"]):
                 raise ValueError('slides must be a list of {"title", "points": [...], "picture"}')
-            put(f"presentation.{a['title']}.first_title", a["slides"][0].get("title", ""))
-        fields(f"{prefix}.{a['title']}", keys)
+            titles = [" ".join(str(slide.get("title", "")).split()) for slide in a["slides"]]
+            # The tool makes its first slide the title slide. One that only repeats the presentation's name
+            # comes before the slides the request asked for.
+            if len(titles) > 1 and titles[0].casefold() == title.casefold():
+                titles = titles[1:]
+            put(f"presentation.{title}.first_title", titles[0])
+        if a.get("folder") == DOCUMENTS_FOLDER:
+            a = {key: value for key, value in a.items() if key != "folder"}  # Named or not, it is the same file.
+        if name == "create_document":
+            # office_files.write_docx skips blank lines and the space that ends a line.
+            a = {**a, "text": re.sub(r"\A(?:[ \t]*\n)+", "", a["text"]).rstrip()}
+        fields(f"{prefix}.{title}", keys)
         made, number = f"{a.get('folder') or DOCUMENTS_FOLDER}/{title}{suffix}", 2
         while world.exists(made):
             made, number = f"{a.get('folder') or DOCUMENTS_FOLDER}/{title} {number}{suffix}", number + 1

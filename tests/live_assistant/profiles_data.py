@@ -30,6 +30,11 @@ FILES = {
     "/fixture/project/settings.py": "\n" * 47 + "LAMP_TIMEOUT = 45",
     "/fixture/project/colors.txt": "red\ngreen\nblue\ncyan\npink\nlilac\ngold\n",
     "/fixture/project/counter": "5827",
+    # The working copies behind the git_diff and git_summary replies: a staged change, an unstaged one and an
+    # untracked file.
+    "/fixture/project/palette.ini": "color=moss\n",
+    "/fixture/project/spacing.ini": "margin=12\n",
+    "/fixture/project/notes/jetty.md": "Jetty repairs: replace two planks.\n",
 }
 # Files the fixture names without modelling their bytes. They are listed and can be opened, shared or converted.
 BINARY_FILES = (

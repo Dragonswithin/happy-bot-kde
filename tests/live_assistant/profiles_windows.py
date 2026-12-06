@@ -1,7 +1,9 @@
 """The simulated KWin window inventory and each window's accessible controls share one identity.
 
 Whatever a tool opens (a terminal, a folder, a file, a settings page, a link, a notification) joins the
-inventory from the state key that recorded it, so the window list confirms the action.
+inventory from the state key that recorded it, so the window list confirms the action. flags() is what a
+window shows now (minimized, fullscreen, kept above, its desktop); the window list is written from it, and
+profiles_actions.py uses it so a flag sent with the value the window already has is not a change.
 """
 
 from dataclasses import dataclass
@@ -54,6 +56,7 @@ OFFICE_APPS = {"Calc": (".ods", ".xlsx", ".xls", ".csv"), "Writer": (".odt", ".d
 VIEWERS = {"Okular": (".pdf", ".epub", ".djvu"), "Gwenview": (".png", ".jpg", ".jpeg", ".webp", ".tif", ".svg"),
            "Krita": (".kra",), "Ark": (".zip", ".tar", ".tgz")}
 LINK_WINDOW = 116
+NOTICE_WINDOW = 118  # The first of the windows that opened notifications bring up.
 
 
 def viewer(path, fallback="Kate"):
@@ -94,7 +97,7 @@ def launched(state):
         # Opening a notification (its default action) brings up the application that sent it, so a model
         # that checks what the press did finds a window. A button such as Retry opens nothing.
         if state.get(f"desktop_notice.{ident}.button") == "default":
-            found.append(Window(118 + position, f"{summary} — {app}", app))
+            found.append(Window(NOTICE_WINDOW + position, f"{summary} — {app}", app))
     return found
 
 
@@ -110,7 +113,9 @@ def current(state):
     candidates = opened(state)
     if not candidates:
         raise ValueError("No active window")
-    return next((w for w in candidates if w.title == state.get("focus", "Budget")), candidates[0])
+    # The sender raises the window an opened notification brings up, so it is in front until a window is focused.
+    raised = next((w.title for w in reversed(candidates) if w.number >= NOTICE_WINDOW), "Budget")
+    return next((w for w in candidates if w.title == state.get("focus", raised)), candidates[0])
 
 
 def displayed_title(window, state):
@@ -173,22 +178,26 @@ def arrange(window, state, args):
     return f"Placed {layout}: " + describe(window, state)
 
 
-def describe(window, state):
+def flags(window, state):
+    """What set_window_state can change, as the window has it now."""
     prefix = f"windows.{window.title}."
-    flags = []
-    if window == current(state):
-        flags.append("active")
     # The window that starts minimized comes back up when it is focused or placed.
     shown = window == current(state) or prefix + "layout" in state
-    if state.get(prefix + "minimized", window.title == "Music queue" and not shown):
-        flags.append("minimized")
-    if state.get(prefix + "fullscreen"):
-        flags.append("fullscreen")
+    return {"minimized": bool(state.get(prefix + "minimized", window.title == "Music queue" and not shown)),
+            "fullscreen": bool(state.get(prefix + "fullscreen")), "keep_above": bool(state.get(prefix + "keep_above")),
+            "desktop": state.get(prefix + "desktop", 1)}
+
+
+def describe(window, state):
+    prefix = f"windows.{window.title}."
+    now = flags(window, state)
+    shown = ["active"] if window == current(state) else []
+    shown += [name for name in ("minimized", "fullscreen") if now[name]]
     return (
         f'id {window.id}  {window.application}  "{displayed_title(window, state)}"  '
         f"{state.get(prefix + 'width', 900)}x{state.get(prefix + 'height', 600)} "
         f"at {state.get(prefix + 'x', 0)},{state.get(prefix + 'y', 0)} on {state.get(prefix + 'screen', 'eDP-1')} "
-        f"desktop {state.get(prefix + 'desktop', 1)}" + (f"  [{', '.join(flags)}]" if flags else "")
+        f"desktop {now['desktop']}" + (f"  [{', '.join(shown)}]" if shown else "")
     )
 
 

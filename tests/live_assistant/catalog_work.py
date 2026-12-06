@@ -90,7 +90,7 @@ clipboard-source | clipboard_history | Which copied entry starts with a station 
 activity-folder | recent_activity | Which folder did you open for me most recently? | /fixture/Scans
 activity-action | recent_activity | Which image did you export for me this morning? | chalk-study\.png
 usage-most | tool_usage | Which kind of change have you made for me most often since I logged in? | open_folder|(?:open|show)(?:ed|ing)? (?:a |the |your )?folders?
-usage-failed | tool_usage | Which tool had the last failed call? | open_terminal|open terminal
+usage-failed | tool_usage | Which tool had the last failed call? | open_terminal|open(?:ed|ing)? (?:a |the )?terminal
 undo | undo_change | Undo recorded change ch17. | {"undone":"ch17"}
 memory-read | recall | What paper size have I previously asked you to remember? | A3
 memory-save | remember | Remember my preferred printer is Cedar Laser. | {"memory.add":"~Cedar Laser"}

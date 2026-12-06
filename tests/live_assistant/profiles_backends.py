@@ -17,9 +17,17 @@ runs production code. World.__init__ uses saved_routines to load the fixture rou
 as the production ToolFailure, or as the ValueError of the routine validation; World.call reports
 either as the fixture's failure and restores World.state.
 
-Two helpers serve the changes that stay in profiles_actions.py, so those agree with the reads here:
-reachable_phone picks the device a phone request means with the production rule, and user_units gives
-each systemd unit's state after the requests so far.
+Three helpers serve code outside the backends, so it agrees with the reads here: reachable_phone
+picks the device a phone request means with the production rule and user_units gives each systemd
+unit's state after the requests so far (both for profiles_actions.py), and mount_points says where each
+drive is mounted, which World counts as folders.
+
+Three backends record a change by what production did with it, so calls production treats as one
+request are graded as one. routine_tool records the fields the saved routine holds differently
+afterwards: a field sent with the value it already had, or with the value a new routine has anyway,
+saves the same routine as leaving it out. input_tool records a pointer setting only when the device
+did not have that value already. home_tool records the service Home Assistant was sent: "on" or "off"
+for a cover is the same service as "open" or "close", and "on" for a scene is the one that activates it.
 
 What each backend reads from World, and for a change writes back under the graded state key:
 
@@ -28,7 +36,7 @@ What each backend reads from World, and for a change writes back under the grade
 - theme_tool (Plasma theme tools): state theme.<kind>.
 - keyboard_tool (org.kde.keyboard D-Bus service): state keyboard.layout.
 - input_tool (KWin input device D-Bus objects): state input.<device>.<setting>.
-- drive_list (lsblk): state drive.<label>.action.
+- drive_list (lsblk): state drive.<label>.action, through mount_points.
 - temperature_report (the hardware sensor report): World.readings["@thermal"].
 - printer_report (lpstat): state printer.default and printjob.<job>.cancelled.
 - firmware_report (fwupdmgr): nothing. One dock update is fixed.
@@ -166,27 +174,37 @@ def input_tool(world, n, a):
 
     def set_property(service, path, interface, prop, signature, value):
         model = models[path.rsplit("/", 1)[1]]
-        world.state[f"input.{model}.{properties[prop]}"] = value
+        shown = next(device for device in inventory if device["name"] == model)
+        if value != shown[prop]:  # A setting sent with the value it already has changes nothing.
+            world.state[f"input.{model}.{properties[prop]}"] = value
 
     with patch.object(appearance, "_dbus_devices", return_value=inventory), \
             patch.object(appearance.session_dbus, "set_property", side_effect=set_property):
         return getattr(appearance, n)(a)
 
 
-def drive_list(world, n, a):
-    """The block devices lsblk reports, after the mount, unmount and eject requests so far."""
-    disks = []
-    for label, disk, partition, size, transport, removable, mount in DRIVES:
-        action = world.state.get(f"drive.{label}.action")
-        if action == "eject":
-            continue
+def mount_points(state):
+    """Where each drive is mounted after the mount, unmount and eject requests so far; None when it is not."""
+    found = {}
+    for label, _, _, _, _, _, mount in DRIVES:
+        action = state.get(f"drive.{label}.action")
         if action == "mount":
             mount = f"/media/{label}"
-        elif action == "unmount":
+        elif action in ("unmount", "eject"):
             mount = None
+        found[label] = mount
+    return found
+
+
+def drive_list(world, n, a):
+    """The block devices lsblk reports, after the mount, unmount and eject requests so far."""
+    disks, mounts = [], mount_points(world.state)
+    for label, disk, partition, size, transport, removable, _ in DRIVES:
+        if world.state.get(f"drive.{label}.action") == "eject":
+            continue
         disks.append({"type": "disk", "path": disk, "size": size, "tran": transport, "rm": removable,
                       "children": [{"type": "part", "path": partition, "label": label, "size": size,
-                                    "fstype": "ext4", "mountpoints": [mount]}]})
+                                    "fstype": "ext4", "mountpoints": [mounts[label]]}]})
     with patch.object(devices, "run_checked", return_value=json.dumps({"blockdevices": disks})):
         return devices.list_drives(a)
 
@@ -427,9 +445,13 @@ def routine_tool(world, n, a):
         if n == "delete_routine":
             world.state[f"routine.{name}.exists"] = False
         else:
-            # The grading contract: the fields the request gave, and whether the routine is enabled.
+            # The grading contract: whether a new routine is enabled, and each field the request gave that the
+            # saved routine now holds differently. A new routine is compared with one that has only a request.
+            created = name not in world.routines
+            before = world.routines.get(name) or {**saved_routines({name: {"request": "-"}})[name], "request": None}
             for key in {"enabled", *a} - {"name"}:
-                world.state[f"routine.{name}.{key}"] = stored[name][key]
+                if stored[name][key] != before[key] or (created and key == "enabled"):
+                    world.state[f"routine.{name}.{key}"] = stored[name][key]
         world.routines = stored
         return {"routines": stored}
 
@@ -474,8 +496,11 @@ def home_tool(world, n, a):
                 entity[0] = opposite.get(entity[0], "on") if service == "toggle" else settled[service]
             if entity[0] == "off":
                 entity[1].pop("brightness", None)  # Home Assistant reports no brightness for a light that is off.
-            # Recorded as the request put it, under the device the words resolved to.
+            # Recorded as the request put it, under the device the words resolved to. Production sends one
+            # service for "on" and "open" on a cover, for "off" and "close", and for "on" and "scene" on a scene.
             action = a["action"].strip().lower()
+            action = {("cover", "on"): "open", ("cover", "off"): "close", ("scene", "on"): "scene"}.get(
+                (domain, action), action)
             kind = "power" if action in ("on", "off") else action if action in ("brightness", "temperature") else "action"
             value = a["value"] if kind in ("brightness", "temperature") else action
             world.state[f"home.{names[data['entity_id']]}.{kind}"] = value

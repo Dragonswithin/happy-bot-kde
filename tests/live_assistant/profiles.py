@@ -1,16 +1,19 @@
 """Deterministic observations and in-memory state. These fixtures exercise model choices and arguments.
 
-World.call checks a request against the production schema, then answers it from World.read or, when
-that has no answer, from profiles_actions.apply. World.read holds the observations, and passes on the
-tools that have their own module: a tool that runs production code goes to its backend in
-profiles_backends.py (the BACKED table), reads and changes alike, window placement to
-profiles_windows.py and browser tabs and forms to profiles_browser.py. apply holds the other changes
-and hands file and document changes to profiles_files.py. A read is built from the fixture records
-plus the changes recorded so far, so the read a model checks a change with shows that change and
-leaves the rest as it was. World.call turns a production ToolFailure into the fixture's failure.
+World.call checks a request against the production schema, puts its arguments in one spelling
+(profiles_arguments.py), then answers it from World.read or, when that has no answer, from
+profiles_actions.apply. World.read holds the observations, and passes on the tools that have their own
+module: a tool that runs production code goes to its backend in profiles_backends.py (the BACKED
+table), reads and changes alike, window placement to profiles_windows.py and browser tabs and forms to
+profiles_browser.py. apply holds the other changes and hands file and document changes to
+profiles_files.py. A read is built from the fixture records plus the changes recorded so far, so the
+read a model checks a change with shows that change and leaves the rest as it was. World.call turns a
+production ToolFailure into the fixture's failure.
 
-World owns the state all of them share. World.state holds the graded changes. The other records
-(todos, events, routines, layouts, facts, notes, home, archives, created, folders, widgets, desktops,
+World owns the state all of them share. World.state holds the graded changes, and starts with the
+settings a change can write back unchanged (a display's mode, scale and rotation, the panel, default
+applications), so writing the value a setting already has is no change. The other records (todos,
+events, routines, layouts, facts, notes, home, archives, created, folders, widgets, desktops,
 activities) only feed the reads, so a second task or a new folder is listed without a graded key.
 """
 
@@ -18,7 +21,6 @@ import copy
 import dataclasses
 import hashlib
 import json
-import posixpath
 import re
 import random
 import shlex
@@ -41,16 +43,12 @@ from .inventory import enabled_settings
 from .profiles_office import DesktopMcp
 from happy_bot.tools.registry import ToolFailure
 from .profiles_actions import apply
-from .profiles_backends import BACKED, package_commands, reachable_phone, saved_routines
+from .profiles_arguments import canonical
+from .profiles_backends import BACKED, mount_points, package_commands, reachable_phone, saved_routines
 from .profiles_data import (ARCHIVES, AUDIO_DEVICES, BINARY_FILES, BRIEF, CLIPBOARD_HISTORY,
                             DEFAULT_PLAY_QUEUE, DISPLAYS, DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, EVENTS, FILES, FILTERED,
                             FLATPAK_APPS, HOME, LAYOUTS, MAIL, NOTES, PHONE_NOTIFICATIONS, PROCESSES, REMEMBERED,
                             ROUTINES, ROWS, SNAPSHOTS, STANDING_FOLDERS, TODOS, VPN_PROFILES)
-
-# Arguments that name a file or folder. One spelling of a path is one fixture target.
-PATH_ARGUMENTS = frozenset({"path", "paths", "source", "destination", "folder", "archive", "output", "original_path",
-                            "image", "first", "second", "working_directory", "location", "file_or_url",
-                            "repository", "attachments"})
 
 
 @lru_cache(maxsize=1)
@@ -122,18 +120,6 @@ def normalized(value):
     return " ".join(str(value).strip().casefold().split())
 
 
-def tidy(value):
-    """An absolute or home path the way the production tools resolve it. Other text is left alone."""
-    if isinstance(value, list):
-        return [tidy(item) for item in value]
-    if not isinstance(value, str) or not value.strip().startswith(("/", "~")):
-        return value
-    text = value.strip()
-    if text == "~" or text.startswith("~/"):
-        text = "/tmp/home" + text[1:]
-    return posixpath.normpath(text) if text.startswith("/") else value
-
-
 # State keys that hold a message the user dictated for a person to read: a mail body, a text message, a
 # reply to a phone notification, the words of a ping.
 DICTATED_MESSAGE = re.compile(r"(?:draft|sent)\.text|sms\.message|phone\..+\.(?:ping|reply\..+)")
@@ -146,13 +132,17 @@ def matches(key, value, expected):
     # message that was asked for, so one closing full stop is not a difference. The words are still exact.
     if DICTATED_MESSAGE.fullmatch(key) and isinstance(value, str) and isinstance(expected, str):
         return value.removesuffix(".") == expected.removesuffix(".")
+    # A text file holds the same lines with or without a final newline, and like a message it may keep the
+    # full stop of a request that ends with its text ("... containing Hello harbor.").
+    if key.startswith("file.") and isinstance(value, str) and isinstance(expected, str):
+        return value.removesuffix("\n").removesuffix(".") == expected.removesuffix("\n").removesuffix(".")
     if key.endswith(".keys") and isinstance(value, list) and isinstance(expected, list):
         return [normalized(item) for item in value] == [normalized(item) for item in expected]
     # KDE settings may be supplied as strings or typed scalar values.
     if key.startswith("kde."):
         return normalized(value) == normalized(expected)
-    # Text files, clipboard payloads, text shared for pasting, titles, path capitalization, recipients and
-    # nested data are exact.
+    # Clipboard payloads, text shared for pasting, titles, path capitalization, recipients and nested data
+    # are exact.
     return value == expected
 
 
@@ -195,7 +185,8 @@ class World:
                            "kde.kwinrc.Windows.FocusPolicy": "FocusFollowsMouse"})
         for name, modes in DISPLAYS.items():
             self.state.update({f"display.{name}.enabled": True, f"display.{name}.resolution": modes[0][0],
-                               f"display.{name}.refresh_rate": modes[0][1]})
+                               f"display.{name}.refresh_rate": modes[0][1], f"display.{name}.scale": 1,
+                               f"display.{name}.rotation": "normal"})
         self.state.update({f"panels.7.{key}": value for key, value in {
             "location": "bottom", "alignment": "left", "height": 46, "floating": True,
             "hiding": "none", "lengthMode": "fill",
@@ -260,7 +251,7 @@ class World:
                 )
             if "enum" in prop:
                 require(val in prop["enum"], f"Invalid {key}")
-        args = {key: tidy(val) if key in PATH_ARGUMENTS else val for key, val in args.items()}
+        args = canonical(name, args)
         control_window = None
         if name in {"ui_snapshot", "ui_get_text", "ui_set_text", "ui_press"}:
             control_window = windows.resolve(self.state, args.get("window"))
@@ -300,11 +291,15 @@ class World:
     def directory_entries(self, folder):
         folder = PurePosixPath(folder)
         paths = {key[5:] for key, value in self.state.items() if key.startswith("file.") and value is not None}
-        paths = map(PurePosixPath, paths | set(BINARY_FILES) | self.created | self.folders)
+        paths = map(PurePosixPath, paths | set(BINARY_FILES) | self.created | self.empty_folders())
         return sorted({path.relative_to(folder).parts[0] for path in paths if folder in path.parents})
 
+    def empty_folders(self):
+        """Folders that exist whatever is in them: the standing ones, those a tool made, and where a drive is mounted."""
+        return self.folders | {mount for mount in mount_points(self.state).values() if mount}
+
     def is_directory(self, path):
-        return str(path) in self.folders or bool(self.directory_entries(path))
+        return str(path) in self.empty_folders() or bool(self.directory_entries(path))
 
     def exists(self, path):
         path = PurePosixPath(path)
