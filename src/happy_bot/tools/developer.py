@@ -353,12 +353,14 @@ def developer_tools() -> list[Tool]:
     text = {"type": "string"}
     return [
         Tool("read_journal", "Read the system log (journal): this boot or since a time, optionally one service, a "
-             "minimum priority (err, warning) and text to look for. Use it to explain what went wrong.",
+             "minimum priority (err, warning) and text to look for. Use it to explain what went wrong. A Docker or "
+             "Podman container keeps its own log: use containers for that.",
              object_schema({"since": text, "unit": text, "user_unit": {"type": "boolean"}, "priority": text,
                             "contains": text, "lines": {"type": "integer"}}), RISK_READ, read_journal,
              summarize=lambda a: "Read the system log"),
         Tool("user_services", "The user's background services: which run and which failed, and the timers that "
-             "start services on a schedule with their next run.", object_schema(),
+             "start services on a schedule with their next run. A program that runs in Docker or Podman is not "
+             "listed here: use containers.", object_schema(),
              RISK_READ, user_services, summarize=lambda a: "List background services", allow_repeated_calls=True),
         Tool("user_service_action", "Start, stop, restart or show the status of one of the user's services.",
              object_schema({"unit": text, "action": {"type": "string", "enum": ["start", "stop", "restart", "status"]}},

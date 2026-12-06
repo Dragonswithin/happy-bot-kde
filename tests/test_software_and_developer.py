@@ -431,6 +431,12 @@ class InstalledPackageTests(unittest.TestCase):
 
 
 class DeveloperTests(unittest.TestCase):
+    def test_the_service_and_journal_tools_send_a_container_to_the_container_tool(self) -> None:
+        # "Why does ink-worker keep restarting?" was looked for among the services and in the journal only.
+        tools = {tool.name: tool for tool in developer.developer_tools()}
+        for name in ("user_services", "read_journal"):
+            self.assertIn("use containers", tools[name].description, name)
+
     def test_journal_command_is_built_from_safe_parts(self) -> None:
         seen = []
         with mock.patch.object(developer, "run_command", side_effect=lambda command, timeout=30: seen.append(command) or result("a log line")):
