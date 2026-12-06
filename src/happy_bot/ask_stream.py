@@ -476,6 +476,32 @@ def _model_registry(registry, model, agent):
     return registry.without(excluded) if excluded else registry
 
 
+def _container_program() -> str:
+    """The container program the containers tool would run on this computer, or "" when there is none."""
+    return next((name.capitalize() for name in ("docker", "podman") if shutil.which(name)), "")
+
+
+def _also_here(registry) -> str:
+    """One sentence on what this computer has beyond files and windows, from the tools that are set up.
+
+    Each part is named only when it is real: the task tools are offered, Home Assistant is connected (its
+    tools exist only then), a container program is installed. It states what exists and which tool looks
+    at it, and leaves reading the request to the model.
+    """
+    if registry is None:
+        return ""
+    offered = registry.names()
+    parts = []
+    if "list_todos" in offered:
+        parts.append("the user's task lists (list_todos)")
+    if "home_devices" in offered:
+        parts.append("a smart home connected through Home Assistant (home_devices)")
+    program = _container_program() if "containers" in offered else ""
+    if program:
+        parts.append(f"containers run by {program} (containers)")
+    return "Also on this computer, each with its own tools: " + "; ".join(parts) + "." if parts else ""
+
+
 def _system_message(settings, agent, workspace="", *, registry=None):
     unavailable = [GROUP_DESCRIPTIONS[group] for group in agent["disabled_tool_groups"]]
     library = settings.get("library") or {}
@@ -487,7 +513,8 @@ def _system_message(settings, agent, workspace="", *, registry=None):
     prompt = system_prompt(settings.get("folders"), agent["instructions"], unavailable,
                            agent["confirm_plans"], settings.get("routines"), library_tool, archives,
                            app_discovery_hint(registry),
-                           mail_readable=registry is not None and {"list_mail", "read_mail"}.issubset(registry.names()))
+                           mail_readable=registry is not None and {"list_mail", "read_mail"}.issubset(registry.names()),
+                           also_here=_also_here(registry))
     if workspace and "files" not in agent["disabled_tool_groups"]:
         prompt += "\nSelected project folder for this conversation: " + json.dumps(workspace)
         prompt += (". When the user names a file without a folder, pass that filename as a relative path "

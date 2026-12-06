@@ -300,6 +300,9 @@ def exercise(data):
             from .profiles import World
             world = World(case, seed)
             stack.enter_context(patch.object(ask_stream, "datetime", _desktop_clock()))
+            # The simulated desktop has containers (the containers tool lists them), which the sandbox this
+            # worker runs in has no program for. The instructions name what the desktop has.
+            stack.enter_context(patch.object(ask_stream, "_container_program", return_value="Docker"))
         elif case.profile == "services":
             world = services.Fixtures(case, seed)
         elif case.profile == "workspace-real":

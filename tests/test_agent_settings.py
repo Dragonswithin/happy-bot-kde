@@ -110,6 +110,32 @@ class PromptTests(unittest.TestCase):
         with self.assertRaisesRegex(SettingsError, "'confirm_plans' must be true or false"):
             validate_settings({"agent": {"confirm_plans": "yes"}})
 
+    def test_the_model_is_told_what_else_this_computer_has_only_when_it_is_set_up(self) -> None:
+        # "Stop the moving North Blind" and "Reopen Pay print shop" were looked for among windows, processes and
+        # files. One sentence names what is set up; it states what exists, not how to read a request.
+        from happy_bot import ask_stream
+        from happy_bot.tools.registry import RISK_READ, Tool, ToolRegistry, object_schema
+
+        def offered(*names):
+            return ToolRegistry([Tool(name, "x", object_schema(), RISK_READ, lambda a: "") for name in names])
+
+        with mock.patch.object(ask_stream, "_container_program", return_value="Podman"):
+            everything = ask_stream._also_here(offered("list_todos", "home_devices", "containers", "read_text_file"))
+            self.assertEqual(everything, "Also on this computer, each with its own tools: the user's task lists "
+                             "(list_todos); a smart home connected through Home Assistant (home_devices); "
+                             "containers run by Podman (containers).")
+            # Home Assistant is not connected: its tools are not offered and it is not named.
+            self.assertNotIn("smart home", ask_stream._also_here(offered("list_todos", "containers")))
+        with mock.patch.object(ask_stream, "_container_program", return_value=""):
+            self.assertEqual(ask_stream._also_here(offered("list_todos", "containers")),
+                             "Also on this computer, each with its own tools: the user's task lists (list_todos).")
+            self.assertEqual(ask_stream._also_here(offered("read_text_file")), "")
+        self.assertEqual(ask_stream._also_here(None), "")
+        prompt = system_prompt(None, "Answer briefly.", [], also_here=everything)
+        self.assertIn(everything, prompt)
+        self.assertLess(prompt.index(everything), prompt.index("Answer briefly."))
+        self.assertNotIn("Also on this computer", system_prompt(None, "", []))
+
     def test_nothing_is_added_without_instructions_or_switched_off_groups(self) -> None:
         prompt = system_prompt(None, "   ", [])
         self.assertNotIn("own instructions", prompt)

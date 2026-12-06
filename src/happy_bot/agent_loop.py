@@ -158,6 +158,7 @@ def system_prompt(
     library_archives: list[tuple[str, str]] | None = None,
     connected_apps: str = "",
     mail_readable: bool = False,
+    also_here: str = "",
 ) -> str:
     """Instructions given to the model at the start of every conversation.
 
@@ -179,7 +180,11 @@ def system_prompt(
     facts up there before the web, as the web finder lists it first, and which
     file to name, since the reader asks for one once it holds several. Left to
     itself the local model searched the web and read the same article from
-    wikipedia.org.
+    wikipedia.org. ``also_here`` is one sentence naming what else this computer
+    has that a request may be about (task lists, a smart home, containers),
+    built by the caller from what is really set up: with some two hundred tools
+    a model does not always think of these when the request names a task or a
+    device and does not say what it is.
     """
     lines = [
         "You are the assistant built into the user's KDE Plasma desktop. The user types a request into a "
@@ -209,6 +214,8 @@ def system_prompt(
         f"Host: {platform.node()}.",
         "Folders: " + ", ".join(f"{name} is {path}" for name, path in user_folders(folder_overrides).items()) + ".",
     ]
+    if also_here:
+        lines.append(also_here)
     if connected_apps:
         lines += ["", connected_apps]
     if mail_readable:
