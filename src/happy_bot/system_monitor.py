@@ -10,7 +10,9 @@ for NVIDIA graphics, ``nvidia-smi``, all with the user's own permissions:
   sampling. It lives in memory only.
 - ``overview(history)``: the processor (model, cores, load now and over time, temperature, load
   averages), memory and swap, each graphics card (AMD/Intel through sysfs: busy share, video and
-  shared memory, temperature; NVIDIA through ``nvidia-smi``), each real disk's space, the network
+  shared memory, temperature; NVIDIA through ``nvidia-smi``), each real disk's space (a ZFS pool,
+  whose mount source is a pool name rather than a ``/dev`` path, is listed by that name with its
+  layout and health from ``zpool`` and ``/proc/spl/kstat/zfs``), the network
   link carrying the default route and its speeds, the battery (charge, charging, time left), and
   how long the computer has been on. A part that cannot be read is left out or ``None``.
 - ``Programs.top(sort)``: the running programs using the most CPU (their share of all cores between
@@ -46,6 +48,8 @@ REAL_FILESYSTEMS = {"ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "vfat", "exf
 PROTECTED = {"plasmashell", "kwin_wayland", "kwin_x11", "ksmserver", "systemd", "Xwayland", "startplasma-wayland",
              "plasma_session", "kded6", "dbus-daemon", "pipewire", "wireplumber"}
 PROGRAMS_LISTED = 25
+ZFS_KSTAT = Path("/proc/spl/kstat/zfs")
+ZFS_SECTIONS = {"logs", "cache", "spares", "special", "dedup"}
 
 
 class StopError(RuntimeError):
@@ -192,16 +196,56 @@ def gpu_info(sys_root: Path = Path("/sys"), *, for_setup: bool = False) -> list[
     return found
 
 
-def _disks() -> list[dict[str, Any]]:
+@lru_cache(maxsize=8)
+def _zfs_layout(pool: str) -> str:
+    """A pool's layout such as "RAIDZ1 · 4 drives", from ``zpool list -v`` (no root needed).
+
+    Cached per pool because the layout only changes when drives are added or replaced; health is
+    read fresh each time from ``ZFS_KSTAT`` instead. Empty when ``zpool`` is missing or fails.
+    """
+    zpool = shutil.which("zpool")
+    if not zpool:
+        return ""
+    try:
+        listing = subprocess.run([zpool, "list", "-H", "-v", "-o", "name", pool], capture_output=True,
+                                 text=True, timeout=2, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    groups, drives, section = [], 0, ""
+    for line in listing.splitlines()[1:]:
+        name = line.strip()
+        if name in ZFS_SECTIONS:
+            section = name
+        elif re.fullmatch(r"(mirror|raidz[123]?|draid[123]?)[-:].*", name):
+            groups.append(name.split("-")[0].split(":")[0].upper())
+        elif name and not section:
+            drives += 1
+    kinds = sorted(set(groups)) or ["stripe"]
+    return f"{' + '.join(kinds)} · {drives} drive{'s' if drives != 1 else ''}"
+
+
+def _zfs_disk(source: str, mount: str, usage: Any, kstat: Path | None = None) -> dict[str, Any]:
+    """One mounted ZFS dataset, described by its pool: e.g. "ZFS RAIDZ1 · 4 drives · ONLINE"."""
+    pool = source.split("/")[0]
+    layout = _zfs_layout(pool)
+    summary = " · ".join(part for part in ("ZFS " + layout if layout else "ZFS",
+                                           _text((kstat or ZFS_KSTAT) / pool / "state")) if part)
+    return {"mount": mount, "device": source, "filesystem": "zfs", "total": usage.total,
+            "used": usage.total - usage.free, "label": pool, "model": summary, "raid": ""}
+
+
+def _disks(mounts: Path = Path("/proc/mounts")) -> list[dict[str, Any]]:
     disks, seen = [], set()
     labels = {}
     for link in Path("/dev/disk/by-label").glob("*"):
         # udev escapes unsafe bytes in label symlink names (e.g. a space as \x20).
         decoded = re.sub(rb"\\x([0-9a-fA-F]{2})", lambda m: bytes.fromhex(m[1].decode()), os.fsencode(link.name))
         labels[link.resolve()] = decoded.decode(errors="replace")
-    for line in _text(Path("/proc/mounts")).splitlines():
+    for line in _text(mounts).splitlines():
         parts = line.split()
-        if len(parts) < 3 or parts[2] not in REAL_FILESYSTEMS or not parts[0].startswith("/dev/"):
+        # ZFS mounts name their dataset (e.g. "tank/media") instead of a /dev path.
+        zfs = len(parts) >= 3 and parts[2] == "zfs" and not parts[0].startswith("/dev/")
+        if len(parts) < 3 or parts[2] not in REAL_FILESYSTEMS or not (parts[0].startswith("/dev/") or zfs):
             continue
         mount = parts[1].replace("\\040", " ")
         if parts[0] in seen or mount.startswith(("/snap", "/boot", "/efi", "/var/lib/docker")):
@@ -211,6 +255,9 @@ def _disks() -> list[dict[str, Any]]:
         except OSError:
             continue
         seen.add(parts[0])
+        if zfs:
+            disks.append(_zfs_disk(parts[0], mount, usage))
+            continue
         device = Path(parts[0]).resolve()
         block = (Path("/sys/class/block") / device.name).resolve()
         parent = block.parent if (block / "partition").exists() else block
@@ -252,10 +299,23 @@ def _hardware_inventory(sys_root: Path = Path("/sys")) -> dict[str, Any]:
     }
 
 
-def _disk_counters(disks: list[dict[str, Any]], path: Path = Path("/proc/diskstats")) -> dict[str, int]:
-    """Read plus written bytes for the block devices behind the displayed mounts."""
-    devices = {Path(disk["device"]).resolve().name: disk["device"] for disk in disks}
+def _zfs_counters(dataset: str, kstat: Path | None = None) -> int | None:
+    """Bytes read plus written by one ZFS dataset, from its pool's ``objset-*`` kstats."""
+    for objset in ((kstat or ZFS_KSTAT) / dataset.split("/")[0]).glob("objset-*"):
+        fields = dict(line.split()[::2] for line in _text(objset).splitlines() if len(line.split()) == 3)
+        if fields.get("dataset_name") == dataset and fields.get("nread", "").isdigit():
+            return int(fields["nread"]) + int(fields.get("nwritten", "0"))
+    return None
+
+
+def _disk_counters(disks: list[dict[str, Any]], path: Path = Path("/proc/diskstats"),
+                   kstat: Path | None = None) -> dict[str, int]:
+    """Read plus written bytes for the block devices (or ZFS datasets) behind the displayed mounts."""
     counters = {}
+    for disk in disks:
+        if disk.get("filesystem") == "zfs" and (count := _zfs_counters(disk["device"], kstat)) is not None:
+            counters[disk["device"]] = count
+    devices = {Path(disk["device"]).resolve().name: disk["device"] for disk in disks if disk.get("filesystem") != "zfs"}
     for line in _text(path).splitlines():
         fields = line.split()
         if len(fields) >= 10 and fields[2] in devices and fields[5].isdigit() and fields[9].isdigit():

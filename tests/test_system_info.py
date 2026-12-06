@@ -124,6 +124,42 @@ class OverviewTests(unittest.TestCase):
             history.clear()
             self.assertEqual(history.hardware([], {"/dev/sda": 4096})["disk"], [None])
 
+    def test_zfs_pool_is_listed_by_name_with_layout_health_and_activity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mounts = root / "mounts"
+            mounts.write_text("tank /srv/pool zfs rw,noatime,xattr 0 0\n"
+                              "tank/media /srv/pool/media zfs rw 0 0\n"
+                              "proc /proc proc rw 0 0\n")
+            kstat = root / "kstat"
+            (kstat / "tank").mkdir(parents=True)
+            (kstat / "tank/state").write_text("DEGRADED\n")
+            (kstat / "tank/objset-0x36").write_text(
+                "764 1 0x01 26 7072 1 2\nname type data\ndataset_name 7 tank\nnwritten 4 3000\nnread 4 1000\n")
+            (kstat / "tank/objset-0x84").write_text("dataset_name 7 tank/media\nnwritten 4 5\nnread 4 6\n")
+            usage = mock.Mock(total=1000, free=400)
+            with mock.patch.object(system_monitor, "ZFS_KSTAT", kstat), \
+                    mock.patch.object(system_monitor.shutil, "disk_usage", return_value=usage), \
+                    mock.patch.object(system_monitor, "_zfs_layout", return_value="RAIDZ1 · 4 drives"):
+                disks = system_monitor._disks(mounts)
+                counters = system_monitor._disk_counters(disks, root / "no-diskstats")
+            self.assertEqual(disks[0], {"mount": "/srv/pool", "device": "tank", "filesystem": "zfs", "total": 1000,
+                                        "used": 600, "label": "tank", "model": "ZFS RAIDZ1 · 4 drives · DEGRADED",
+                                        "raid": ""})
+            self.assertEqual([disk["device"] for disk in disks], ["tank", "tank/media"])
+            self.assertEqual(counters, {"tank": 4000, "tank/media": 11})
+
+    def test_zfs_layout_counts_data_drives_and_skips_cache_and_spares(self) -> None:
+        listing = "tank\n\traidz1-0\n\tsda\n\tsdb\n\tsdc\ncache\n\tnvme0n1\nspares\n\tsdd\n"
+        system_monitor._zfs_layout.cache_clear()
+        self.addCleanup(system_monitor._zfs_layout.cache_clear)
+        with mock.patch.object(system_monitor.shutil, "which", return_value="/usr/bin/zpool"), \
+                mock.patch.object(system_monitor.subprocess, "run", return_value=mock.Mock(stdout=listing)):
+            self.assertEqual(system_monitor._zfs_layout("tank"), "RAIDZ1 · 3 drives")
+        system_monitor._zfs_layout.cache_clear()
+        with mock.patch.object(system_monitor.shutil, "which", return_value=None):
+            self.assertEqual(system_monitor._zfs_layout("tank"), "")
+
     def test_history_keeps_the_last_samples_and_the_overview_has_every_part(self) -> None:
         history = system_monitor.History(size=3)
         for load in (10, 20, 30, 40):
