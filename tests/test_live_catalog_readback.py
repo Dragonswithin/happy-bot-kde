@@ -19,6 +19,7 @@ test_live_catalog_profiles.py, and that every scenario stays reachable in
 test_live_catalog_reachability.py.
 """
 
+import dataclasses
 import json
 import re
 import sys
@@ -27,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
-from happy_bot.tools.registry import RISK_READ
+from happy_bot.tools.registry import RISK_READ, ToolFailure, ToolRegistry
 from live_assistant.catalog import cases, expectations
 from live_assistant.profiles import World
 from live_assistant.profiles_arguments import tidy
@@ -580,6 +581,26 @@ class ReadbackTests(unittest.TestCase):
             self.assertIn("+" + line, changes)
         self.assertEqual(w.verify("The margin becomes 12."), [])
         self.assertFalse(w.writes)
+
+    def test_refusal_reaches_a_model_in_the_tools_own_words(self):
+        # The engine gives each published tool a handler that calls World.call. The registry prints a ToolFailure
+        # as it stands and anything else as "The tool failed unexpectedly", which a model reads as a broken tool.
+        w = world("phone.ring")
+        handlers = [dataclasses.replace(tool, handler=lambda a, name=name: w.call(name, a), precheck=None,
+                                        classify=None, summarize=None, card=None) for name, tool in w.tools.items()]
+        registry = ToolRegistry(handlers)
+        for name, arguments, words in (
+                ("ring_phone", {"device": "Pixel"}, "no reachable device matches 'pixel'. Reachable: Alder Phone "
+                                                    "(phone, battery 36%). Name one with 'device'."),
+                ("read_text_file", {"path": "/fixture/project/nope.txt"},
+                 "cannot read /fixture/project/nope.txt: No such file or directory"),
+                ("set_display_mode", {"display": "DP-2", "resolution": "800x600"},
+                 "DP-2 has no mode 800x600. It offers: 1920x1080@144, 1920x1080@60, 2560x1440@144, 2560x1440@60")):
+            self.assertEqual(registry.run(name, arguments), (False, words))
+            with self.assertRaises(ToolFailure):
+                w.call(name, arguments)
+        self.assertEqual(registry.run("ring_phone", {"device": "alder"}), (True, "Ringing Alder Phone."))
+        self.assertEqual(w.verify("It is ringing."), [])
 
     def test_free_space_and_the_drive_list_describe_the_same_partitions(self):
         w = world("files.disk-location")

@@ -3,7 +3,8 @@
 apply() answers every change that World.read does not: windows and workspaces, widgets and panels,
 sound and media, devices and services, reminders, tasks, calendar, mail and the phone. File and
 document changes are handed to profiles_files.py; the changes that run production tool code are in
-profiles_backends.py and never reach apply().
+profiles_backends.py and never reach apply(). A command for a terminal window is run by
+profiles_shell.py, and the terminal is recorded only when the command ended with status 0.
 
 A change resolves its target the way the production tool does (a phone by part of its name, a service
 with or without its suffix, a player by part of its name) and is recorded under the target's own name.
@@ -30,6 +31,7 @@ from urllib.parse import urlsplit
 
 from . import profiles_files as files
 from .profiles_backends import reachable_phone, user_units
+from .profiles_shell import started_in, terminal_report
 from .profiles_data import (APPLICATIONS, AUDIO_DEVICES, DEFAULT_PLAY_QUEUE, DOWNLOADS_FOLDER, DRIVES, FIXTURE_NOW,
                             FLATPAK_APPS, MAIL, PHONE_NOTIFICATIONS, PRINT_JOBS, PROCESSES, SERVICES, TIMERS,
                             UNDOABLE, VPN_PROFILES)
@@ -56,7 +58,6 @@ FIELD_GROUPS = {
     "download_media": ("download", "url audio_only", {}),
     "make_picture": ("picture", "prompt size edit", {}),
     "send_sms": ("sms", "phone_number message", {"phone_number": "number"}),
-    "run_in_terminal": ("terminal", "command working_directory", {"working_directory": "cwd"}),
 }
 WINDOW_FIELDS = {"move_resize_window": "x y width height", "set_window_state": "minimized fullscreen keep_above desktop"}
 # The settings KDE describes in this session, with their choices (None is true or false).
@@ -323,10 +324,14 @@ def apply(world, name, a):
         fields(*FIELD_GROUPS[name])
         return f"Opened {a['path']}" + (f" at line {a['line']}." if "line" in a else ".")
     if name == "run_in_terminal":
-        if "working_directory" in a and not world.is_directory(a["working_directory"]):
-            raise ValueError(f"the working directory {a['working_directory']} does not exist")
-        fields(*FIELD_GROUPS[name])
-        return "[finished with exit status 0]\n(no output recorded)"
+        report = terminal_report(world, a)  # A command that fails raises here, and nothing is recorded.
+        folder, command = started_in(a)
+        put("terminal.command", command)
+        if folder:
+            put("terminal.cwd", folder)
+        else:
+            state.pop("terminal.cwd", None)  # This terminal started in the home folder, whatever the last one did.
+        return report
 
     def music_matches(words):
         root = "file./tmp/home/Music/"

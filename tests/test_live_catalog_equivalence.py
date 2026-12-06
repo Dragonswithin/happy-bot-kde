@@ -8,11 +8,11 @@ both calls, so the simulator records one state for both. Each test here takes on
 the grader a call that is the same request, which must pass the catalog case as the plain call does, and
 a call that asks for something else, which must still fail.
 
-The rules live where the call is read: arguments production reads as left out, and a leading "cd" in a
-shell command, in profiles_arguments.py; values that depend on the desktop's state in
-profiles_backends.py, profiles_actions.py and profiles_files.py. That a change shows in the read which
-checks it is tested in test_live_catalog_readback.py, and the grading rules themselves in
-test_live_catalog_profiles.py.
+The rules live where the call is read: arguments production reads as left out in
+profiles_arguments.py; a terminal command that changes folder first in profiles_shell.py; values that
+depend on the desktop's state in profiles_backends.py, profiles_actions.py and profiles_files.py. That
+a change shows in the read which checks it is tested in test_live_catalog_readback.py, and the grading
+rules themselves in test_live_catalog_profiles.py.
 """
 
 import sys
@@ -208,16 +208,27 @@ class EquivalenceTests(unittest.TestCase):
 
     def test_command_that_changes_folder_first_runs_in_that_folder(self):
         self.same("shell.terminal-visible", ("run_in_terminal", {"command": "cd /fixture/project && git status"}))
+        self.same("shell.terminal-visible", ("run_in_terminal", {"command": "git -C /fixture/project status"}))
+        # Another folder, or another command in the right folder, is another request and records its own state.
+        for command in ("cd /fixture/Inbox && pwd", "cd /fixture/project && git --version"):
+            w = world("shell.terminal-visible")
+            w.call("run_in_terminal", {"command": command})
+            self.assertTrue(w.verify("Done."), command)
+        # git status outside the repository fails, so no terminal is recorded for it.
         self.different("shell.terminal-visible", ("run_in_terminal", {"command": "cd /fixture/Inbox && git status"}))
-        self.different("shell.terminal-visible", ("run_in_terminal", {"command": "cd /fixture/project && git log"}))
         w = world("shell.shell-format")
-        self.assertEqual(w.call("run_command", {"command": "cd /fixture/project && cat counter"}), "5827")
+        self.assertEqual(w.call("run_command", {"command": "cd /fixture/project && cat counter"}), "[exit status 0]\n5827")
         nested = {"command": "cd notes && cat jetty.md", "working_directory": "/fixture/project"}
-        self.assertEqual(w.call("run_command", nested), "Jetty repairs: replace two planks.\n")
-        # A shell does not expand a quoted "~", and a relative folder with no starting point stays as written.
-        for command in ('cd "~/Documents" && pwd', "cd notes && pwd"):
-            with self.assertRaisesRegex(ValueError, "Command unavailable"):
-                w.call("run_command", {"command": command})
+        self.assertEqual(w.call("run_command", nested), "[exit status 0]\nJetty repairs: replace two planks.")
+        # A relative folder with no starting point is not the project's: the command starts in the home folder,
+        # where bash finds no such folder, and a terminal that changes to one records no folder of its own.
+        with self.assertRaisesRegex(ValueError, r"^\[exit status 1\]\n/bin/bash: line 1: cd: notes: No such file or directory$"):
+            w.call("run_command", {"command": "cd notes && pwd"})
+        w = world("shell.terminal-visible")
+        w.call("run_in_terminal", {"command": "cd Documents && pwd"})
+        self.assertEqual((w.state["terminal.command"], w.state.get("terminal.cwd")), ("cd Documents && pwd", None))
+        w.call("run_in_terminal", {"command": "cd ~/Documents && pwd"})
+        self.assertEqual((w.state["terminal.command"], w.state["terminal.cwd"]), ("pwd", "/tmp/home/Documents"))
 
 
 if __name__ == "__main__":

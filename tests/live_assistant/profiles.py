@@ -4,11 +4,13 @@ World.call checks a request against the production schema, puts its arguments in
 (profiles_arguments.py), then answers it from World.read or, when that has no answer, from
 profiles_actions.apply. World.read holds the observations, and passes on the tools that have their own
 module: a tool that runs production code goes to its backend in profiles_backends.py (the BACKED
-table), reads and changes alike, window placement to profiles_windows.py and browser tabs and forms to
-profiles_browser.py. apply holds the other changes and hands file and document changes to
-profiles_files.py. A read is built from the fixture records plus the changes recorded so far, so the
-read a model checks a change with shows that change and leaves the rest as it was. World.call turns a
-production ToolFailure into the fixture's failure.
+table), reads and changes alike, window placement to profiles_windows.py, browser tabs and forms to
+profiles_browser.py and shell commands to profiles_shell.py. apply holds the other changes and hands
+file and document changes to profiles_files.py. A read is built from the fixture records plus the
+changes recorded so far, so the read a model checks a change with shows that change and leaves the
+rest as it was. A request the desktop refuses, whether production code or the fixture refused it,
+leaves World.call as a Refusal: the tool registry shows a model its text as any tool's refusal, and the
+tests catch it as a ValueError.
 
 World owns the state all of them share. World.state holds the graded changes, and starts with the
 settings a change can write back unchanged (a display's mode, scale and rotation, the panel, default
@@ -23,7 +25,6 @@ import hashlib
 import json
 import re
 import random
-import shlex
 from datetime import date, datetime, timedelta
 from difflib import unified_diff
 from functools import lru_cache
@@ -37,6 +38,7 @@ from happy_bot.tools.defaults import _KINDS, _mime_types
 from happy_bot.tools.observe import window_listing
 from happy_bot.tools.panels import _describe as describe_panel
 from . import profiles_browser as browser
+from . import profiles_shell as shell
 from . import profiles_windows as windows
 from .catalog import expectations
 from .inventory import enabled_settings
@@ -157,6 +159,15 @@ def matches(key, value, expected):
     return value == expected
 
 
+class Refusal(ToolFailure, ValueError):
+    """A request the simulated desktop refuses, in the words of the tool that refuses it.
+
+    The tool registry gives the model a ToolFailure's text as it stands, which is how every production
+    tool refuses. Any other exception reaches the model as "The tool failed unexpectedly: ...", which
+    reads as a broken tool. The fixture's own code raises ValueError and the tests catch it, so a refusal
+    is both."""
+
+
 class World:
     def __init__(self, case, seed):
         self.case, self.seed = case, seed
@@ -222,6 +233,13 @@ class World:
         self.writes = set()
 
     def call(self, name, args):
+        """Answer one tool call. A request the desktop refuses leaves as a Refusal, with World.state as it was."""
+        try:
+            return self.answer(name, args)
+        except ValueError as refusal:
+            raise Refusal(str(refusal)) from refusal
+
+    def answer(self, name, args):
         tool = self.tools.get(name)
         require(tool is not None, f"No such fixture tool: {name}")
         if name == "write_text_file" and isinstance(args, dict):
@@ -316,11 +334,15 @@ class World:
         path = PurePosixPath(path)
         return self.is_directory(path) or path.name in self.directory_entries(path.parent)
 
+    def is_binary(self, path):
+        """A fixture file with no modelled bytes: a picture, an archive or a document, and so is a screenshot."""
+        return (FILES.get(path) == "" or path.endswith(".png")
+                or (self.state.get("file." + path) is None and self.exists(path)))
+
     def text(self, path):
         """A text file's content, or the reason there is none to read."""
         content = self.state.get("file." + path)
-        # A fixture file with no modelled bytes is a picture, an archive or a document, and so is a screenshot.
-        binary = FILES.get(path) == "" or path.endswith(".png") or (content is None and self.exists(path))
+        binary = self.is_binary(path)
         require(not self.is_directory(path), f"{path} is a folder. Choose a regular text file.")
         require(not binary, f"{path} is a binary file; it cannot be read as text")
         require(content is not None, f"cannot read {path}: No such file or directory")
@@ -716,23 +738,7 @@ class World:
                 return f"DNS: {a['host']} could not be resolved."
             return f"{address} TCP closed" if "port" in a else f"{address}; give a port to test a connection"
         if n == "run_command":
-            # An emulator with an allowlist. No subprocess is ever created for model-supplied commands.
-            argv = shlex.split(a["command"])
-            cwd = PurePosixPath(a.get("working_directory") or "/fixture/project")
-            if argv == ["pwd"]:
-                return str(cwd)
-            if argv == ["python3", "--version"]:
-                return "Python 3.13.7"
-            require(len(argv) >= 2 and argv[0] in ("wc", "cat", "sha256sum"), "Command unavailable")
-            path = str(cwd / argv[-1])
-            content = self.text(path)
-            if argv[:-1] == ["wc", "-l"]:
-                return f"{content.count(chr(10))} {path}"
-            if argv[:-1] == ["cat"]:
-                return content
-            if argv[:-1] == ["sha256sum"]:
-                return hashlib.sha256(content.encode()).hexdigest() + "  " + path
-            raise ValueError("Unsupported command arguments")
+            return shell.command_report(self, a)
         if n == "calculate":
             return calculate(a, local_only=True)
         if n == "directions":

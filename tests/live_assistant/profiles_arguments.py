@@ -6,7 +6,7 @@ left out. The live matrix grades the state a call leaves behind, so two calls pr
 must leave the same state. World.call (profiles.py) passes each request it has checked against the
 schema through canonical(); the reads and the changes then see one spelling.
 
-canonical() does three things:
+canonical() does two things:
 
 - A path argument (PATH_ARGUMENTS) is resolved the way the production tools resolve it (tidy).
 - An argument listed in LEFT_OUT for the tool, holding one of the listed values, is removed. Every entry
@@ -14,20 +14,17 @@ canonical() does three things:
   beside the entry names the handler. A value that clears or changes something is a real request and is
   not listed: change_event with an empty location removes the place, and edit_todo with an empty due date
   removes the date.
-- A shell command that begins "cd FOLDER &&" becomes the rest of the command with FOLDER as its working
-  directory (run_command, run_in_terminal), because that is where a shell runs it. A relative folder is
-  only moved when the request gives the working directory it is relative to.
 
 Equivalences that depend on the desktop's state are settled where that state is known: a routine field
 or a pointer setting sent with the value it already has and a cover turned "on" (routine_tool,
 input_tool and home_tool in profiles_backends.py); an event of the default length and a task field, an
 event field, a window flag or a volume setting sent unchanged (profiles_actions.py); a display's scale
 or rotation sent unchanged (World.state starts with them, profiles.py); a document saved in the
-Documents folder by name (profiles_files.py).
+Documents folder by name (profiles_files.py); a terminal command that changes folder first
+(profiles_shell.py).
 """
 
 import posixpath
-import re
 
 # Arguments that name a file or folder. One spelling of a path is one fixture target.
 PATH_ARGUMENTS = frozenset({"path", "paths", "source", "destination", "folder", "archive", "output", "original_path",
@@ -60,11 +57,6 @@ LEFT_OUT = {
 }
 
 
-# "cd FOLDER && command": the folder in double quotes, single quotes or bare, then the command it runs there.
-_CHANGE_FOLDER = re.compile(r"""\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|<>"']+))\s*&&\s*(\S.*)""", re.S)
-SHELL_TOOLS = ("run_command", "run_in_terminal")
-
-
 def tidy(value):
     """An absolute or home path the way the production tools resolve it. Other text is left alone."""
     if isinstance(value, list):
@@ -78,14 +70,7 @@ def tidy(value):
 
 
 def canonical(name, arguments):
-    """The request in one spelling: left-out arguments removed, a leading "cd" made the working directory, paths resolved."""
+    """The request in one spelling: path arguments resolved, and arguments production reads as left out removed."""
     left_out = LEFT_OUT.get(name, {})
-    request = {key: value for key, value in arguments.items() if value not in left_out.get(key, ())}
-    while name in SHELL_TOOLS and (moved := _CHANGE_FOLDER.fullmatch(request.get("command", ""))):
-        folder, bare = moved[3] or moved[1] or moved[2], bool(moved[3])
-        rooted = folder.startswith("/") or (bare and folder.startswith("~"))
-        start = request.get("working_directory", "")
-        if not rooted and (folder.startswith("~") or not start):
-            break  # A quoted "~" is not the home folder, and a relative folder needs the directory it starts from.
-        request.update(command=moved[4], working_directory=tidy(folder if rooted else posixpath.join(start, folder)))
-    return {key: tidy(value) if key in PATH_ARGUMENTS else value for key, value in request.items()}
+    return {key: tidy(value) if key in PATH_ARGUMENTS else value for key, value in arguments.items()
+            if value not in left_out.get(key, ())}
