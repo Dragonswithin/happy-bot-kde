@@ -4,13 +4,14 @@ World.call checks a request against the production schema, puts its arguments in
 (profiles_arguments.py), then answers it from World.read or, when that has no answer, from
 profiles_actions.apply. World.read holds the observations, and passes on the tools that have their own
 module: a tool that runs production code goes to its backend in profiles_backends.py (the BACKED
-table), reads and changes alike, window placement to profiles_windows.py, browser tabs and forms to
-profiles_browser.py and shell commands to profiles_shell.py. apply holds the other changes and hands
-file and document changes to profiles_files.py. A read is built from the fixture records plus the
-changes recorded so far, so the read a model checks a change with shows that change and leaves the
-rest as it was. A request the desktop refuses, whether production code or the fixture refused it,
-leaves World.call as a Refusal: the tool registry shows a model its text as any tool's refusal, and the
-tests catch it as a ValueError.
+table), reads and changes alike, a search answered from fixed rows to profiles_rows.py, window
+placement to profiles_windows.py, browser tabs and forms to profiles_browser.py and shell commands to
+profiles_shell.py. apply holds the other changes and hands file and document changes to
+profiles_files.py. A read is built from the fixture records plus the changes recorded so far, so the
+read a model checks a change with shows that change and leaves the rest as it was. A read that finds
+nothing answers in the production tool's words for that. A request the desktop refuses, whether
+production code or the fixture refused it, leaves World.call as a Refusal: the tool registry shows a
+model its text as any tool's refusal, and the tests catch it as a ValueError.
 
 World owns the state all of them share. World.state holds the graded changes, and starts with the
 settings a change can write back unchanged (a display's mode, scale and rotation, the panel, default
@@ -37,8 +38,10 @@ from happy_bot.tools.catalog import build_registry
 from happy_bot.tools.defaults import _KINDS, _mime_types
 from happy_bot.tools.observe import window_listing
 from happy_bot.tools.panels import _describe as describe_panel
+from happy_bot.tools.pim_tools import MAX_DAYS
 from . import profiles_browser as browser
 from . import profiles_shell as shell
+from .profiles_rows import lines, read_rows, select
 from . import profiles_windows as windows
 from .catalog import expectations
 from .inventory import enabled_settings
@@ -46,7 +49,7 @@ from .profiles_office import DesktopMcp
 from happy_bot.tools.registry import ToolFailure
 from .profiles_actions import apply
 from .profiles_arguments import canonical
-from .profiles_backends import BACKED, mount_points, package_commands, reachable_phone, saved_routines
+from .profiles_backends import BACKED, mount_points, reachable_phone, saved_routines
 from .profiles_data import (ARCHIVES, AUDIO_DEVICES, BINARY_FILES, BRIEF, CLIPBOARD_HISTORY,
                             DEFAULT_PLAY_QUEUE, DISPLAYS, DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, EVENTS, FILES,
                             FILE_SIZES_MIB, FILTERED,
@@ -75,41 +78,6 @@ def specifications():
     return tools
 
 
-def words(text):
-    tokens = re.findall(r"[a-z0-9]+", str(text).casefold())
-    return {token.removesuffix("s") if len(token) > 3 else token for token in tokens} - {
-        "a",
-        "of",
-        "the",
-        "to",
-        "in",
-        "my",
-        "is",
-        "what",
-        "for",
-        "and",
-        "on",
-    }
-
-
-# Missing targets do not return the desired answer by accident. Full paths, URLs, IDs and addresses are exact.
-def select(rows, query, exact=False):
-    if not query:
-        return rows
-    ranked = []
-    for label, value in rows:
-        if exact:
-            rank = int(str(query).strip().casefold() == label.casefold())
-        else:
-            rank = len(words(query) & words(label))
-        if rank:
-            ranked.append((rank, label, value))
-    if not ranked:
-        return []
-    best = max(row[0] for row in ranked)
-    return [(label, val) for rank, label, val in ranked if rank == best]
-
-
 def request_stamp():
     """The date and time the application adds to each request, in its own words, for the desktop's clock."""
     from happy_bot import ask_stream
@@ -120,11 +88,6 @@ def request_stamp():
 def require(condition, message):
     if not condition:
         raise ValueError(message)
-
-
-def lines(rows):
-    require(rows, "No matching fixture records")
-    return "\n".join(f"{key}: {value}" for key, value in rows)
 
 
 def normalized(value):
@@ -251,35 +214,28 @@ class World:
             except ToolFailure as error:
                 raise ValueError(str(error)) from error
             args = {**{k: v for k, v in args.items() if k not in ("append", "overwrite")}, "mode": mode}
+        # The matrix holds a call to its published schema, which most production handlers do not. A model reads
+        # these refusals, so each names the argument and says what would be accepted.
         spec = tool.parameters
-        require(
-            isinstance(args, dict) and not (set(spec.get("required", ())) - args.keys()),
-            "Required arguments missing",
-        )
-        require(not (args.keys() - spec.get("properties", {}).keys()), "Unknown fixture arguments")
-        types = {
-            "string": str,
-            "array": list,
-            "object": dict,
-            "integer": int,
-            "number": (int, float),
-            "boolean": bool,
-        }
+        allowed = spec.get("properties", {})
+        require(isinstance(args, dict), "The arguments must be a JSON object.")
+        missing = [key for key in spec.get("required", ()) if key not in args]
+        require(not missing, f"'{''.join(missing[:1])}' is required")
+        unknown = sorted(args.keys() - allowed.keys())
+        require(not unknown, f"{name} has no argument {' or '.join(map(repr, unknown))}. "
+                             f"Its arguments are: {', '.join(allowed) or 'none'}.")
+        types = {"string": (str, "text"), "array": (list, "a list"), "object": (dict, "an object"),
+                 "integer": (int, "a whole number"), "number": ((int, float), "a number"),
+                 "boolean": (bool, "true or false")}
         for key, val in args.items():
-            prop = spec["properties"][key]
+            prop = allowed[key]
             typ = prop.get("type")
-            choices = typ if isinstance(typ, list) else [typ]
-            if any(choice in types for choice in choices):
-                require(
-                    any(
-                        isinstance(val, types[choice]) and not (isinstance(val, bool) and choice != "boolean")
-                        for choice in choices
-                        if choice in types
-                    ),
-                    f"Wrong type for {key}",
-                )
+            choices = [choice for choice in (typ if isinstance(typ, list) else [typ]) if choice in types]
+            require(not choices or any(isinstance(val, types[choice][0]) and not (isinstance(val, bool) and choice != "boolean")
+                                       for choice in choices),
+                    f"'{key}' must be " + " or ".join(types[choice][1] for choice in choices))
             if "enum" in prop:
-                require(val in prop["enum"], f"Invalid {key}")
+                require(val in prop["enum"], f"'{key}' must be one of: " + ", ".join(map(str, prop["enum"])))
         args = canonical(name, args)
         control_window = None
         if name in {"ui_snapshot", "ui_get_text", "ui_set_text", "ui_press"}:
@@ -334,6 +290,11 @@ class World:
         path = PurePosixPath(path)
         return self.is_directory(path) or path.name in self.directory_entries(path.parent)
 
+    def file_count(self, folder):
+        """How many files a folder holds, its subfolders' files included."""
+        inside = (str(PurePosixPath(folder) / name) for name in self.directory_entries(folder))
+        return sum(self.file_count(path) if self.is_directory(path) else 1 for path in inside)
+
     def is_binary(self, path):
         """A fixture file with no modelled bytes: a picture, an archive or a document, and so is a screenshot."""
         return (FILES.get(path) == "" or path.endswith(".png")
@@ -377,13 +338,8 @@ class World:
     def read(self, n, a):
         if n in BACKED:
             return BACKED[n](self, n, a)
-        if n == "search_software" and a.get("installed_only") and a.get("operation", "inspect") == "inspect":
-            installed = [("inkscape", "inkscape 1.4.2"), ("vectorlab-bin", "vectorlab-bin 3.2"),
-                         ("krita", "Flatpak org.kde.krita"), ("vlc", "distribution and Flatpak")]
-            matches = select(installed, a["query"])
-            return ("Verified installed packages: " + lines(matches) if matches else "No matching installed package.")
-        if n == "search_software" and a.get("operation") == "commands":
-            return package_commands(self, n, a)
+        if n in ROWS or n in FILTERED:
+            return read_rows(self, n, a)
         if n == "list_audio_devices":
             rows = []
             for kind, names in AUDIO_DEVICES.items():
@@ -475,7 +431,7 @@ class World:
                              for ident, (app, title, body, reply) in PHONE_NOTIFICATIONS.items())
         if n == "find_notes":
             found = select(self.notes, a.get("contains"))
-            return "\n".join(line for _, line in found) or f"No note mentions '{a.get('contains', '')}'."
+            return "\n".join(line for _, line in found) or f"No note mentions '{a.get('contains', '').lower()}'."
         if n == "flatpak_permissions":
             app = a["app"].strip()
             require(app in FLATPAK_APPS, f"error: {app} is not installed. Installed Flatpak applications: "
@@ -527,57 +483,6 @@ class World:
             return browser.change_tab(self.state, n, a)
         if n == "fill_form":
             return browser.fill_form(self.state, a)
-        if n in ROWS:
-            selector = next(
-                (
-                    a[k]
-                    for k in (
-                        "repository",
-                        "unit",
-                        "user_unit",
-                        "words",
-                        "query",
-                        "logs_of",
-                        "place",
-                        "text",
-                        "window",
-                        "name",
-                        "path",
-                        "device",
-                        "url",
-                        "contains",
-                        "app",
-                    )
-                    if a.get(k)
-                ),
-                "",
-            )
-            if n == "research_web":
-                query = " ".join([a["query"], *a.get("subjects", [])])
-                pages = [page for _, page in select(ROWS[n], query)]
-                require(pages, "No source text was available for this query.")
-                return json.dumps({"sources": pages, "unavailable": []})
-            if n == "web__search":
-                # A search lists titles and addresses. What a page says is read from the page.
-                return "\n".join(line for _, line in select(ROWS[n], selector)) or "No results."
-            if n == "read_web_page":
-                page = select(ROWS[n], str(selector).strip().rstrip("/"), exact=True)
-                require(page, "the page could not be fetched: <urlopen error [Errno -2] Name or service not known>")
-                return page[0][1]
-            if n == "containers" and not a.get("logs_of"):
-                return "ink-worker: restarting; press-db: healthy"
-            matches = select(ROWS[n], selector, exact=n in ("file_origin", "git_summary"))
-            if not matches and n in ("search_software", "find_place", "index__search", "read_journal", "recent_files"):
-                # A search that finds nothing is an answer in the production tool's words, not a failure.
-                return {"search_software": "No matching software packages found.",
-                        "find_place": "No matching places found.",
-                        "index__search": "No matching indexed files found.",
-                        "read_journal": "No matching journal entries.",
-                        "recent_files": "No recently used file matches."}[n]
-            return lines(matches)
-        if n in FILTERED:
-            key, rows = FILTERED[n]
-            return lines(select(rows, a.get(key)))
         if n == "processes":
             processes = [(f"{pid} {name}", cpu, mem) for pid, name, cpu, mem in PROCESSES
                          if not self.state.get(f"process.{pid}.stopped")]
@@ -606,7 +511,7 @@ class World:
             if not names:
                 reason = "Not a directory" if self.exists(a["path"]) else "No such file or directory"
                 require(self.is_directory(a["path"]), f"cannot list {a['path']}: {reason}")
-                return "(the folder is empty)"
+                return f"{a['path']} (0 entries)"
             return "\n".join(names[: a.get("limit", 100)])
         if n == "read_text_file":
             content = self.text(a["path"])
@@ -634,21 +539,28 @@ class World:
                 for i, line in enumerate(v.splitlines(), 1)
                 if a["text"].casefold() in line.casefold()
             ]
-            return lines(matches) if matches else f"No matching text in {folder.rstrip('/')}."
+            return lines(matches) if matches else (
+                f"No matching text in {folder.rstrip('/')}. This search checks file contents. It does not establish "
+                "whether a filename exists. If looking for a file by name, use list_directory on the relevant folder "
+                "before reporting it missing.")
         if n == "list_todos":
             records = [(ident, json.dumps(row)) for ident, row in self.current_todos().items()
                        if (a.get("include_done") or not row["done"])
                        and (not a.get("title") or row["text"].casefold() == a["title"].strip().casefold())]
             if not records:
-                return f"No task has the exact title {a['title']!r}." if a.get("title") else "The to-do list is empty."
+                return (f"No task has the exact title {a['title'].strip()!r}." if a.get("title")
+                        else "The to-do list is empty.")
             return lines(records)
         if n == "agenda":
             start = date.fromisoformat(str(a.get("start") or "2030-04-11")[:10])
-            end = start + timedelta(days=a.get("days", 7))
+            days = a.get("days", 1)  # One day unless the request asks for more, as the production tool reads it.
+            require(1 <= days <= MAX_DAYS, f"days must be a whole number from 1 to {MAX_DAYS}")
+            end = start + timedelta(days=days)
             found = sorted(((event["start"], ident, event) for ident, event in self.current_events().items()
                             if start <= date.fromisoformat(event["start"][:10]) < end), key=lambda row: row[:2])
             if not found:
-                return f"Nothing is in the calendar from {start} to {end - timedelta(days=1)}."
+                span = f"{start:%a %-d %b}" + (f" to {end - timedelta(days=1):%a %-d %b}" if days > 1 else "")
+                return f"{span}: nothing in the calendar."
             return lines([(ident, json.dumps(event)) for _, ident, event in found])
         if n == "list_mail":
             rows = [
@@ -659,9 +571,12 @@ class World:
             if a.get("query"):
                 selected = select([(text, key) for key, text in rows], a["query"])
                 rows = [(key, text) for text, key in selected]
+            if not rows and a.get("unread"):
+                found = "No unread messages matched the search." if a.get("query") else "There are no unread messages in the inbox."
+                return (f"{found} Only unread messages were searched. For a general lookup, omit unread to include "
+                        "messages the user has already opened.")
             if not rows:
-                return ("No matches for these terms together. Retry with just the most distinctive name or place."
-                        if a.get("query") else "There are no unread messages in the inbox.")
+                return "No matches for these terms together. Retry with just the most distinctive name or place."
             return lines(rows[: a.get("limit", 10)])
         if n == "read_mail":
             require(a["id"] in MAIL, f"no message has the id {a['id']!r}; use an id from list_mail")
@@ -686,10 +601,18 @@ class World:
             wanted = normalized(a.get("contains", ""))
             names = [member for member in self.archives[a["archive"]] if wanted in normalized(member)]
             return f"{len(names)} entries{' matching ' + repr(wanted) if wanted else ''}:\n" + "\n".join(names)
+        if n in ("find_duplicates", "find_files"):
+            require(self.exists(a["folder"]), f"{a['folder']} does not exist")
+            held = self.file_count(a["folder"])
         if n == "find_duplicates":
-            require(a["folder"] == "/fixture/Scans", "Directory is empty")
+            # The only identical files are two scans, which a search of a folder above them finds too.
+            if not "/fixture/Scans/".startswith(a["folder"].rstrip("/") + "/"):
+                return f"No duplicate files in {a['folder']} ({held} files checked)."
             return "12 MiB each: pass.pdf = pass-copy.pdf"
         if n == "find_files":
+            if not held:
+                return "No files match."
+            # Sizes and ages are modelled for the scans only; another folder with files in it cannot be answered.
             require(a["folder"] == "/fixture/Scans", "Directory is empty")
             ages = (("panorama.tif", 40), ("ledger-old.pdf", 152), ("carton.png", 1), ("pass.pdf", 31))
             entries = [(name, FILE_SIZES_MIB[f"{a['folder']}/{name}"], days) for name, days in ages]
@@ -719,9 +642,13 @@ class World:
             return "\n".join(" ".join([windows.displayed_title(w, self.state), *(
                 f"{label} {value}".strip() for _, _, label, value in windows.controls(w, self.state))]) for w in shown)
         if n == "git_diff":
-            require(a.get("repository", "/fixture/project") == "/fixture/project", "Unknown repository")
+            # The engine names the chat's project folder when the request names none; production needs one of them.
+            repository = a.get("repository", "")
+            require(self.is_directory(repository), "Give the full path to the repository folder.")
+            require((repository + "/").startswith("/fixture/project/"),
+                    f"{repository} is not a Git repository with a working tree.")
             scope = a.get("scope", "unstaged")
-            require(scope in ("staged", "unstaged", "both"), "Unknown diff scope")
+            require(scope in ("staged", "unstaged", "both"), "Choose staged, unstaged or both.")
             patches = {"staged": ("palette.ini", "-color=teal\n+color=moss"),
                        "unstaged": ("spacing.ini", "-margin=8\n+margin=12")}
             sections = []

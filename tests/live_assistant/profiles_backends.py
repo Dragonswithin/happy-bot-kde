@@ -12,8 +12,9 @@ therefore reads the production text, receipts and refusals. No program is starte
 contacted. A patch lasts for one call.
 
 World.read looks a tool up in BACKED and calls its function as backend(world, tool_name, arguments).
-World.read calls package_commands itself, because only the "commands" operation of search_software
-runs production code. World.__init__ uses saved_routines to load the fixture routines. A refusal leaves
+profiles_rows.py calls package_commands and software_search itself, because search_software runs
+production code only for its "commands" operation and for a name none of its fixture rows has.
+World.__init__ uses saved_routines to load the fixture routines. A refusal leaves
 as the production ToolFailure, or as the ValueError of the routine validation; World.call reports
 either as the fixture's failure and restores World.state.
 
@@ -31,7 +32,8 @@ for a cover is the same service as "open" or "close", and "on" for a scene is th
 
 What each backend reads from World, and for a change writes back under the graded state key:
 
-- package_commands (pacman): nothing. The installed packages are fixed.
+- package_commands and software_search (pacman, and catalogues that return nothing): nothing. The
+  installed packages are fixed.
 - color_scheme_tool (plasma-apply-colorscheme): state appearance.scheme.
 - theme_tool (Plasma theme tools): state theme.<kind>.
 - keyboard_tool (org.kde.keyboard D-Bus service): state keyboard.layout.
@@ -84,8 +86,9 @@ def saved_routines(entries):
         return routines.validate_routines(entries)
 
 
-def package_commands(world, n, a):
-    """The commands an installed package provides, from pacman's package and file lists."""
+@contextmanager
+def pacman_packages():
+    """pacman's package and file lists, the one package database installed_software finds on this desktop."""
     commands = {("pacman", "-Q"): "vectorlab-bin 3.2\ninkscape 1.4.2",
                 ("pacman", "-Qlq", "--", "vectorlab-bin"): "/usr/bin/vectorlab",
                 ("pacman", "-Qlq", "--", "inkscape"): "/usr/bin/inkscape"}
@@ -96,6 +99,21 @@ def package_commands(world, n, a):
     with patch.object(installed_software, "installed_applications", return_value=[]), \
             patch.object(installed_software.shutil, "which", side_effect=lambda n: n if n == "pacman" else None), \
             patch.object(installed_software, "run_command", side_effect=package_query):
+        yield
+
+
+def package_commands(world, n, a):
+    """The commands an installed package provides, from pacman's package and file lists."""
+    with pacman_packages():
+        return software.search_software(a)
+
+
+def software_search(world, n, a):
+    """search_software for a name no catalogue row has: production's report when every catalogue returns nothing.
+
+    Only pacman's own list can still hold the name, so the report is the production sentence for a package that
+    is not installed, then each catalogue with nothing under it."""
+    with pacman_packages(), patch.object(software, "_catalogue_search", return_value=("", "")):
         return software.search_software(a)
 
 

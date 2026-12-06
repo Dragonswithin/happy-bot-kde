@@ -162,11 +162,15 @@ SNAPSHOTS = {
     "system_info": "Fedora 42; 32 GiB RAM; Radeon Pro W6600; KDE Plasma 6.4.2",
 }
 
-# Match meaningful selectors against matching fixture rows. A query with no fixture match returns no data.
-# The column before the colon in each row identifies the fixture entity (aliases follow a slash).
 APPLICATIONS = [{"name": "Inkscape", "generic": "Vector graphics editor", "keywords": "drawing",
                  "id": "org.inkscape.Inkscape.desktop"}]
+# What search_software reports as installed when it is asked about installed copies only.
+INSTALLED_SOFTWARE = [("inkscape", "inkscape 1.4.2"), ("vectorlab-bin", "vectorlab-bin 3.2"),
+                      ("krita", "Flatpak org.kde.krita"), ("vlc", "distribution and Flatpak")]
 
+# Answers by tool: (the words that select a row, the answer). profiles_rows.py matches a request's words against
+# the first column; a request that selects no row is answered as the production tool answers a search that
+# finds nothing.
 ROWS = {
     "search_software": [
         ("inkscape", "inkscape 1.4.2 (installed, extra distribution repository)"),

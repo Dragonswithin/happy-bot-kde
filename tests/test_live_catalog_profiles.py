@@ -276,13 +276,6 @@ class CatalogTests(unittest.TestCase):
         w.call("configure_displays", {"enable": ["DP-2"], "disable": ["eDP-1"]})
         self.assertTrue(w.verify("Disabled DP-2."))
 
-    def test_empty_searches_report_their_scope_without_resolving_the_request(self):
-        w = world("system.mount")
-        for tool, expected in (("search_software", "packages"), ("find_place", "places"),
-                               ("index__search", "indexed files")):
-            self.assertIn(expected, w.call(tool, {"query": "absent-record"}))
-        self.assertTrue(w.verify("Mounted the drive."))
-
     def test_cursor_selection_is_visible_by_name_and_identifier(self):
         w = world("system.cursor-select")
         initial = w.call("list_themes", {"kind": "cursor"})

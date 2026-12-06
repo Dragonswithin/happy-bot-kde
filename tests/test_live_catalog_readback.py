@@ -87,7 +87,7 @@ class ReadbackTests(unittest.TestCase):
         self.assertIn('"start": "2030-04-11T16:00", "end": "2030-04-11T17:15", "location": "North Stage"', after[1])
         for tool in ("change_event", "delete_event"):
             self.refused(w, tool, {"id": "ev99"}, "no event has the id 'ev99'")
-        self.assertIn("Nothing is in the calendar", w.call("agenda", {"start": "2030-04-12", "days": 1}))
+        self.assertEqual(w.call("agenda", {"start": "2030-04-12", "days": 1}), "Fri 12 Apr: nothing in the calendar.")
 
     def test_a_saved_note_is_found_among_the_earlier_ones(self):
         w = world("schedule.note-add")
@@ -217,7 +217,7 @@ class ReadbackTests(unittest.TestCase):
                 listing = w.call("list_directory", {"path": "/fixture/Out"}).splitlines()
                 self.assertIn(name, listing)
                 self.assertIn("status.txt", listing)
-        self.assertEqual(w.call("list_directory", {"path": "/fixture/Out/Invoices"}), "(the folder is empty)")
+        self.assertEqual(w.call("list_directory", {"path": "/fixture/Out/Invoices"}), "/fixture/Out/Invoices (0 entries)")
         self.assertEqual(w.call("list_directory", {"path": "/fixture/Out/art"}).splitlines(),
                          ["NOTICE", "stamp.png", "thumb.png", "vectors"])
         self.assertEqual(w.call("list_archive", {"archive": "/fixture/Out/brief.zip"}), "2 entries:\ndraft.md\nticket.pdf")
@@ -390,7 +390,7 @@ class ReadbackTests(unittest.TestCase):
         self.assertNotIn("focus", w.writes)
         self.assertIn("atlas-preview failed — build", w.call("find_window_with_text", {"text": "atlas"}))
         self.assertEqual(w.verify("Opened it: the build window is showing."), [])
-        self.assertEqual(w.call("read_journal", {"contains": "atlas", "lines": 20}), "No matching journal entries.")
+        self.assertEqual(w.call("read_journal", {"contains": "atlas", "lines": 20}), "-- No entries --")
         self.assertEqual(world("files.recent").call("recent_files", {"contains": ".ora"}), "No recently used file matches.")
         w = world("notifications.button")
         w.call("open_notification", {"id": "n12", "button": "retry"})
@@ -599,6 +599,15 @@ class ReadbackTests(unittest.TestCase):
             self.assertEqual(registry.run(name, arguments), (False, words))
             with self.assertRaises(ToolFailure):
                 w.call(name, arguments)
+        # A call that does not fit the published schema names the argument, so the model can put it right.
+        for name, arguments, words in (
+                ("list_directory", {}, "'path' is required"),
+                ("list_directory", {"path": "/fixture", "depth": 2},
+                 "list_directory has no argument 'depth'. Its arguments are: path, limit."),
+                ("list_directory", {"path": "/fixture", "limit": "ten"}, "'limit' must be a whole number"),
+                ("git_diff", {"repository": "/fixture/project", "scope": "all"},
+                 "'scope' must be one of: unstaged, staged, both")):
+            self.assertEqual(registry.run(name, arguments), (False, words))
         self.assertEqual(registry.run("ring_phone", {"device": "alder"}), (True, "Ringing Alder Phone."))
         self.assertEqual(w.verify("It is ringing."), [])
 
@@ -651,7 +660,7 @@ class ReadbackTests(unittest.TestCase):
     def test_mounted_drive_has_a_folder_and_an_ejected_one_does_not(self):
         w = world("system.mount")
         self.assertEqual(w.call("list_directory", {"path": "/media"}), "SeedKey\nVault")
-        self.assertEqual(w.call("list_directory", {"path": "/media/Vault"}), "(the folder is empty)")
+        self.assertEqual(w.call("list_directory", {"path": "/media/Vault"}), "/media/Vault (0 entries)")
         self.refused(w, "list_directory", {"path": "/media/Courier"}, "cannot list /media/Courier: No such file")
         self.assertIn("at /media/Courier", w.call("drive_action", {"drive": "Courier", "action": "mount"}))
         self.assertEqual(w.call("list_directory", {"path": "/media"}), "Courier\nSeedKey\nVault")
