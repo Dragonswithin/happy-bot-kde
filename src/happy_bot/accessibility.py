@@ -58,7 +58,7 @@ def _serve(connection):
                     if element is None:
                         raise ElementGone
                     action = {"press": _atspi.press, "text": _atspi.get_text, "set": _atspi.set_text,
-                              "focus": _atspi.focus}[operation]
+                              "focus": _atspi.focus, "in_page": _atspi_web.in_page}[operation]
                     result = action(element, *values)
                 reply = ("ok", result)
             except _atspi.WindowUnavailable as error:
@@ -191,6 +191,11 @@ def page_fields(pid: int, title: str) -> list:
 def focus_page_field(pid: int, title: str, label: str) -> str:
     """Focus the page's field with that label (``_atspi_web.focus_page_field``)."""
     return _call("focus_field", pid, title, label)
+
+
+def in_web_page(element: Element) -> bool:
+    """Whether the control lies inside a web page a browser shows (``_atspi_web.in_page``)."""
+    return _call("in_page", element.node)
 
 
 def press(element: Element) -> str:

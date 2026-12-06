@@ -22,6 +22,13 @@ delete something, so each call is classified on what can be known:
 
 This is best-effort: a harmless-looking button can still be destructive.
 
+``ui_set_text`` refuses a field that is part of a web page in a browser
+window (``WEB_FIELD``) and names ``fill_form`` (tools/browser.py). A browser
+ignores text set through the accessibility interface in a page's field, so
+the call would report a change that never happened, and ``fill_form`` shows
+the user the exact text for approval first. The browser's own fields, such
+as the address bar, are not refused.
+
 Privacy. ``ui_snapshot`` and ``ui_get_text`` read what is inside the user's
 applications, so they are ``private`` tools: their results reach an online AI
 only when the user's ``app_context`` setting allows it (``app_context``).
@@ -42,6 +49,7 @@ from typing import Any
 from .. import accessibility, input_portal, kwin_bridge
 from ..shell_risk import classify_command
 from . import windows
+from .browser import BROWSER_APP
 from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
 
 MAX_LISTED = 150
@@ -165,11 +173,18 @@ def ui_press(arguments: dict[str, Any]) -> str:
             + " Call ui_snapshot on the window you need next.")
 
 
+# What ui_set_text answers for a field of a web page in a browser window.
+WEB_FIELD = ("{ref} is a field on the web page, and a browser ignores text set this way. Use fill_form with the "
+             "field's label: it types into the field once the user has approved the text.")
+
+
 def ui_set_text(arguments: dict[str, Any]) -> str:
     text = arguments.get("text")
     if not isinstance(text, str):
         raise ToolFailure("'text' is required")
     window, element = _resolve(arguments, actionable=True)
+    if BROWSER_APP.search(str(window.get("app", ""))) and _guard(lambda: accessibility.in_web_page(element), element):
+        raise ToolFailure(WEB_FIELD.format(ref=element.ref))
     _guard(lambda: accessibility.set_text(element, text), element)
     return f"Set {element.ref} ({element.role}) in window id {window['id']} to {len(text)} characters of text."
 
@@ -266,7 +281,8 @@ def gui_tools() -> list[Tool]:
         Tool("ui_press", "Press a button, menu entry, tab, link, check box or list item in a window.",
              object_schema({"element": element, "window": window}, ["element"]), RISK_CHANGE, ui_press,
              classify=classify_press, summarize=lambda a: f"Press \"{a.get('element', '')}\""),
-        Tool("ui_set_text", "Replace the contents of a text field or editor in a window.",
+        Tool("ui_set_text", "Replace the contents of a text field or editor in a window. For the fields of a form "
+             "on a web page in a browser, use fill_form.",
              object_schema({"element": element, "text": {"type": "string"}, "window": window}, ["element", "text"]),
              RISK_CHANGE, ui_set_text,
              summarize=lambda a: f"Set text of \"{a.get('element', '')}\" ({len(str(a.get('text', '')))} characters)"),

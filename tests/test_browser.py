@@ -5,7 +5,7 @@ close button inside the tab) and Chromium's (beside it), titles lose Chromium's 
 several tabs needs ``all_matching``, ``fill_form`` is always ``danger`` with every field and its text in
 the approval, types only into fields it could focus and never a password field, and sends nothing.
 ``page_text`` replaces each embedded-object character with its child's text, a block child on its own
-line.
+line. ``in_page`` tells a field of the page from one in the browser's own interface by its ancestors.
 """
 
 from __future__ import annotations
@@ -103,6 +103,41 @@ class Forms(unittest.TestCase):
         self.assertIn("Address: https://example.org/trip", reply)
         self.assertIn("The ferry leaves at nine.", reply)
         self.assertIn("Form fields: Name, Password (password fields are left to the user)", reply)
+
+
+class Ancestor:
+    """A live accessible node that knows only its role and its parent, for ``in_page``."""
+
+    def __init__(self, role, parent=None):
+        self.role, self.parent = role, parent
+
+    def get_role_name(self):
+        return self.role
+
+    def get_parent(self):
+        return self.parent
+
+    def get_state_set(self):
+        return SimpleNamespace(contains=lambda state: False)
+
+
+class PageMembership(unittest.TestCase):
+    def test_a_field_is_in_the_page_when_an_ancestor_is_the_document(self):
+        frame = Ancestor("frame", Ancestor("application"))
+        address_bar = Ancestor("entry", Ancestor("tool bar", frame))
+        page_field = Ancestor("entry", Ancestor("form", Ancestor("section", Ancestor("document web", frame))))
+
+        def control(node):
+            return Element("e1", "entry", "Name", 3, True, (), (), True, "", node)
+
+        fake = SimpleNamespace(StateType=SimpleNamespace(DEFUNCT="defunct"))
+        with mock.patch.object(_atspi, "_load", return_value=fake):
+            self.assertTrue(_atspi_web.in_page(control(page_field)))
+            self.assertFalse(_atspi_web.in_page(control(address_bar)))
+            gone = Ancestor("entry")
+            gone.get_role_name = mock.Mock(side_effect=RuntimeError("the application went away"))
+            with self.assertRaises(_atspi.ElementGone):
+                _atspi_web.in_page(control(gone))
 
 
 class Node:

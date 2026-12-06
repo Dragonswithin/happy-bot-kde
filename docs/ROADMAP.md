@@ -861,7 +861,11 @@ private app content under the user's `app_context` setting. Firefox ignores
 text set through the accessibility interface in a page's fields, so filling
 focuses each field and types (the input portal, after the user's one-time
 consent). The approval card is the preview. Passwords are never filled and
-Send is never pressed.
+Send is never pressed. For the same reason `ui_set_text` refuses a field
+that is part of a page in a browser window and names `fill_form`, so a
+model cannot report a form as filled when the browser ignored the text, or
+fill one without the approval (added 2026-12-06 after the local model did
+exactly that in the live matrix).
 *Built 2026-11-30:* `tools/browser.py` (`browser_tabs`, `switch_tab`,
 `close_tabs`, `read_page`, `fill_form`, a new `browser` tool group) and
 `_atspi_web.py` (the showing page's text and address, its fields, focusing

@@ -10,6 +10,8 @@ is showing (``_showing_document``). On it:
   own address bar, and putting the keyboard focus in one by its label, never in a password field.
   Firefox ignores text set through the accessibility interface in a page's fields, so the caller types
   into the focused field (input_portal.py).
+- ``in_page``: whether a control from a snapshot lies inside a page rather than in the browser's own
+  interface, so the GUI tools can refuse to set a page field's text and name ``fill_form`` (tools/gui.py).
 
 Built on _atspi.py's helpers and lock, and called in its accessibility worker (accessibility.py), like
 every other AT-SPI call; failures raise _atspi.py's exceptions.
@@ -20,8 +22,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ._atspi import (_LOCK, MAX_CHILDREN, MAX_DEPTH, MAX_NODES, WindowUnavailable, _clean, _find_window, _label_of,
-                     _load, _read_text, _value)
+from ._atspi import (_LOCK, MAX_CHILDREN, MAX_DEPTH, MAX_NODES, Element, WindowUnavailable, _alive, _clean,
+                     _find_window, _label_of, _load, _read_text, _value)
 
 # Children that start a new line when a page's text is read (``page_text``).
 BLOCK_ROLES = {"paragraph", "heading", "section", "list", "list item", "table", "table row", "block quote",
@@ -136,6 +138,20 @@ def _page_fields(atspi: Any, document: Any) -> list[tuple[str, str, Any]]:
         except Exception:  # noqa: BLE001
             continue
     return found
+
+
+def in_page(element: Element) -> bool:
+    """Whether a snapshot's control lies inside a web page: one of its ancestors is a ``document web``."""
+    with _LOCK:
+        node = _alive(element)
+        # A snapshot reaches MAX_DEPTH levels below its window, so this many steps always pass the window.
+        for _ in range(MAX_DEPTH + 2):
+            node = node.get_parent()
+            if node is None:
+                return False
+            if node.get_role_name() == "document web":
+                return True
+        return False
 
 
 def page_fields(pid: int, title: str) -> list[dict[str, str]]:

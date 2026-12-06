@@ -3,7 +3,8 @@
 The accessibility tree and the portal belong to a live desktop session, so
 these tests cover the logic around them with stand-ins: ``Snapshot`` objects
 built by hand for matching and formatting, the key-combination parser, and
-the GUI tools' classifiers with the window and element lookups patched.
+the GUI tools' classifiers with the window and element lookups patched,
+and ``ui_set_text`` sending a web page's field to ``fill_form``.
 Native progress, status and password controls are also checked on a private
 Wayland display with its own D-Bus and accessibility registry.
 """
@@ -393,6 +394,38 @@ class KeyParsingTests(unittest.TestCase):
         with mock.patch.object(portal, "start", side_effect=InputUnavailable("you declined")):
             with self.assertRaisesRegex(InputUnavailable, "declined"):
                 portal.press_keys("Return")
+
+
+class WebPageFieldTests(unittest.TestCase):
+    def set_text(self, app: str, in_page: bool):
+        field = element("e4", "entry", "Name", editable=True)
+        with mock.patch.object(gui, "_resolve", return_value=({"id": "w9", "app": app}, field)), \
+                mock.patch.object(accessibility, "in_web_page", return_value=in_page) as asked, \
+                mock.patch.object(accessibility, "set_text") as write:
+            try:
+                reply = gui.ui_set_text({"element": "e4", "text": "Mira"})
+            except ToolFailure as refusal:
+                reply = f"refused: {refusal}"
+        return reply, asked.called, write.called
+
+    def test_a_page_field_in_a_browser_is_sent_to_fill_form_and_nothing_is_set(self) -> None:
+        for app in ("firefox", "org.mozilla.firefox", "chromium-browser", "brave-browser"):
+            with self.subTest(app=app):
+                reply, _, wrote = self.set_text(app, in_page=True)
+                self.assertEqual(reply, "refused: " + gui.WEB_FIELD.format(ref="e4"))
+                self.assertIn("fill_form", reply)
+                self.assertFalse(wrote)
+
+    def test_the_browsers_own_fields_and_other_applications_are_set_as_before(self) -> None:
+        reply, _, wrote = self.set_text("firefox", in_page=False)  # the address bar
+        self.assertEqual((reply, wrote), ("Set e4 (entry) in window id w9 to 4 characters of text.", True))
+        # Another application's window is never asked about pages, even one built on a web view.
+        reply, asked, wrote = self.set_text("org.kde.kate", in_page=True)
+        self.assertEqual((reply, asked, wrote), ("Set e4 (entry) in window id w9 to 4 characters of text.", False, True))
+
+    def test_the_description_names_fill_form_for_web_forms(self) -> None:
+        tool = next(tool for tool in gui.gui_tools() if tool.name == "ui_set_text")
+        self.assertIn("fill_form", tool.description)
 
 
 class GuiRiskTests(unittest.TestCase):
