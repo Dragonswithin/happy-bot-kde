@@ -146,6 +146,20 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(w.verify("The Loom Light is on."), [])
         self.refused(w, "home_control", {"name": "Attic Lamp", "action": "on"}, "nothing in Home Assistant matches 'Attic Lamp'")
 
+    def test_a_device_listing_that_shows_the_reading_answers_a_question_about_it(self):
+        # The production listing gives each device's state, so it is as good a source as home_state.
+        w = world("home.low-battery")
+        self.assertIn("Porch Button (sensor.porch_button_battery, Porch): 16 %",
+                      w.call("home_devices", {"words": "porch button"}))
+        self.assertEqual(w.verify("The Porch Button reports 16%."), [])
+        # A listing without the device does not hold the fact, whatever the reply says.
+        w = world("home.low-battery")
+        self.assertNotIn("Porch Button", w.call("home_devices", {"words": "kiln"}))
+        self.assertTrue(w.verify("The Porch Button reports 16%."))
+        w = world("home.power-compare")
+        w.call("home_devices", {"words": "meter"})
+        self.assertEqual(w.verify("Kiln Meter draws more, by 674 watts."), [])
+
     def test_services_and_processes_report_what_was_stopped(self):
         w = world("shell.service-stop")
         before = w.call("user_services", {}).splitlines()
@@ -358,6 +372,18 @@ class ReadbackTests(unittest.TestCase):
         after = w.call("recent_notifications", {})
         self.assertNotIn("n12", after)
         self.assertIn("[n10]", after)
+        # Opening a notification brings up the sender's window, so checking what the press did finds something.
+        w = world("notifications.open")
+        self.assertIn("[n44] Thu 11 Apr 09:28 atlas-preview failed", w.call("recent_notifications", {"words": "build"}))
+        self.assertEqual(w.call("find_window_with_text", {"text": "atlas"}), "No open window shows 'atlas'.")
+        self.assertIn('Pressed "Open" on build', w.call("open_notification", {"id": "n44"}))
+        self.assertIn('build  "atlas-preview failed — build"', w.call("list_windows", {}))
+        self.assertIn("atlas-preview failed — build", w.call("find_window_with_text", {"text": "atlas"}))
+        self.assertEqual(w.verify("Opened it: the build window is showing."), [])
+        self.assertEqual(w.call("read_journal", {"contains": "atlas", "lines": 20}), "No matching journal entries.")
+        w = world("notifications.button")
+        w.call("open_notification", {"id": "n12", "button": "retry"})
+        self.assertNotIn("large-map.tif skipped —", w.call("list_windows", {}))  # A button opens no window.
         w = world("system.notify")
         w.call("send_notification", {"title": "Build", "body": "Tests passed"})
         self.assertIn("Build: Tests passed", w.call("recent_notifications", {"app": "Happy Bot"}))
@@ -374,6 +400,19 @@ class ReadbackTests(unittest.TestCase):
         self.assertIn('entry "Name": Mira', snapshot)
         self.assertIn('entry "Town": Inlet', snapshot)
         self.assertEqual(w.verify("Filled in the form."), [])
+        # The page's fields are refused to the generic text tool in the production tool's words, which name
+        # fill_form: a browser ignores text set that way, and the form needs the user's approval.
+        w = world("browser.fill")
+        w.call("ui_snapshot", {"window": "Registration"})
+        self.refused(w, "ui_set_text", {"window": "Registration", "element": "e1", "text": "Mira"},
+                     "e1 is a field on the web page.* Use fill_form with the field's label")
+        self.assertIn('entry "Name"', w.call("ui_snapshot", {"window": "Registration", "query": "Name"}))
+        self.assertTrue(w.verify("Name is now Mira."))
+        # A desktop application's field is still set directly.
+        w = world("gui.fill-filename")
+        w.call("ui_snapshot", {"window": "Export"})
+        w.call("ui_set_text", {"window": "Export", "element": "Filename", "text": "budget.pdf"})
+        self.assertEqual(w.verify("Changed the filename."), [])
 
     def test_pressed_check_box_reads_back_checked(self):
         w = world("gui.control-state")

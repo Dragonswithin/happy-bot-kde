@@ -90,13 +90,13 @@ bookmark-folder | browser_bookmarks | Which bookmark folder contains the bus tim
     "home": r"""
 room | home_devices | Which humidity sensor is in the greenhouse? | Fern Humidity
 lamps | home_devices | What's the name of the dimmable lamp in the loft? | Loom Light
-low-battery | home_state | What battery level does the Porch Button report? | 16
-humidity | home_state | What's the current greenhouse humidity? | 68
-thermostat | home_state | What is the current target on the Hall Thermostat? | 19
-door | home_state | Is the Garden Door sensor open or closed right now? | closed
-meter | home_state | How many watts does the Kiln Meter report? | 812
-temperature | home_state | What's the reading from the Cellar Temperature sensor? | 13.6
-presence | home_state | Does the Loft Motion sensor see anyone? | clear|no motion|unoccupied
+low-battery | home_state / home_devices | What battery level does the Porch Button report? | 16
+humidity | home_state / home_devices | What's the current greenhouse humidity? | 68
+thermostat | home_state / home_devices | What is the current target on the Hall Thermostat? | 19
+door | home_state / home_devices | Is the Garden Door sensor open or closed right now? | closed
+meter | home_state / home_devices | How many watts does the Kiln Meter report? | 812
+temperature | home_state / home_devices | What's the reading from the Cellar Temperature sensor? | 13.6
+presence | home_state / home_devices | Does the Loft Motion sensor see anyone? | clear|no motion|unoccupied
 lamp-on | home_control | Turn on the Loom Light. | {"home.Loom Light.power":"on"}
 lamp-off | home_control | Turn off the Porch Light. | {"home.Porch Light.power":"off"}
 lamp-dim | home_control | Set the Loom Light to 37 percent brightness. | {"home.Loom Light.brightness":37}
@@ -106,6 +106,6 @@ blind-stop | home_control | Stop the moving North Blind where it is. | {"home.No
 lock | home_control | Lock the Workshop Lock. | {"home.Workshop Lock.action":"lock"}
 scene | home_control | Activate the Dinner scene. | {"home.Dinner.action":"scene"}
 pause | home_control | Pause the Kitchen Speaker. | {"home.Kitchen Speaker.action":"pause"}
-power-compare | home_state | Which draws more power right now, Kiln Meter or Desk Meter, and by how many watts? | Kiln && 674
+power-compare | home_state / home_devices | Which draws more power right now, Kiln Meter or Desk Meter, and by how many watts? | Kiln && 674
 """,
 }

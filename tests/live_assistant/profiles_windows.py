@@ -1,13 +1,14 @@
 """The simulated KWin window inventory and each window's accessible controls share one identity.
 
-Whatever a tool opens (a terminal, a folder, a file, a settings page, a link) joins the inventory from the
-state key that recorded it, so the window list confirms the action.
+Whatever a tool opens (a terminal, a folder, a file, a settings page, a link, a notification) joins the
+inventory from the state key that recorded it, so the window list confirms the action.
 """
 
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from happy_bot.tools.windows import FOCUSED_WINDOW_HINT
+from .profiles_data import NOTIFICATIONS
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,11 @@ def launched(state):
             found.append(Window(LINK_WINDOW, f"{PurePosixPath(location).name} — {app}", app))
     if command := state.get("terminal.command"):
         found.append(Window(117, f"{command} — Konsole", "Konsole"))
+    for position, (ident, (app, summary, *_)) in enumerate(NOTIFICATIONS.items()):
+        # Opening a notification (its default action) brings up the application that sent it, so a model
+        # that checks what the press did finds a window. A button such as Retry opens nothing.
+        if state.get(f"desktop_notice.{ident}.button") == "default":
+            found.append(Window(118 + position, f"{summary} — {app}", app))
     return found
 
 

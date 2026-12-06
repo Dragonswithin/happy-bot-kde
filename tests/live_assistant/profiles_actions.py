@@ -29,6 +29,8 @@ from .profiles_data import (APPLICATIONS, AUDIO_DEVICES, DEFAULT_PLAY_QUEUE, DOW
                             UNDOABLE, VPN_PROFILES)
 from .profiles_windows import controls, describe, element, opened, resolve, viewer
 from happy_bot.tools.apps import match_applications
+from happy_bot.tools.browser import BROWSER_APP
+from happy_bot.tools.gui import WEB_FIELD
 from happy_bot.tools.defaults import _mime_types
 from happy_bot.tools.media import AUDIO_SUFFIXES, microphone_mute_value
 from happy_bot.tools.reminders import parse_when
@@ -535,8 +537,12 @@ def apply(world, name, a):
         window = str(a.get("window") or state.get("focus", "Budget"))
         target = resolve(state, window)
         if name == "ui_set_text":
-            put(f"ui.{window}.{a['element']}", a["text"])
             role = element(target, state, a["element"])[1]
+            if BROWSER_APP.search(target.application):
+                # A browser window's controls here are the fields of its page, which the production tool
+                # leaves to fill_form: a browser ignores text set this way, and the form needs approval.
+                raise ValueError(WEB_FIELD.format(ref=a["element"]))
+            put(f"ui.{window}.{a['element']}", a["text"])
             return f"Set {a['element']} ({role}) in window id {target.id} to {len(a['text'])} characters of text."
         if name == "ui_press":
             put(f"ui.{window}.pressed", a["element"])

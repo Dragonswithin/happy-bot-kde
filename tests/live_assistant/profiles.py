@@ -532,10 +532,12 @@ class World:
             if n == "containers" and not a.get("logs_of"):
                 return "ink-worker: restarting; press-db: healthy"
             matches = select(ROWS[n], selector, exact=n in ("disk_usage", "file_origin", "read_web_page", "git_summary"))
-            if not matches and n in ("search_software", "find_place", "index__search"):
+            if not matches and n in ("search_software", "find_place", "index__search", "read_journal"):
+                # A search that finds nothing is an answer in the production tool's words, not a failure.
                 return {"search_software": "No matching software packages found.",
                         "find_place": "No matching places found.",
-                        "index__search": "No matching indexed files found."}[n]
+                        "index__search": "No matching indexed files found.",
+                        "read_journal": "No matching journal entries."}[n]
             return lines(matches)
         if n in FILTERED:
             key, rows = FILTERED[n]
