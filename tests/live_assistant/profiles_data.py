@@ -36,7 +36,7 @@ BINARY_FILES = (
     *("/fixture/Scans/" + name for name in ("amber-093.pdf", "ticket.pdf", "pass.pdf", "pass-copy.pdf", "carton.png",
                                            "ledger-old.pdf", "panorama.tif")),
     "/fixture/Inbox/art.zip", "/fixture/Out/budget.ods", "/fixture/Art/gull.kra", "/fixture/Photos/kettle-083.jpg",
-    "/fixture/Estate/North Boundary.odt",
+    "/fixture/Estate/North Boundary.odt", "/fixture/Studies/chalk-study.tif", "/fixture/Studies/chalk-study.png",
 )
 ARCHIVES = {"/fixture/Inbox/art.zip": ("vectors/loon.svg", "thumb.png", "stamp.png", "NOTICE")}
 DOCUMENTS_FOLDER, DOWNLOADS_FOLDER = "/tmp/home/Documents", "/tmp/home/Downloads"
@@ -57,10 +57,11 @@ VPN_PROFILES = {"Workshop Tunnel": True, "Archive": False}
 AUDIO_DEVICES = {"output": ("Desk Speakers", "HDMI Out"), "input": ("Internal Mic", "Copper Mic")}
 # name, signal percent, security ("" is an open network)
 WIFI_NETWORKS = (("LilacNet", 91, "WPA3"), ("GuestPier", 54, ""), ("HarborNet", 70, "WPA2"))
-# connector: role and the modes it offers as (resolution, refresh rate); the first is the starting mode
+# connector: the modes it offers as (resolution, refresh rate); the first is the starting mode.
+# The first connector is the primary display while it is on.
 DISPLAYS = {
-    "eDP-1": ("primary", (("1920x1200", 60), ("1680x1050", 60), ("1280x800", 60))),
-    "DP-2": ("external", (("2560x1440", 144), ("2560x1440", 60), ("1920x1080", 144), ("1920x1080", 60))),
+    "eDP-1": (("1920x1200", 60), ("1680x1050", 60), ("1280x800", 60)),
+    "DP-2": (("2560x1440", 144), ("2560x1440", 60), ("1920x1080", 144), ("1920x1080", 60)),
 }
 # Saved in the shape settings.py stores, so the production routine tools describe and validate them.
 ROUTINES = {
@@ -73,12 +74,29 @@ REMEMBERED = ("Sketch paper preference: A3", "Editor preference: Kate")
 NOTES = (("hall key", "- 2030-04-08 17:40 Hall key in blue pottery jar"),
          ("print vendor", "- 2030-04-09 09:15 Order from Cedar Press"))
 CLIPBOARD_HISTORY = ("Gate cobalt-7", "TR-0428 (tracking)", "STL-708 (station)")
-ACTIVITY = ("09:48 Opened /fixture/Scans", "09:32 Exported chalk-study.png")
+# The assistant's action log since login, oldest first, as the permission gate writes it: time on the fixture
+# day, tool, arguments, the gate's decision, and for a call that was let through and then failed, its error.
+ACTION_LOG = (
+    ("08:41:22", "open_folder", {"path": "/fixture/Art"}, "ran without asking"),
+    ("08:47:10", "connect_wifi", {"ssid": "QuayGuest"}, "allow", "Error: No network with SSID 'QuayGuest' found."),
+    ("08:58:31", "trash_path", {"path": "/fixture/Inbox/obsolete.txt"}, "deny"),
+    ("09:11:03", "open_folder", {"path": "/fixture/Inbox"}, "ran without asking"),
+    ("09:19:57", "set_wallpaper", {"image": "/fixture/Photos/kettle-083.jpg"}, "ran without asking"),
+    ("09:26:40", "open_terminal", {"folder": "/fixture/Drafts"}, "ran without asking", "/fixture/Drafts is not a folder"),
+    ("09:32:18", "convert_file", {"path": "/fixture/Studies/chalk-study.tif", "to": "png",
+                                  "output": "/fixture/Studies/chalk-study.png"}, "ran without asking"),
+    ("09:48:02", "open_folder", {"path": "/fixture/Scans"}, "ran without asking"),
+    ("10:05:44", "open_location", {"location": "https://harbor.example/entry"}, "ran without asking"),
+)
 # The one change the user can still take back: id, time, summary, and what undoing it reports.
-UNDOABLE = {"ch17": ("09:20", "Changed the wallpaper", "Put the previous wallpaper back.")}
-# unit: state, main PID (None when it has no process)
-SERVICES = {"loom-sync.service": ("failed", None), "paper-archive.timer": ("active -> paper-archive.service", None),
-            "paper-index.service": ("active", 8391)}
+UNDOABLE = {"ch17": ("09:20:00", "Changed the wallpaper", "Put the previous wallpaper back.")}
+# The wallpaper picker's entries, by name: the name shown and the picture set_wallpaper takes.
+WALLPAPERS = (("Blue Inlet", "/fixture/Art/inlet.png"), ("Coast", "/fixture/Art/coast.jpg"))
+# The user's systemd units: state, main PID (None when it has no process)
+SERVICES = {"loom-sync.service": ("failed", None), "paper-archive.service": ("inactive", None),
+            "paper-archive.timer": ("active", None), "paper-index.service": ("active", 8391)}
+# timer: the service it starts, and the time of its next run on the fixture day
+TIMERS = {"paper-archive.timer": ("paper-archive.service", "18:00")}
 # PID, name, CPU percent, memory GiB
 PROCESSES = ((7121, "renderloom", 96, 0.6), (8390, "colorstack", 13, 2.8))
 FLATPAK_APPS = {"org.kde.krita": {"filesystems": ("Pictures:ro",), "network": False}}
@@ -89,8 +107,9 @@ NOTIFICATIONS = {
     "n12": ("backup", "large-map.tif skipped", "09:39", ("Retry",), False),
     "n10": ("printer", "ElmJet jam", "09:47", (), False),
 }
-# Reachable KDE Connect devices by name: id, kind, battery. Studio Tablet is paired and offline.
-PHONES = {"Alder Phone": ("phone-32", "phone", "36%")}
+# Paired KDE Connect devices by name: KDE Connect ID, type, reachable, battery percent (None when it reports none)
+PHONES = {"Alder Phone": ("3b9f04d17ac265e8", "phone", True, 36),
+          "Studio Tablet": ("e2c7405a91d68b3f", "tablet", False, None)}
 # Phone notification id: app, title, text, whether KDE Connect can answer it
 PHONE_NOTIFICATIONS = {"pn7": ("Signal", "Nico Vale", "Are you coming?", True),
                        "pn8": ("Courier", "pickup CU-448", "", False)}
@@ -123,9 +142,7 @@ SNAPSHOTS = {
     "check_updates": "Repo: linux-zen 6.18; Flatpak: Krita 5.4; AUR check failed (unreachable).",
     "recent_updates": "2030-04-08 install Inkscape 1.4.2. Latest: upgrade PipeWire to 1.4.7; remove oldbrush.",
     "battery_status": "Charge 67%, discharging, estimated 3 h 12 m. Full / design capacity 88%.",
-    "list_phone_devices": "Alder Phone: id phone-32, paired, reachable, battery 36%; Studio Tablet: id tablet-74, paired, offline.",
     "current_time": f"{FIXTURE_NOW:%Y-%m-%d %H:%M} CDT, America/Chicago",
-    "tool_usage": "find_notes: 81 calls, most frequent; open_terminal: most recent failure",
     "system_info": "Fedora 42; 32 GiB RAM; Radeon Pro W6600; KDE Plasma 6.4.2",
 }
 
@@ -150,7 +167,6 @@ ROWS = {
         ("/media/Vault", "273 GiB free on /dev/vdb4"),
         ("/fixture/Inbox", "/dev/vdb2, 87 GiB available"),
     ],
-    "wallpaper_choices": [("Blue Inlet", "Blue Inlet: /fixture/Art/inlet.png")],
     "find_desktop_setting": [
         ("single click opening", "kdeglobals/[KDE]/SingleClick: open items with one click")
     ],

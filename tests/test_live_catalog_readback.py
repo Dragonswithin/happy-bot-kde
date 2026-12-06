@@ -6,7 +6,11 @@ reads the state back, so each test here makes one change through World.call and 
 tool a model would use to confirm it: the new value is shown and a neighbouring value is unchanged.
 Where a change names a target (a routine, an event, a device, a file), the test also gives one the
 fixture does not hold and expects a refusal in the production tool's words that leaves World.state
-untouched.
+untouched. For the reads that run production code over a fixture (displays, paired phones, services
+and timers, the action log, the wallpaper picker) the expected text is the production tool's own
+wording. The fixture's action log is also checked against the published tools: each logged call is
+one the permission gate records, a logged failure is one the fixture still refuses in the same words,
+and a path a logged call names exists in the fixture.
 
 World(case, seed) is built for the catalog case that exercises the change, so World.verify can confirm
 the scenario is still graded as passed after the read-back. Grading rules themselves are tested in
@@ -14,14 +18,18 @@ test_live_catalog_profiles.py, and that every scenario stays reachable in
 test_live_catalog_reachability.py.
 """
 
+import json
+import re
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
+from happy_bot.tools.registry import RISK_READ
 from live_assistant.catalog import cases
 from live_assistant.profiles import World
+from live_assistant.profiles_data import ACTION_LOG
 
 CATALOG = {c.id: c for c in cases()}
 
@@ -140,14 +148,32 @@ class ReadbackTests(unittest.TestCase):
 
     def test_services_and_processes_report_what_was_stopped(self):
         w = world("shell.service-stop")
+        before = w.call("user_services", {}).splitlines()
+        self.assertEqual([before[0], *before[2:]], [
+            "Running: paper-index.service", "Timers:",
+            "paper-archive.timer starts paper-archive.service, next run 2030-04-11 18:00"])
+        self.assertRegex(before[1], r"^Failed: ● loom-sync\.service +loaded failed +failed +Loom sync$")
         w.call("user_service_action", {"unit": "paper-index", "action": "stop"})
-        self.assertEqual(w.call("user_services", {}), "loom-sync.service failed; paper-archive.timer active -> "
-                                                      "paper-archive.service; paper-index.service inactive")
+        self.assertEqual(w.call("user_services", {}).splitlines(), ["Running: none", *before[1:]])
         status = {"unit": "paper-index.service", "action": "status"}
         self.assertEqual(w.call("user_service_action", status), "paper-index.service: inactive")
         self.assertEqual(w.verify("Stopped the service."), [])
         self.refused(w, "user_service_action", {"unit": "paper-indexer", "action": "restart"},
                      "Unit paper-indexer.service not found")
+        w = world("shell.service-restart")
+        w.call("user_service_action", {"unit": "loom-sync", "action": "restart"})
+        listing = w.call("user_services", {}).splitlines()
+        self.assertEqual(listing[:2], ["Running: loom-sync.service, paper-index.service", "Failed: none"])
+        self.assertEqual(w.verify("Restarted loom-sync."), [])
+        # A stopped timer stays listed and has no next run; the service it starts can still be started by hand.
+        w.call("user_service_action", {"unit": "paper-archive.timer", "action": "stop"})
+        w.call("user_service_action", {"unit": "paper-archive.service", "action": "start"})
+        listing = w.call("user_services", {}).splitlines()
+        self.assertEqual(listing[0], "Running: loom-sync.service, paper-archive.service, paper-index.service")
+        self.assertEqual(listing[-1], "paper-archive.timer starts paper-archive.service, no run scheduled")
+        timer = {"unit": "paper-archive.timer", "action": "status"}
+        self.assertEqual(w.call("user_service_action", timer),
+                         "paper-archive.timer: inactive\nTriggers: paper-archive.service")
         w = world("shell.process-stop")
         w.call("stop_process", {"process": "renderloom"})
         self.assertEqual(w.call("processes", {}), "8390 colorstack: 13% CPU, 2.8 GiB")
@@ -270,22 +296,34 @@ class ReadbackTests(unittest.TestCase):
         self.refused(w, "bluetooth_action", {"device": "Reed Buds", "action": "connect"}, "Bluetooth is turned off")
         self.assertEqual(w.verify("Both radios are off."), [])
 
-    def test_display_list_reports_scale_rotation_and_mode_changes(self):
+    def test_display_list_reports_scale_mode_rate_and_the_primary_display(self):
         w = world("system.display-scale")
         before = w.call("list_displays", {}).splitlines()
+        self.assertEqual(before, ["eDP-1: on, 1920x1200, 60 Hz, scale 1, primary",
+                                  "DP-2: on, 2560x1440, 144 Hz, scale 1"])
         self.assertIn("scale 1.5", w.call("set_display_mode", {"display": "DP-2", "scale": 1.5}))
-        self.assertEqual(w.call("list_displays", {}).splitlines(),
-                         [before[0], "DP-2 external, enabled, 2560x1440 144 Hz, scale 1.5"])
+        self.assertEqual(w.call("list_displays", {}).splitlines(), [before[0], "DP-2: on, 2560x1440, 144 Hz, scale 1.5"])
         self.assertEqual(w.verify("DP-2 is at 150%."), [])
+        # The production list names no rotation. The next change reports the one it found.
         w.call("set_display_mode", {"display": "DP-2", "rotation": "left"})
-        self.assertIn("scale 1.5, rotated left", w.call("list_displays", {}))
+        receipt = w.call("set_display_mode", {"display": "DP-2", "scale": 2})
+        self.assertIn("scale 2, rotation left (was 2560x1440@144, scale 1.5, left)", receipt)
+        self.assertEqual(w.call("list_displays", {}).splitlines(), [before[0], "DP-2: on, 2560x1440, 144 Hz, scale 2"])
         for args in ({"display": "HDMI-1", "scale": 2}, {"scale": 2}):
             self.refused(w, "set_display_mode", args, "say which display: eDP-1, DP-2")
         w = world("system.display-resolution")
         w.call("set_display_mode", {"display": "DP-2", "resolution": "1920 x 1080"})
-        self.assertIn("DP-2 external, enabled, 1920x1080 144 Hz", w.call("list_displays", {}))
+        self.assertIn("DP-2: on, 1920x1080, 144 Hz, scale 1", w.call("list_displays", {}))
         self.assertEqual(w.verify("Switched DP-2."), [])
         self.refused(w, "set_display_mode", {"display": "DP-2", "resolution": "800x600"}, "DP-2 has no mode 800x600")
+        w = world("system.display-refresh")
+        w.call("set_display_mode", {"display": "DP-2", "refresh_rate": 60})
+        self.assertEqual(w.call("list_displays", {}).splitlines(), [before[0], "DP-2: on, 2560x1440, 60 Hz, scale 1"])
+        self.assertEqual(w.verify("DP-2 now runs at 60 Hz."), [])
+        # With the laptop panel off, the display that is left becomes the primary one.
+        w.call("configure_displays", {"disable": ["eDP-1"]})
+        self.assertEqual(w.call("list_displays", {}).splitlines(),
+                         ["eDP-1: off, 1920x1200, 60 Hz, scale 1", "DP-2: on, 2560x1440, 60 Hz, scale 1, primary"])
 
     def test_seek_names_the_running_player_in_any_case(self):
         w = world("system.media-seek")
@@ -296,8 +334,13 @@ class ReadbackTests(unittest.TestCase):
 
     def test_phone_actions_need_a_reachable_device_and_an_answerable_notification(self):
         w = world("phone.reply")
-        for device in ("Studio Tablet", "Pixel"):
-            self.refused(w, "ring_phone", {"device": device}, "no reachable device matches .* Reachable: Alder Phone")
+        self.assertEqual(w.call("list_phone_devices", {}).splitlines(),
+                         ["Alder Phone (phone, battery 36%): reachable, KDE Connect ID 3b9f04d17ac265e8",
+                          "Studio Tablet (tablet): offline, KDE Connect ID e2c7405a91d68b3f"])
+        # A device is named by part of its name. The offline tablet and a KDE Connect ID are not reachable devices.
+        for device in ("Studio Tablet", "Pixel", "3b9f04d17ac265e8"):
+            self.refused(w, "ring_phone", {"device": device},
+                         r"no reachable device matches .* Reachable: Alder Phone \(phone, battery 36%\)")
         listing = w.call("phone_notifications", {})
         self.assertIn("[pn7] Signal: Nico Vale: Are you coming? (can reply)", listing)
         self.refused(w, "reply_to_phone_notification", {"id": "pn9", "message": "On my way"}, "no notification 'pn9'")
@@ -392,14 +435,57 @@ class ReadbackTests(unittest.TestCase):
 
     def test_undone_change_leaves_the_list_of_changes_to_undo(self):
         w = world("observe.undo")
-        self.assertIn("ch17 09:20 Changed the wallpaper", w.call("recent_activity", {}))
+        before = w.call("recent_activity", {})
+        self.assertTrue(before.endswith("pass the id to undo_change):\n"
+                                        "- ch17  2030-04-11T09:20:00-0500  Changed the wallpaper"))
         self.refused(w, "undo_change", {"id": "ch71"}, "no change with id ch71 left to undo")
         w.call("undo_change", {"id": "ch17"})
         after = w.call("recent_activity", {})
-        self.assertIn("Opened /fixture/Scans", after)
-        self.assertIn("can be undone (pass the id to undo_change): none", after)
+        self.assertEqual(after.splitlines()[:-1], before.splitlines()[:-1])
+        self.assertTrue(after.endswith("pass the id to undo_change):\n- none"))
         self.assertEqual(w.verify("Undid the change."), [])
         self.refused(w, "undo_change", {"id": "ch17"}, "no change with id ch17 left to undo")
+
+    def test_activity_list_and_usage_count_read_one_action_log(self):
+        w = world("observe.activity-folder")
+        newest = w.call("recent_activity", {"limit": 2}).splitlines()
+        self.assertEqual(newest[1:3], [
+            '- 2030-04-11T10:05:44-0500  open_location  [ran without asking]  '
+            '{"location": "https://harbor.example/entry"}',
+            '- 2030-04-11T09:48:02-0500  open_folder  [ran without asking]  {"path": "/fixture/Scans"}'])
+        self.assertEqual(w.verify("The Scans folder, /fixture/Scans."), [])
+        later = w.call("recent_activity", {"since": "2030-04-11T09:20"}).splitlines()
+        self.assertEqual([line for line in later if "open_terminal" in line], [
+            '- 2030-04-11T09:26:40-0500  open_terminal  [failed]  {"folder": "/fixture/Drafts"}  '
+            "error: /fixture/Drafts is not a folder",
+            '- 2030-04-11T09:26:40-0500  open_terminal  [ran without asking]  {"folder": "/fixture/Drafts"}'])
+        self.assertTrue(any("convert_file" in line and '"output": "/fixture/Studies/chalk-study.png"' in line
+                            for line in later))
+        self.assertNotIn("set_wallpaper", "\n".join(later))
+        self.assertIn("chalk-study.png", w.call("list_directory", {"path": "/fixture/Studies"}))
+        self.refused(w, "recent_activity", {"limit": 0}, "'limit' must be a whole number from 1 to 50")
+        usage = w.call("tool_usage", {}).splitlines()
+        self.assertEqual(usage[0], "open_folder: ran 3, failed 0, declined 0")  # The most used change comes first.
+        self.assertIn("connect_wifi: ran 1, failed 1, declined 0", usage)
+        self.assertIn("trash_path: ran 0, failed 0, declined 1", usage)
+        self.assertEqual(usage[-1], "Last failed call: open_terminal at 2030-04-11T09:26:40-0500 "
+                                    "(/fixture/Drafts is not a folder)")
+
+    def test_logged_actions_are_calls_the_gate_records_and_failures_the_fixture_repeats(self):
+        for clock, tool, arguments, _, *error in ACTION_LOG:
+            with self.subTest(clock=clock, tool=tool):
+                w = world("observe.usage-failed")
+                published = w.tools[tool]
+                self.assertNotEqual(published.risk, RISK_READ)  # The gate writes no line for a read.
+                self.assertLessEqual(set(published.parameters.get("required", ())), set(arguments))
+                self.assertLessEqual(set(arguments), set(published.parameters["properties"]))
+                if error:
+                    self.refused(w, tool, dict(arguments), "^" + re.escape(error[0]) + "$")
+                else:
+                    # What a call that ran (or was declined) names is in the fixture, so the log and the reads agree.
+                    for value in arguments.values():
+                        if str(value).startswith("/"):
+                            self.assertTrue(w.exists(value), value)
 
     def test_key_repeat_and_night_light_read_back_from_their_settings_files(self):
         w = world("system.keyboard-delay")
@@ -416,9 +502,24 @@ class ReadbackTests(unittest.TestCase):
 
     def test_wallpaper_picker_marks_the_wallpaper_that_was_set(self):
         w = world("system.wallpaper-find")
-        self.assertNotIn("(current)", w.call("wallpaper_choices", {}))
+
+        def offered(**arguments):
+            return [(item["name"], item.get("current", False))
+                    for item in json.loads(w.call("wallpaper_choices", arguments))["wallpapers"]]
+
+        self.assertEqual(offered(), [("Blue Inlet", False), ("Coast", False)])
+        self.assertNotIn("/fixture", w.call("wallpaper_choices", {}))  # The picker gives names, never paths.
+        self.assertEqual(w.verify("Yes, Blue Inlet is one of your wallpapers."), [])
         w.call("set_wallpaper", {"image": "/fixture/Art/inlet.png"})
-        self.assertIn("/fixture/Art/inlet.png (current)", w.call("wallpaper_choices", {"query": "Blue Inlet"}))
+        self.assertEqual(offered(), [("Blue Inlet", True), ("Coast", False)])
+        self.assertEqual(offered(query="blue inlet"), [("Blue Inlet", True)])
+        self.assertIn("No wallpaper on this computer matches that", w.call("wallpaper_choices", {"query": "moor"}))
+        # A slideshow replaces the single picture, so no entry is the one in use.
+        w.call("set_wallpaper", {"folder": "/fixture/Art"})
+        self.assertEqual(offered(), [("Blue Inlet", False), ("Coast", False)])
+        w.call("set_wallpaper", {"image": "/fixture/Art/coast.jpg"})
+        self.assertEqual(offered(), [("Blue Inlet", False), ("Coast", True)])
+        self.assertNotIn("wallpaper.folder", w.state)
 
     def test_focused_or_placed_window_is_no_longer_listed_as_minimized(self):
         for tool, args in (("focus_window", {"window": "Music queue"}),

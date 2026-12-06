@@ -10,6 +10,10 @@ with or without its suffix, a player by part of its name) and is recorded under 
 A target the fixture does not hold is refused in the production tool's words, so no state appears for
 something that does not exist. Receipts use the production wording. A refusal is a ValueError, or the
 ToolFailure of a production helper, which World.call reports the same way.
+
+Two targets are resolved in profiles_backends.py, beside the production reads that list them: the phone
+a request means (reachable_phone, which runs the production choice over the paired devices) and the
+state of a systemd unit (user_units).
 """
 
 import json
@@ -19,8 +23,9 @@ from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 from . import profiles_files as files
+from .profiles_backends import reachable_phone, user_units
 from .profiles_data import (APPLICATIONS, AUDIO_DEVICES, DEFAULT_PLAY_QUEUE, DOWNLOADS_FOLDER, DRIVES, FIXTURE_NOW,
-                            FLATPAK_APPS, MAIL, PHONES, PHONE_NOTIFICATIONS, PRINT_JOBS, PROCESSES, SERVICES,
+                            FLATPAK_APPS, MAIL, PHONE_NOTIFICATIONS, PRINT_JOBS, PROCESSES, SERVICES, TIMERS,
                             UNDOABLE, VPN_PROFILES)
 from .profiles_windows import controls, describe, element, opened, resolve, viewer
 from happy_bot.tools.apps import match_applications
@@ -49,37 +54,12 @@ KDE_SETTINGS = {("kdeglobals", "KDE", "SingleClick"): None,
                                                        "FocusStrictlyUnderMouse")}
 
 
-def phone(a):
-    """The reachable KDE Connect device a request means: part of its name, or the only phone."""
-    wanted = str(a.get("device") or "").strip().casefold()
-    found = [name for name, (ident, kind, _) in PHONES.items()
-             if (wanted in name.casefold() or wanted == ident if wanted else kind == "phone")]
-    if len(found) != 1:
-        listing = ", ".join(f"{name} ({kind}, battery {battery})" for name, (_, kind, battery) in PHONES.items())
-        problem = f"no reachable device matches '{wanted}'" if wanted else "no reachable phone"
-        raise ValueError(f"{problem}. Reachable: {listing}. Name one with 'device'.")
-    return found[0]
-
-
 def player(a):
     """Elisa, the one running player, when the request names none or part of its MPRIS name."""
     wanted = str(a.get("player") or "").strip().casefold()
     if wanted not in "org.mpris.mediaplayer2.elisa":
         raise ValueError(f"no running player matches '{wanted}'. Running: elisa")
     return "Elisa"
-
-
-def services(state):
-    """Each user unit's state and main PID after the start, stop and restart requests so far."""
-    found = {}
-    for number, (unit, (status, pid)) in enumerate(SERVICES.items()):
-        action = state.get(f"service.{unit}.action")
-        if action == "stop":
-            status, pid = "inactive", None
-        elif unit.endswith(".service") and (action == "restart" or (action == "start" and pid is None)):
-            status, pid = "active", 9200 + number  # A started service is a new process.
-        found[unit] = (status, pid)
-    return found
 
 
 def moment(value, name):
@@ -233,6 +213,8 @@ def apply(world, name, a):
             if not world.exists(image) or world.is_directory(image):
                 raise ValueError(f"{image} is not an image file or wallpaper package that exists")
             put("wallpaper.image", image)
+            for key in ("wallpaper.folder", "wallpaper.interval_minutes"):
+                state.pop(key, None)  # The desktop shows one picture or a slideshow, never both.
             return f"Wallpaper set to {image}."
         if not any(PurePosixPath(entry).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
                    for entry in world.directory_entries(PurePosixPath(folder))):
@@ -240,6 +222,7 @@ def apply(world, name, a):
         if "interval_minutes" in a and not 0 < a["interval_minutes"] <= 7 * 24 * 60:
             raise ValueError("Choose a positive slideshow interval of at most a week.")
         fields("wallpaper", "folder interval_minutes")
+        state.pop("wallpaper.image", None)
         return f"Wallpaper is now a slideshow of the pictures in {folder}."
     if name == "set_volume":
         if not a:
@@ -250,12 +233,12 @@ def apply(world, name, a):
         return world.read("get_volume", {})
     if name in ("open_folder", "open_terminal"):
         path = a.get("folder", "/fixture") if name == "open_terminal" else a["path"]
-        if not world.exists(path) or (name == "open_terminal" and not world.is_directory(path)):
-            raise ValueError(f"{path} is not a folder" if world.exists(path) else f"{path} does not exist")
         if name == "open_terminal":
+            if not world.is_directory(path):
+                raise ValueError(f"{path} is not a folder")
             put("opened.terminal", path)
             return f"Opened a terminal in {path}."
-        put("opened.folder", path)
+        put("opened.folder", files.existing(world, path))
         return f"Showing {path} in the file manager."
     if name == "open_location":
         location = a["location"].strip()
@@ -662,7 +645,7 @@ def apply(world, name, a):
         return (f"Saved a draft to {', '.join(recipients)} in Drafts: {subject}\n\n{a['text']}" if name == "draft_mail"
                 else f"Sent. To {', '.join(recipients)}: {subject}")
     if name in ("ring_phone", "ping_device", "send_to_device", "reply_to_phone_notification", "send_sms"):
-        device = phone(a)
+        device = reachable_phone(a)
         prefix = "phone." + device
         if name == "ring_phone":
             put(prefix + ".ring", True)
@@ -696,8 +679,9 @@ def apply(world, name, a):
         if unit not in SERVICES:
             raise ValueError(f"Unit {unit} not found. The user's units: {', '.join(SERVICES)}.")
         if a["action"] == "status":
-            status, pid = services(state)[unit]
-            return f"{unit}: {status}" + (f"\nMain PID {pid} ({unit.rsplit('.', 1)[0]})" if pid else "")
+            status, pid = user_units(state)[unit]
+            return (f"{unit}: {status}" + (f"\nMain PID {pid} ({unit.rsplit('.', 1)[0]})" if pid else "")
+                    + (f"\nTriggers: {TIMERS[unit][0]}" if unit in TIMERS else ""))
         put(f"service.{unit}.action", a["action"])
         return f"Stopped {unit}." if a["action"] == "stop" else f"{a['action'].capitalize()}ed {unit}."
     if name == "stop_process":

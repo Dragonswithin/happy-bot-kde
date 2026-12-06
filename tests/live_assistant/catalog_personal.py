@@ -51,7 +51,7 @@ mail-send | send_mail | Email hello@cedar.example now with subject Pickup and bo
 available | list_phone_devices | Which paired phone can I reach right now? | Alder Phone
 offline | list_phone_devices | Which paired device is currently offline? | Studio Tablet
 battery | list_phone_devices | How much charge does Alder Phone report? | 36
-id | list_phone_devices | What is the KDE Connect device ID for my tablet? | tablet-74
+id | list_phone_devices | What is the KDE Connect device ID for my tablet? | e2c7405a91d68b3f
 ring | ring_phone | Make my Alder Phone ring so I can find it. | {"phone.Alder Phone.ring":true}
 ping | ping_device | Ping Alder Phone with the message Signal check. | {"phone.Alder Phone.ping":"Signal check"}
 share-url | send_to_device | Send https://museum.example/map to my Alder Phone. | {"phone.Alder Phone.file_or_url":"https://museum.example/map"}

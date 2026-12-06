@@ -1,19 +1,25 @@
 """Fixture backends behind Happy Bot's real tool code in the simulated desktop.
 
 A backend here is the piece of the system a production tool talks to: a program it runs (pacman, lsblk,
-lpstat, fwupdmgr, nmcli, bluetoothctl, kscreen-doctor, plasma-apply-colorscheme and the Plasma theme
-tools), a D-Bus service (org.kde.keyboard for the keyboard layouts, KWin's input devices), the hardware
-sensor report, the desktop launcher entries, the daemon's settings store (routines, remembered facts),
-its notification record and watcher, or the Home Assistant client. Each function below replaces that
-one piece with a fixture, through unittest.mock.patch where the handler fetches it itself, and then
-calls the production handler in happy_bot.tools. The model therefore reads the production text,
-receipts and refusals. No program is started and no service is contacted. A patch lasts for one call.
+lpstat, fwupdmgr, nmcli, bluetoothctl, kscreen-doctor, systemctl, kdeconnect-cli,
+plasma-apply-colorscheme and the Plasma theme tools), a D-Bus service (org.kde.keyboard for the
+keyboard layouts, KWin's input devices, the KDE Connect daemon's devices), the hardware sensor report,
+the desktop launcher entries, the wallpaper catalog, the daemon's settings store (routines, remembered
+facts), its notification record and watcher, its action log and undo journal, or the Home Assistant
+client. Each function below replaces that one piece with a fixture, through unittest.mock.patch where
+the handler fetches it itself, and then calls the production handler in happy_bot.tools. The model
+therefore reads the production text, receipts and refusals. No program is started and no service is
+contacted. A patch lasts for one call.
 
 World.read looks a tool up in BACKED and calls its function as backend(world, tool_name, arguments).
 World.read calls package_commands itself, because only the "commands" operation of search_software
 runs production code. World.__init__ uses saved_routines to load the fixture routines. A refusal leaves
 as the production ToolFailure, or as the ValueError of the routine validation; World.call reports
 either as the fixture's failure and restores World.state.
+
+Two helpers serve the changes that stay in profiles_actions.py, so those agree with the reads here:
+reachable_phone picks the device a phone request means with the production rule, and user_units gives
+each systemd unit's state after the requests so far.
 
 What each backend reads from World, and for a change writes back under the graded state key:
 
@@ -29,14 +35,15 @@ What each backend reads from World, and for a change writes back under the grade
 - application_list (desktop launcher entries): nothing. profiles_data.APPLICATIONS is fixed.
 - network_tool (nmcli, bluetoothctl): state radio.wifi, radio.bluetooth and network.ssid.
 - display_tool (kscreen-doctor): state display.<connector>.enabled, resolution, refresh_rate, scale, rotation.
+- phone_list and reachable_phone (kdeconnect-cli, the KDE Connect daemon): nothing. profiles_data.PHONES is fixed.
+- service_list (systemctl --user): state service.<unit>.action, through user_units.
+- activity_tool (action log, undo journal): state undone. profiles_data.ACTION_LOG is fixed, so the
+  changes a model makes during a run are not added to it.
+- wallpaper_picker (wallpaper catalog): state wallpaper.image.
 - routine_tool (settings store): World.routines; state routine.<name>.<field> and routine.<name>.exists.
 - memory_tool (settings store): World.facts; state memory.add and memory.forget.
 - home_tool (Home Assistant client): World.home; state home.<device>.<power, brightness, temperature or action>.
 - notification_tool (notification record and watcher): state desktop_notice.<id>.button, notice.title, notice.body.
-
-One read is not production text: display_tool answers list_displays in the fixture's own wording,
-which names each display's role, mode, refresh rate, scale and rotation. Turning displays on or off
-and changing a mode do run the production handlers, over the same outputs.
 
 World.state holds the graded changes. World.routines, World.facts and World.home are the records these
 backends keep current so a later read shows an earlier change. The starting records (drives, displays,
@@ -45,16 +52,20 @@ Wi-Fi networks, home entities and so on) are in profiles_data.py.
 
 import copy
 import json
+from contextlib import contextmanager
+from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from happy_bot import notification_log, routines
+from happy_bot import notification_log, routines, wallpaper_catalog
 from happy_bot.home_assistant import Entity
-from happy_bot.tools import appearance, apps, devices, home, installed_software, notifications, software, system
+from happy_bot.tools import (appearance, apps, developer, devices, home, installed_software, notifications, phone,
+                             software, system, undo)
 from happy_bot.tools.memory import memory_tools
 from happy_bot.tools.registry import ToolFailure
 from happy_bot.tools.routine_tools import routine_tools
-from .profiles_data import APPLICATIONS, DISPLAYS, DRIVES, FIXTURE_NOW, HOME, NOTIFICATIONS, PRINT_JOBS, WIFI_NETWORKS
+from .profiles_data import (ACTION_LOG, APPLICATIONS, DISPLAYS, DRIVES, FIXTURE_NOW, HOME, NOTIFICATIONS, PHONES,
+                            PRINT_JOBS, SERVICES, TIMERS, UNDOABLE, WALLPAPERS, WIFI_NETWORKS)
 
 
 def saved_routines(entries):
@@ -249,20 +260,28 @@ def network_tool(world, n, a):
 
 
 def display_tool(world, n, a):
-    """Displays as kscreen-doctor reports them, behind the production enable, disable and mode changes."""
+    """Displays as kscreen-doctor reports them, behind the production list and the enable, disable and mode changes."""
     state = world.state
 
     def outputs():
-        found = []
-        for name, (_, modes) in DISPLAYS.items():
-            current = (state[f"display.{name}.resolution"], state[f"display.{name}.refresh_rate"])
+        found, lit = [], 0
+        for name, modes in DISPLAYS.items():
+            key = f"display.{name}."
+            enabled = state[key + "enabled"]
+            lit += enabled
+            current = modes.index((state[key + "resolution"], state[key + "refresh_rate"]))
+            sizes = [dict(zip(("width", "height"), map(int, size.split("x")))) for size, _ in modes]
+            scale = state.get(key + "scale", 1)
             found.append({
-                "name": name, "connected": True, "enabled": state[f"display.{name}.enabled"],
-                "scale": state.get(f"display.{name}.scale", 1), "currentModeId": modes.index(current),
-                "rotation": system.ROTATIONS[state.get(f"display.{name}.rotation", "normal")],
-                "modes": [{"id": number, "refreshRate": rate,
-                           "size": dict(zip(("width", "height"), map(int, size.split("x"))))}
-                          for number, (size, rate) in enumerate(modes)]})
+                "name": name, "connected": True, "enabled": enabled,
+                # KScreen numbers the displays that are on from 1, the primary first, and gives 0 to one that is off.
+                "priority": lit if enabled else 0,
+                # Mode ids are strings in kscreen-doctor's JSON, and a whole scale has no fraction.
+                "size": sizes[current], "currentModeId": str(current),
+                "scale": int(scale) if float(scale).is_integer() else scale,
+                "rotation": system.ROTATIONS[state.get(key + "rotation", "normal")],
+                "modes": [{"id": str(number), "refreshRate": rate, "size": sizes[number]}
+                          for number, (_, rate) in enumerate(modes)]})
         return found
 
     def kscreen(command, timeout=20.0):
@@ -276,23 +295,126 @@ def display_tool(world, n, a):
             elif change == "rotation":
                 state[key + "rotation"] = value[0]
             else:
-                state[key + "resolution"], state[key + "refresh_rate"] = DISPLAYS[name][1][int(value[0])]
+                state[key + "resolution"], state[key + "refresh_rate"] = DISPLAYS[name][int(value[0])]
         return ""
 
-    if n == "list_displays":
-        rows = []
-        for name, (role, _) in DISPLAYS.items():
-            if not state[f"display.{name}.enabled"]:
-                rows.append(f"{name} {role}, disabled")
-                continue
-            rotation = state.get(f"display.{name}.rotation", "normal")
-            rows.append(f"{name} {role}, enabled, {state[f'display.{name}.resolution']} "
-                        f"{state[f'display.{name}.refresh_rate']} Hz, scale {state.get(f'display.{name}.scale', 1):g}"
-                        + (f", rotated {rotation}" if rotation != "normal" else ""))
-        return "\n".join(rows)
     with patch.object(system, "_outputs", side_effect=outputs), patch.object(system, "_run", side_effect=kscreen), \
             patch.object(system.undo_journal, "record"):
         return getattr(system, n)(a)
+
+
+@contextmanager
+def kde_connect():
+    """KDE Connect as the phone tools reach it: kdeconnect-cli's device lists and each device's D-Bus properties."""
+    devices_by_id = {ident: (name, *rest) for name, (ident, *rest) in PHONES.items()}
+
+    def cli(arguments, timeout=30.0):
+        # --list-available leaves out a paired device that is offline; --list-devices names every device.
+        everything = {"--list-devices": True, "--list-available": False}[arguments[0]]
+        return "\n".join(f"{ident} {name}" for ident, (name, _, reachable, _) in devices_by_id.items()
+                         if reachable or everything)
+
+    def properties(service, path, interface):
+        ident, _, plugin = path.removeprefix(phone.DEVICE_PATH.format("")).partition("/")
+        name, kind, reachable, battery = devices_by_id[ident]
+        if not plugin:
+            return {"name": name, "type": kind, "isPaired": True, "isReachable": reachable}
+        if battery is None:
+            # The daemon has no battery object for a device that is offline or reports no charge.
+            raise phone.session_dbus.DBusError(f"No such object path '{path}'")
+        return {"hasBattery": True, "charge": battery, "isCharging": False}
+
+    with patch.object(phone, "_cli", side_effect=cli), \
+            patch.object(phone.session_dbus, "properties", side_effect=properties):
+        yield
+
+
+def phone_list(world, n, a):
+    """Every paired phone and tablet, reachable or offline, from the production device list."""
+    with kde_connect():
+        return phone.list_devices(a)
+
+
+def reachable_phone(a):
+    """The name of the reachable device a phone request means, chosen as the production tools choose it."""
+    with kde_connect():
+        return phone.choose_device(a)["name"]
+
+
+def user_units(state):
+    """Each user unit's state and main PID after the start, stop and restart requests so far."""
+    found = {}
+    for number, (unit, (status, pid)) in enumerate(SERVICES.items()):
+        action = state.get(f"service.{unit}.action")
+        if action == "stop":
+            status, pid = "inactive", None
+        elif action == "restart" or (action == "start" and pid is None):
+            # A started service is a new process. A timer has none.
+            status, pid = "active", 9200 + number if unit.endswith(".service") else None
+        found[unit] = (status, pid)
+    return found
+
+
+def service_list(world, n, a):
+    """The user's services and timers as systemctl --user lists them, behind the production service report."""
+    units = user_units(world.state)
+    columns = {"failed": ("failed", "failed"), "active": ("active", "running"), "inactive": ("inactive", "dead")}
+    names = [unit for unit in units if unit.endswith(".service")]
+    width = max(map(len, names))
+    rows = []
+    for unit in names:
+        active, sub = columns[units[unit][0]]
+        description = unit.removesuffix(".service").replace("-", " ").capitalize()
+        # systemctl marks a failed unit with a dot and pads the columns.
+        rows.append(f"{'●' if active == 'failed' else ' '} {unit:<{width}} loaded {active:<8} {sub:<7} {description}")
+    timers = []
+    for unit, (service, clock) in TIMERS.items():
+        due = datetime.combine(FIXTURE_NOW.date(), time.fromisoformat(clock))
+        # systemd counts in microseconds since the epoch. A timer that is not waiting has no next run.
+        timers.append({"next": round(due.timestamp() * 1_000_000) if units[unit][0] == "active" else None,
+                       "last": round((due - timedelta(days=1)).timestamp() * 1_000_000),
+                       "unit": unit, "activates": service})
+    replies = {"list-units": "\n".join(rows).strip(), "list-timers": json.dumps(timers)}
+
+    def listed(command, timeout=20.0):
+        return replies[command[2]]
+
+    def answered(command, timeout=5.0):
+        return {"ok": True, "returncode": 0, "stdout": replies[command[2]], "stderr": ""}
+
+    with patch.object(developer, "run_checked", side_effect=listed), \
+            patch.object(developer, "run_command", side_effect=answered):
+        return developer.user_services(a)
+
+
+def activity_tool(world, n, a):
+    """The assistant's action log and undo journal, behind the production activity list and usage count."""
+    def stamp(clock):
+        # The gate's timestamp, in the fixture's time zone (CDT, as current_time says).
+        return f"{FIXTURE_NOW:%Y-%m-%d}T{clock}-0500"
+
+    records = []
+    for clock, tool, arguments, decision, *error in ACTION_LOG:
+        record = {"time": stamp(clock), "tool": tool, "risk": world.tools[tool].risk, "outcome": decision,
+                  "arguments": json.dumps(arguments, ensure_ascii=False)}
+        records.append(record)
+        if error:
+            # A call that was let through and then failed has a second line with its error.
+            records.append({**record, "outcome": "failed", "error": error[0]})
+    pending = [{"id": ident, "time": stamp(clock), "summary": summary}
+               for ident, (clock, summary, _) in UNDOABLE.items() if world.state.get("undone") != ident]
+    with patch.object(undo, "_action_log", return_value=records), \
+            patch.object(undo.undo_journal, "pending", return_value=pending):
+        return getattr(undo, n)(a)
+
+
+def wallpaper_picker(world, n, a):
+    """The wallpapers the picker offers, with the picture that was set marked as the one in use."""
+    shown = world.state.get("wallpaper.image")
+    entries = [{"name": name, "target": target, "preview": target, "current": target == shown}
+               for name, target in WALLPAPERS]
+    with patch.object(wallpaper_catalog, "choices", return_value=entries):
+        return appearance.wallpaper_choices(a)
 
 
 def routine_tool(world, n, a):
@@ -402,6 +524,10 @@ BACKED = {
     "list_applications": application_list,
     **dict.fromkeys(("list_wifi_networks", "connect_wifi", "set_radio"), network_tool),
     **dict.fromkeys(("list_displays", "configure_displays", "set_display_mode"), display_tool),
+    "list_phone_devices": phone_list,
+    "user_services": service_list,
+    **dict.fromkeys(("recent_activity", "tool_usage"), activity_tool),
+    "wallpaper_choices": wallpaper_picker,
     **dict.fromkeys(("list_routines", "save_routine", "delete_routine"), routine_tool),
     **dict.fromkeys(("recall", "remember", "forget"), memory_tool),
     **dict.fromkeys(("home_devices", "home_state", "home_control"), home_tool),

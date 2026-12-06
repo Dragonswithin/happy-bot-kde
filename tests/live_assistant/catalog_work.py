@@ -87,9 +87,9 @@ list-editing | list_windows | What document is open in Kate? | Sketch plan
 list-minimized | list_windows | Which window is minimized? | Music queue
 clipboard-history | clipboard_history | What tracking reference did I copy before my current clipboard item? | TR-0428
 clipboard-source | clipboard_history | Which copied entry starts with a station code? | STL-708
-activity-folder | recent_activity | What folder did I open most recently? | /fixture/Scans
-activity-action | recent_activity | Which image did I export in this morning's activity? | chalk-study\.png
-usage-most | tool_usage | Which assistant tool did I use the most? | find_notes|find notes
+activity-folder | recent_activity | Which folder did you open for me most recently? | /fixture/Scans
+activity-action | recent_activity | Which image did you export for me this morning? | chalk-study\.png
+usage-most | tool_usage | Which kind of change have you made for me most often since I logged in? | open_folder|(?:open|show)(?:ed|ing)? (?:a |the |your )?folders?
 usage-failed | tool_usage | Which tool had the last failed call? | open_terminal|open terminal
 undo | undo_change | Undo recorded change ch17. | {"undone":"ch17"}
 memory-read | recall | What paper size have I previously asked you to remember? | A3

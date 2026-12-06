@@ -97,6 +97,9 @@ temperatures {}
 printers {}
 list_audio_devices {}
 list_displays {}
+list_phone_devices {}
+wallpaper_choices {}
+tool_usage {}
 list_wifi_networks {}
 list_layouts {}
 list_routines {}

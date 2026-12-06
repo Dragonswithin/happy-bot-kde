@@ -40,12 +40,12 @@ from .catalog import expectations
 from .inventory import enabled_settings
 from .profiles_office import DesktopMcp
 from happy_bot.tools.registry import ToolFailure
-from .profiles_actions import apply, phone, services
-from .profiles_backends import BACKED, package_commands, saved_routines
-from .profiles_data import (ACTIVITY, ARCHIVES, AUDIO_DEVICES, BINARY_FILES, BRIEF, CLIPBOARD_HISTORY,
+from .profiles_actions import apply
+from .profiles_backends import BACKED, package_commands, reachable_phone, saved_routines
+from .profiles_data import (ARCHIVES, AUDIO_DEVICES, BINARY_FILES, BRIEF, CLIPBOARD_HISTORY,
                             DEFAULT_PLAY_QUEUE, DISPLAYS, DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, EVENTS, FILES, FILTERED,
                             FLATPAK_APPS, HOME, LAYOUTS, MAIL, NOTES, PHONE_NOTIFICATIONS, PROCESSES, REMEMBERED,
-                            ROUTINES, ROWS, SNAPSHOTS, STANDING_FOLDERS, TODOS, UNDOABLE, VPN_PROFILES)
+                            ROUTINES, ROWS, SNAPSHOTS, STANDING_FOLDERS, TODOS, VPN_PROFILES)
 
 # Arguments that name a file or folder. One spelling of a path is one fixture target.
 PATH_ARGUMENTS = frozenset({"path", "paths", "source", "destination", "folder", "archive", "output", "original_path",
@@ -183,7 +183,7 @@ class World:
         )
         self.state.update({"kde.kdeglobals.KDE.SingleClick": "true",
                            "kde.kwinrc.Windows.FocusPolicy": "FocusFollowsMouse"})
-        for name, (_, modes) in DISPLAYS.items():
+        for name, modes in DISPLAYS.items():
             self.state.update({f"display.{name}.enabled": True, f"display.{name}.resolution": modes[0][0],
                                f"display.{name}.refresh_rate": modes[0][1]})
         self.state.update({f"panels.7.{key}": value for key, value in {
@@ -432,7 +432,7 @@ class World:
             return "\n".join(f"{name}: {', '.join(members)}" for name, members in sorted(self.layouts.items())) \
                 or "No layouts are saved."
         if n == "phone_notifications":
-            phone(a)
+            reachable_phone(a)
             return "\n".join(f"[{ident}] {app}: {title}" + (f": {body}" if body else "") + (" (can reply)" if reply else "")
                              for ident, (app, title, body, reply) in PHONE_NOTIFICATIONS.items())
         if n == "find_notes":
@@ -453,19 +453,11 @@ class World:
                 network = option == "--share"
             return (f"{app}: filesystems: {', '.join(folders) or 'none'}. Network {'allowed' if network else 'denied'}."
                     + (f" User override: {override}." if override else ""))
-        if n == "user_services":
-            return "; ".join(f"{unit} {status}" + (f" PID {pid}" if pid else "")
-                             for unit, (status, pid) in services(self.state).items())
         if n == "clipboard_history":
             items = list(CLIPBOARD_HISTORY)
             if self.state.get("clipboard.text", items[0]) != items[0]:
                 items.insert(0, self.state["clipboard.text"])
             return "; ".join([items[0] + " (current)", *items[1:]][: a.get("limit", 10)])
-        if n == "recent_activity":
-            pending = [f"{ident} {clock} {summary}" for ident, (clock, summary, _) in UNDOABLE.items()
-                       if self.state.get("undone") != ident]
-            return ("; ".join(ACTIVITY[: a.get("limit", 10)])
-                    + "\nChanges that can be undone (pass the id to undo_change): " + ("; ".join(pending) or "none"))
         if n == "arrange_window":
             return windows.arrange(windows.resolve(self.state, a.get("window")), self.state, a)
         if n == "list_windows":
@@ -529,11 +521,7 @@ class World:
                 return json.dumps({"sources": pages, "unavailable": []})
             if n == "containers" and not a.get("logs_of"):
                 return "ink-worker: restarting; press-db: healthy"
-            rows = ROWS[n]
-            if n == "wallpaper_choices" and self.state.get("wallpaper.image"):
-                rows = [(label, value + " (current)" if value.endswith(": " + self.state["wallpaper.image"]) else value)
-                        for label, value in rows]
-            matches = select(rows, selector, exact=n in ("disk_usage", "file_origin", "read_web_page", "git_summary"))
+            matches = select(ROWS[n], selector, exact=n in ("disk_usage", "file_origin", "read_web_page", "git_summary"))
             if not matches and n in ("search_software", "find_place", "index__search"):
                 return {"search_software": "No matching software packages found.",
                         "find_place": "No matching places found.",

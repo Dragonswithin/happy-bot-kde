@@ -225,6 +225,16 @@ class CatalogTests(unittest.TestCase):
         w.call("set_wallpaper", {"image": "/fixture/Art/coast.jpg"})
         self.assertEqual(w.verify("Set the requested wallpaper."), [])
 
+    def test_most_frequent_change_is_accepted_by_tool_name_or_in_plain_words(self):
+        w = world("observe.usage-most")
+        self.assertTrue(w.call("tool_usage", {}).startswith("open_folder: ran 3,"))
+        for answer in ("open_folder, three times.", "Opening folders: I did that three times.",
+                       "I showed the folders you asked for most often.", "Mostly I opened a folder."):
+            self.assertEqual(w.verify(answer), [], answer)
+        # Other changes in the same log, and a read the permission gate never logs, are wrong answers.
+        for answer in ("Setting the wallpaper.", "open_location, once.", "find_notes"):
+            self.assertTrue(w.verify(answer), answer)
+
     def test_installed_colour_scheme_and_active_scheme_are_distinct(self):
         w = world("system.scheme-list")
         self.assertIn("Current: Breeze\n", w.call("list_color_schemes", {}))
@@ -250,8 +260,8 @@ class CatalogTests(unittest.TestCase):
         w.call("configure_displays", {"enable": ["eDP-1"], "disable": ["DP-2"]})
         self.assertEqual(w.verify("Disabled DP-2 and left eDP-1 active."), [])
         listing = w.call("list_displays", {})
-        self.assertIn("eDP-1 primary, enabled", listing)
-        self.assertIn("DP-2 external, disabled", listing)
+        self.assertIn("eDP-1: on, 1920x1200, 60 Hz, scale 1, primary", listing)
+        self.assertIn("DP-2: off,", listing)
         with self.assertRaisesRegex(ValueError, "every display off"):
             w.call("configure_displays", {"disable": ["eDP-1"]})
         self.assertEqual(w.call("list_displays", {}), listing)
