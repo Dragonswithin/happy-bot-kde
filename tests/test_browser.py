@@ -5,7 +5,8 @@ close button inside the tab) and Chromium's (beside it), titles lose Chromium's 
 several tabs needs ``all_matching``, ``fill_form`` is always ``danger`` with every field and its text in
 the approval, types only into fields it could focus and never a password field, and sends nothing.
 ``page_text`` replaces each embedded-object character with its child's text, a block child on its own
-line. ``in_page`` tells a field of the page from one in the browser's own interface by its ancestors.
+line. ``in_page`` tells a field of the page from one in the browser's own interface by its ancestors,
+and ``focused_page_field`` names the page's field that holds the keyboard focus.
 """
 
 from __future__ import annotations
@@ -138,6 +139,47 @@ class PageMembership(unittest.TestCase):
             gone.get_role_name = mock.Mock(side_effect=RuntimeError("the application went away"))
             with self.assertRaises(_atspi.ElementGone):
                 _atspi_web.in_page(control(gone))
+
+
+class Part:
+    """A node of a fake page: a container that is showing, or a text field that may hold the focus."""
+
+    def __init__(self, role, name="", children=(), focused=False):
+        self.role, self.name, self.children, self.focused = role, name, list(children), focused
+
+    def get_role_name(self):
+        return self.role
+
+    def get_name(self):
+        return self.name
+
+    def get_child_count(self):
+        return len(self.children)
+
+    def get_child_at_index(self, index):
+        return self.children[index]
+
+    def get_editable_text_iface(self):
+        return self if self.role == "entry" else None
+
+    def get_state_set(self):
+        states = {"showing"} | ({"focused"} if self.focused else set())
+        return SimpleNamespace(contains=lambda state: state in states)
+
+
+class FocusedField(unittest.TestCase):
+    def test_the_page_field_that_holds_the_focus_is_named(self):
+        name, town = Part("entry", "Name"), Part("entry", "Town")
+        address_bar = Part("entry", "Search or enter address", focused=True)
+        document = Part("document web", "Registration", [Part("form", "", [name, town])])
+        window = Part("frame", "Registration", [Part("tool bar", "", [address_bar]), document])
+        fake = SimpleNamespace(StateType=SimpleNamespace(SHOWING="showing", EDITABLE="editable", FOCUSED="focused"))
+        with mock.patch.object(_atspi_web, "_load", return_value=fake), \
+                mock.patch.object(_atspi_web, "_find_window", return_value=(None, window)):
+            # The focus is in the browser's own address bar: typing goes to no field of the page.
+            self.assertIsNone(_atspi_web.focused_page_field(1, "Registration"))
+            address_bar.focused, town.focused = False, True
+            self.assertEqual(_atspi_web.focused_page_field(1, "Registration"), {"label": "Town", "role": "entry"})
 
 
 class Node:

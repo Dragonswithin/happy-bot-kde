@@ -12,6 +12,8 @@ is showing (``_showing_document``). On it:
   into the focused field (input_portal.py).
 - ``in_page``: whether a control from a snapshot lies inside a page rather than in the browser's own
   interface, so the GUI tools can refuse to set a page field's text and name ``fill_form`` (tools/gui.py).
+- ``focused_page_field``: the page's field that holds the keyboard focus, which is where typed text
+  would go, so typing into it can ask the user first (tools/gui.py ``classify_type``).
 
 Built on _atspi.py's helpers and lock, and called in its accessibility worker (accessibility.py), like
 every other AT-SPI call; failures raise _atspi.py's exceptions.
@@ -162,6 +164,24 @@ def page_fields(pid: int, title: str) -> list[dict[str, str]]:
         fields = _page_fields(atspi, _showing_document(atspi, window))
         return [{"label": label, "role": role, "value": "" if role == "password text" else _value(node, True, role)}
                 for label, role, node in fields]
+
+
+def focused_page_field(pid: int, title: str) -> dict[str, str] | None:
+    """The field of the showing page that holds the keyboard focus, as ``{"label", "role"}``; else ``None``.
+
+    ``None`` when the focus is somewhere else in the page or in the browser's own interface, such as the
+    address bar. A browser reports the focused state only while its window is the active one.
+    """
+    with _LOCK:
+        atspi = _load()
+        _application, window = _find_window(atspi, pid, title)
+        for label, role, node in _page_fields(atspi, _showing_document(atspi, window)):
+            try:
+                if node.get_state_set().contains(atspi.StateType.FOCUSED):
+                    return {"label": label, "role": role}
+            except Exception:  # noqa: BLE001 - a field that went away is not the focused one
+                continue
+        return None
 
 
 def focus_page_field(pid: int, title: str, label: str) -> str:

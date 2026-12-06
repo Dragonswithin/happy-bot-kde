@@ -48,6 +48,8 @@ def _serve(connection):
                     result = _atspi_web.page_fields(*args)
                 elif operation == "focus_field":
                     result = _atspi_web.focus_page_field(*args)
+                elif operation == "focused_field":
+                    result = _atspi_web.focused_page_field(*args)
                 elif operation == "last":
                     result = next((_portable(s, token)
                                    for token, s in reversed(snapshots.items()) if s.pid == args[0]), None)
@@ -191,6 +193,11 @@ def page_fields(pid: int, title: str) -> list:
 def focus_page_field(pid: int, title: str, label: str) -> str:
     """Focus the page's field with that label (``_atspi_web.focus_page_field``)."""
     return _call("focus_field", pid, title, label)
+
+
+def focused_page_field(pid: int, title: str) -> dict | None:
+    """The field of the page a browser window shows that holds the keyboard focus (``_atspi_web.focused_page_field``)."""
+    return _call("focused_field", pid, title)
 
 
 def in_web_page(element: Element) -> bool:

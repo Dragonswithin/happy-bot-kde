@@ -19,6 +19,12 @@ delete something, so each call is classified on what can be known:
 - ``press_keys`` is ``danger`` for Delete combinations, and for Enter while a
   terminal is focused, because that runs whatever is on its command line.
 - ``type_text`` into a terminal is classified as the shell command it types.
+- ``type_text`` into a browser window is ``danger`` when the keyboard focus
+  is in a field of the web page, or when that cannot be checked: the text
+  would go into a web form, which ``fill_form`` only does after approval.
+  The focus is read again once the window is in front, because a browser
+  reports it only then; a field found at that point by a call that was not
+  approved is refused (``WEB_TYPING``), and a password field always is.
 
 This is best-effort: a harmless-looking button can still be destructive.
 
@@ -50,7 +56,7 @@ from .. import accessibility, input_portal, kwin_bridge
 from ..shell_risk import classify_command
 from . import windows
 from .browser import BROWSER_APP
-from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
+from .registry import AssessedArguments, RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
 
 MAX_LISTED = 150
 MAX_QUERY_MATCHES = 60
@@ -237,12 +243,37 @@ def press_keys(arguments: dict[str, Any]) -> str:
     return f"Pressed {', '.join(keys)} in \"{window['title']}\" (id {window['id']})."
 
 
+# What type_text answers when, with the window in front, the focus is in a page field and nobody approved.
+WEB_TYPING = ("the keyboard focus in \"{title}\" is in the web page's field \"{label}\". Typing into a page's field "
+              "needs the user's approval, which this call could not ask for while the window was not in front. "
+              "Call type_text again now that it is, or use fill_form with the field's label.")
+
+
+def _page_field(window: dict[str, Any]) -> dict[str, str] | None:
+    """The web page field that typing into this window would reach; None for another place or another application."""
+    if not BROWSER_APP.search(str(window.get("app", ""))):
+        return None
+    return accessibility.focused_page_field(int(window["pid"]), window["title"])
+
+
 def classify_type(arguments: dict[str, Any]) -> tuple[str, str]:
     text = arguments.get("text")
     try:
         window = _target(arguments)
     except ToolFailure:
         return RISK_CHANGE, ""
+    if isinstance(text, str):
+        try:
+            field = _page_field(window)
+            reason = (f"types into the field \"{field['label']}\" of the web page in \"{window['title']}\" "
+                      f"(nothing is sent): {text[:300]}") if field else ""
+        except (accessibility.AccessibilityUnavailable, KeyError, TypeError, ValueError):
+            reason = (f"types into the browser window \"{window['title']}\", where it could not be checked "
+                      f"whether the text goes into a web form: {text[:300]}")
+        if reason:
+            if isinstance(arguments, AssessedArguments):
+                arguments.web_typing_approved = True  # the user is shown this text before the call runs
+            return RISK_DANGER, reason
     if isinstance(text, str) and is_terminal(window):
         risk, reason = classify_command(text)
         if risk == RISK_DANGER:
@@ -259,6 +290,19 @@ def type_text(arguments: dict[str, Any]) -> str:
     if len(text) > 5000:
         raise ToolFailure("that is too much to type; write a file or set the clipboard instead")
     window = _focus_target(arguments)
+    approved = getattr(arguments, "web_typing_approved", False)
+    try:
+        field = _page_field(window)
+    except (accessibility.AccessibilityUnavailable, KeyError, TypeError, ValueError) as error:
+        if not approved:
+            raise ToolFailure(f"could not check where the text would go in \"{window.get('title', '')}\": {error}. "
+                              "Call type_text again.") from error
+        field = None
+    if field is not None:
+        if field["role"] == "password text":
+            raise ToolFailure(f"\"{field['label']}\" is a password field, which is left to the user")
+        if not approved:
+            raise ToolFailure(WEB_TYPING.format(title=window["title"], label=field["label"]))
     try:
         input_portal.shared().type_text(text)
     except input_portal.InputUnavailable as error:
@@ -298,7 +342,8 @@ def gui_tools() -> list[Tool]:
              RISK_CHANGE, press_keys, classify=classify_keys, summarize=lambda a: f"Press keys {a.get('keys', '')}"),
         Tool("type_text", "Type text at the cursor of an existing window. Pass the requested window title and "
              "call this directly; it brings the target into focus. Successful delivery completes an insertion. "
-             "Preserve surrounding text. Prefer ui_set_text when asked to replace a named field.",
+             "Preserve surrounding text. Prefer ui_set_text when asked to replace a named field. Typing into a "
+             "field of a web page asks the user first; for a form on a page, use fill_form.",
              object_schema({"text": {"type": "string"}, "window": window}, ["text"]), RISK_CHANGE, type_text,
              classify=classify_type, summarize=lambda a: f"Type {len(str(a.get('text', '')))} characters"),
     ]

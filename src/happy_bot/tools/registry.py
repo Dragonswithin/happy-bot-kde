@@ -84,6 +84,7 @@ class AssessedArguments(dict):
     destination_stamp = None
     destination_checked = False
     existing_directory = None
+    web_typing_approved = False  # type_text: the user was shown that the text goes into a web page (tools/gui.py)
 
 
 class ToolFailure(RuntimeError):

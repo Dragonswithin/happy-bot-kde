@@ -4,7 +4,8 @@ The accessibility tree and the portal belong to a live desktop session, so
 these tests cover the logic around them with stand-ins: ``Snapshot`` objects
 built by hand for matching and formatting, the key-combination parser, and
 the GUI tools' classifiers with the window and element lookups patched,
-and ``ui_set_text`` sending a web page's field to ``fill_form``.
+``ui_set_text`` sending a web page's field to ``fill_form``, and ``type_text``
+asking first when the keyboard focus is in a web page's field.
 Native progress, status and password controls are also checked on a private
 Wayland display with its own D-Bus and accessibility registry.
 """
@@ -31,7 +32,7 @@ from happy_bot import accessibility, input_portal  # noqa: E402
 from happy_bot.accessibility import Element, Snapshot  # noqa: E402
 from happy_bot.input_portal import InputUnavailable, keysym_for_character, parse_combination  # noqa: E402
 from happy_bot.tools import gui  # noqa: E402
-from happy_bot.tools.registry import ToolFailure  # noqa: E402
+from happy_bot.tools.registry import AssessedArguments, ToolFailure  # noqa: E402
 
 
 def element(ref: str, role: str, name: str, showing: bool = True, actions: tuple = ("Press",), editable: bool = False,
@@ -426,6 +427,76 @@ class WebPageFieldTests(unittest.TestCase):
     def test_the_description_names_fill_form_for_web_forms(self) -> None:
         tool = next(tool for tool in gui.gui_tools() if tool.name == "ui_set_text")
         self.assertIn("fill_form", tool.description)
+
+
+class WebTypingTests(unittest.TestCase):
+    BROWSER = {"id": "w3", "app": "org.mozilla.firefox", "pid": 77, "title": "Registration", "active": True}
+    EDITOR = {"id": "w4", "app": "org.kde.kwrite", "pid": 78, "title": "Notes", "active": True}
+    NAME = {"label": "Name", "role": "entry"}
+
+    def classify(self, window, **focused):
+        arguments = AssessedArguments(text="Mira", window=window["title"])
+        with mock.patch.object(gui, "_target", return_value=window), \
+                mock.patch.object(accessibility, "focused_page_field", **focused) as asked:
+            risk, reason = gui.classify_type(arguments)
+        return risk, reason, arguments.web_typing_approved, asked.called
+
+    def type(self, window, arguments, **focused):
+        typed = []
+        portal = mock.Mock(type_text=typed.append)
+        with mock.patch.object(gui, "_focus_target", return_value=window), \
+                mock.patch.object(gui.input_portal, "shared", return_value=portal), \
+                mock.patch.object(accessibility, "focused_page_field", **focused):
+            try:
+                reply = gui.type_text(arguments)
+            except ToolFailure as refusal:
+                reply = f"refused: {refusal}"
+        return reply, typed
+
+    def test_typing_into_a_page_field_asks_the_user_and_shows_the_text(self) -> None:
+        risk, reason, approved, _ = self.classify(self.BROWSER, return_value=self.NAME)
+        self.assertEqual((risk, approved), ("danger", True))
+        self.assertIn('the field "Name" of the web page in "Registration"', reason)
+        self.assertIn("Mira", reason)
+        # The address bar, or anywhere else that is not a field of the page, is typed into as before.
+        self.assertEqual(self.classify(self.BROWSER, return_value=None)[::2], ("change", False))
+        # Another application is not asked about pages at all.
+        self.assertEqual(self.classify(self.EDITOR, return_value=self.NAME), ("change", "", False, False))
+        # When the focus cannot be read, the effect cannot be established, so the user is asked.
+        risk, reason, approved, _ = self.classify(
+            self.BROWSER, side_effect=accessibility.AccessibilityUnavailable("the bus is gone"))
+        self.assertEqual((risk, approved), ("danger", True))
+        self.assertIn("could not be checked", reason)
+
+    def test_a_field_found_once_the_window_is_in_front_is_not_typed_into_unapproved(self) -> None:
+        plain = AssessedArguments(text="Mira", window="Registration")
+        reply, typed = self.type(self.BROWSER, plain, return_value=self.NAME)
+        self.assertEqual(typed, [])
+        self.assertEqual(reply, "refused: " + gui.WEB_TYPING.format(title="Registration", label="Name"))
+        approved = AssessedArguments(text="Mira", window="Registration")
+        approved.web_typing_approved = True
+        self.assertEqual(self.type(self.BROWSER, approved, return_value=self.NAME),
+                         ('Typed 4 characters into "Registration".', ["Mira"]))
+        # No field in focus, or another application: typed as before.
+        self.assertEqual(self.type(self.BROWSER, plain, return_value=None)[1], ["Mira"])
+        self.assertEqual(self.type(self.EDITOR, plain, return_value=self.NAME)[1], ["Mira"])
+
+    def test_a_password_field_is_never_typed_into(self) -> None:
+        approved = AssessedArguments(text="hunter2", window="Registration")
+        approved.web_typing_approved = True
+        reply, typed = self.type(self.BROWSER, approved, return_value={"label": "Password", "role": "password text"})
+        self.assertEqual(typed, [])
+        self.assertIn("is a password field, which is left to the user", reply)
+
+    def test_a_focus_that_cannot_be_read_stops_an_unapproved_call(self) -> None:
+        failure = {"side_effect": accessibility.AccessibilityUnavailable("the bus is gone")}
+        plain = AssessedArguments(text="Mira", window="Registration")
+        reply, typed = self.type(self.BROWSER, plain, **failure)
+        self.assertEqual(typed, [])
+        self.assertIn("could not check where the text would go", reply)
+        approved = AssessedArguments(text="Mira", window="Registration")
+        approved.web_typing_approved = True
+        self.assertEqual(self.type(self.BROWSER, approved, **failure)[1], ["Mira"])
 
 
 class GuiRiskTests(unittest.TestCase):

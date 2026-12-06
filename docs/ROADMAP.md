@@ -1530,7 +1530,11 @@ the recommendation to it.
   (`LABELLED_BY`) or their description.
 - GUI risk is best-effort and says so: a press is `danger` when the
   control's label is destructive; Enter and typed commands in a terminal are
-  checked like shell commands.
+  checked like shell commands. Typing into a browser window is `danger` when
+  the keyboard focus is in a field of the web page, or when that cannot be
+  read, so text reaches a web form only after approval, as with `fill_form`
+  (the maintainer, 2026-12-06). A password field on a page is never typed
+  into. Pasting with a key press is not covered.
 - Not built: pointer input and screenshot-and-click for vision models. No
   acceptance scenario needs them and neither local model has vision.
 - Applications that publish no accessibility tree cannot be operated; the
