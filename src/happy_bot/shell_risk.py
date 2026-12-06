@@ -29,6 +29,10 @@ How it looks at a command:
   system-wide ``flatpak install``, ``shelly install``) is an OS-level change
   and counts too; searching and querying (``pacman -Ss``, ``-Q``, ``shelly
   search``) do not.
+- A command inside a condition, loop, function or case arm is classified
+  like one on its own (``_body`` drops ``if``/``then``/``do``, ``!``, ``f() {``
+  and the like; the maintainer, 2026-12-06). Commands handed to another
+  program (``awk``'s ``system``, ``tar --to-command``, ``ssh``) are not read.
 - Commands passed as strings (``sh -c``, ``bash -c``, ``xargs``, ``eval``,
   command substitution, the command after sed's ``e``) are classified
   recursively.
@@ -345,7 +349,17 @@ def _classify_simple(command: str, cwd: str, depth: int, line: str = "") -> str:
             return "deletes a branch"
         if verb == ["stash"] and words[1:2] in (["drop"], ["clear"]):
             return "deletes stashed changes"
+        if verb == ["push"] and any(word.startswith((":", "+")) for word in words[1:]):
+            return "rewrites or deletes remote history"
+        if verb == ["tag"] and any(a in ("-d", "--delete") for a in arguments):
+            return "deletes a tag"
+        if verb == ["reflog"] and words[1:2] in (["expire"], ["delete"]):
+            return "deletes the record of earlier commits (git reflog)"
+        if verb == ["gc"] and any(a.startswith("--prune=") and a.split("=", 1)[1] in ("now", "all") for a in arguments):
+            return "deletes unreachable commits now (git gc --prune)"
         return ""
+    if program == "journalctl" and any(a.startswith("--vacuum-") for a in arguments):
+        return "deletes archived system logs"
     if program in ("docker", "podman"):
         words = [argument for argument in arguments if not argument.startswith("-")]
         if words[:1] in (["rm"], ["rmi"]) or words[1:2] in (["rm"], ["prune"], ["remove"]) or words[:2] == ["system", "prune"]:
@@ -426,10 +440,32 @@ def _classify_line(line: str, cwd: str, depth: int) -> str:
             if reason:
                 return reason
     for command in _split_commands(line):
-        reason = _classify_simple(_ungrouped(command), cwd, depth, line)
+        reason = _classify_simple(_ungrouped(_body(command)), cwd, depth, line)
         if reason:
             return reason
     return ""
+
+
+# What stands in front of a command inside shell control structures: if/then/else/elif, the loop words,
+# "!", a function definition and its opening brace, and a case header or pattern. ``_split_commands`` splits
+# at ";", so "if true; then rm x; fi" arrives as "if true", "then rm x" and "fi" (the maintainer,
+# 2026-12-06: a deletion inside a condition, loop or function needs approval like one outside).
+_CONTROL_PREFIX = re.compile(
+    r"\s*(?:(?:if|then|else|elif|do|while|until|!)\s+"
+    r"|(?:function\s+)?[A-Za-z_][\w-]*\s*\(\)\s*"
+    r"|function\s+[A-Za-z_][\w-]*\s*"
+    r"|\{\s+"
+    r"|case\s+\S+\s+in\s+"
+    r"|\(?[^\s()|;&<>]+\)\s+)")
+
+
+def _body(command: str) -> str:
+    """``command`` without the control-structure words in front of it (``_CONTROL_PREFIX``)."""
+    while True:
+        match = _CONTROL_PREFIX.match(command)
+        if not match or not match.end():
+            return command
+        command = command[match.end():]
 
 
 def _installs_software(program: str, arguments: list[str]) -> str:

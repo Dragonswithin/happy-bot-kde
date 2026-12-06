@@ -28,6 +28,13 @@ import isolation  # noqa: E402,F401  (must come before the package: private runt
 from happy_bot.shell_risk import classify_command  # noqa: E402
 
 DANGEROUS = [
+    # Inside conditions, loops, functions and case arms (the maintainer, 2026-12-06).
+    "if true; then rm x; fi", "if test -f x; then cat x; else rm x; fi", "for f in *; do rm $f; done",
+    "while true; do rm x; done", "until false; do rm -rf x; done", "f() { rm x; }; f", "function f { rm -rf x; }",
+    "! rm x", "case $a in b) rm x;; esac",
+    "git reflog expire --expire=now --all", "git reflog delete HEAD@{1}", "git tag -d v1", "git tag --delete v1",
+    "git gc --prune=now", "git push origin :old", "git push origin +main", "journalctl --vacuum-time=1s",
+    "journalctl --vacuum-size=10M",
     "rm notes.txt", "rm -rf ~/Downloads/old", "/usr/bin/rm x", "rmdir empty", "unlink a", "shred -u secret",
     "truncate -s 0 log.txt", "trash-put file", "gio trash file.txt", "kioclient move file trash:/", "kioclient remove file",
     "ls && rm x", "ls; rm x", "ls | xargs rm", "echo hi || rm x", "true & rm x", "ls\nrm x",
@@ -65,6 +72,8 @@ DANGEROUS = [
 ]
 
 SAFE = [
+    "if test -f x; then cat x; fi", "for f in *; do echo $f; done", "git tag -l", "git push origin main", "git gc",
+    "journalctl --disk-usage", "git reflog",
     "ls -la", "cat notes.txt", "grep -r rm .", "echo 'rm -rf /'", "echo \"please rm this\"", "printf '%s' reboot",
     "du -sh ~/Downloads", "df -h", "ps aux | grep firefox", "ls | wc -l", "find . -name '*.txt'",
     r"find . -exec ls {} \;", "mkdir -p ~/new/folder", "touch ~/new.txt", "cp a.txt b-new.txt", "mv a.txt renamed.txt",
