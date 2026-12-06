@@ -187,13 +187,14 @@ def disk_usage(arguments: dict[str, Any]) -> str:
     path = _path_argument(arguments)
     scope = arguments.get("scope", "folder")
     if scope == "filesystem":
-        result = desktop_context.run_command(["df", "-P", "-B1", "--", str(path)])
-        row = re.search(r"^(.+?)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+\d+%\s+(.+)$",
+        result = desktop_context.run_command(["df", "-PT", "-B1", "--", str(path)])
+        row = re.search(r"^(.+?)\s+(\S+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+\d+%\s+(.+)$",
                         result["stdout"], re.M) if result["ok"] else None
         if not row:
             raise ToolFailure(result["stderr"].strip() or f"could not read the filesystem for {path}")
-        source, total, used, free, mount = row.groups()
-        return (f"Filesystem {source} mounted at {mount}: {_human_size(int(free), iec=True)} available, "
+        source, kind, total, used, free, mount = row.groups()
+        # "Which filesystem holds this?" may mean the device or the type, so the answer names both.
+        return (f"Filesystem {source} ({kind}) mounted at {mount}: {_human_size(int(free), iec=True)} available, "
                 f"{_human_size(int(used), iec=True)} used, {_human_size(int(total), iec=True)} total.")
     if scope != "folder":
         raise ToolFailure("'scope' must be 'folder' or 'filesystem'")
@@ -240,8 +241,8 @@ def observe_tools() -> list[Tool]:
              object_schema(), RISK_READ, active_window),
         Tool("list_windows", "Find open application windows and their IDs, titles, positions and focus state. "
              "For a dialog's contents or progress, inspect its ID with ui_snapshot.", object_schema(), RISK_READ, list_windows),
-        Tool("clipboard_text", "The text currently on the user's clipboard.", object_schema(), RISK_READ,
-             clipboard_text),
+        Tool("clipboard_text", "The text currently on the user's clipboard. For what was copied before it, use "
+             "clipboard_history.", object_schema(), RISK_READ, clipboard_text),
         Tool("system_info", "Host name, operating system, desktop, CPU count, memory and free disk space.",
              object_schema(), RISK_READ, system_info),
         Tool("list_directory", "List a folder's entries with type, modification time and size.",
@@ -251,8 +252,8 @@ def observe_tools() -> list[Tool]:
              object_schema({"path": path, "start_line": {"type": "integer", "minimum": 1},
                             "max_chars": {"type": "integer", "description": "Default 8000, max 20000"}},
                            ["path"]), RISK_READ, read_text_file),
-        Tool("disk_usage", "Read free space, capacity, or the mounted filesystem backing a path with "
-             "scope='filesystem'. Use scope='folder' for sizes of a folder's immediate children.",
+        Tool("disk_usage", "Read free space, capacity, or the mounted filesystem (its device and type) backing a "
+             "path with scope='filesystem'. Use scope='folder' for sizes of a folder's immediate children.",
              object_schema({"path": path, "scope": {"type": "string", "enum": ["filesystem", "folder"]}},
                            ["path"]), RISK_READ, disk_usage),
         Tool("read_kde_setting", "Read one KDE configuration value. Copy the file, group, and key exactly, "

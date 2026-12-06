@@ -585,7 +585,8 @@ class ReadbackTests(unittest.TestCase):
         w = world("files.disk-location")
         inbox = {"path": "/fixture/Inbox", "scope": "filesystem"}
         self.assertEqual(w.call("disk_usage", inbox),
-                         "Filesystem /dev/vdb2 mounted at /fixture: 87.0 GiB available, 73.0 GiB used, 160.0 GiB total.")
+                         "Filesystem /dev/vdb2 (ext4) mounted at /fixture: 87.0 GiB available, 73.0 GiB used, "
+                         "160.0 GiB total.")
         self.assertEqual(w.verify("It is on /dev/vdb2, mounted at /fixture."), [])
         listed = [re.match(r"(\S+)  (.*?)  (\d+)G  \S+  transport: \S+  (?:mounted at (\S+))?", line).groups()
                   for line in w.call("list_drives", {}).splitlines()]
@@ -593,7 +594,7 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(sorted(mounted), ["/", "/fixture", "/media/SeedKey", "/media/Vault"])
         for mount, (device, size) in mounted.items():
             answer = w.call("disk_usage", {"path": mount, "scope": "filesystem"})
-            self.assertTrue(answer.startswith(f"Filesystem {device} mounted at {mount}: "), answer)
+            self.assertTrue(answer.startswith(f"Filesystem {device} (ext4) mounted at {mount}: "), answer)
             self.assertTrue(answer.endswith(f" used, {size}.0 GiB total."), answer)
         # A disk is as large as its partitions together, so no partition is listed twice over.
         for disk in ("/dev/vda", "/dev/vdb", "/dev/sdb", "/dev/sdc", "/dev/mmcblk0"):
@@ -604,11 +605,11 @@ class ReadbackTests(unittest.TestCase):
                      "^df: /fixture/Nowhere: No such file or directory$")
         self.refused(w, "disk_usage", {"path": "/media/Courier", "scope": "filesystem"}, "^df: /media/Courier: No such file")
         w.call("drive_action", {"drive": "Courier", "action": "mount"})
-        self.assertIn("Filesystem /dev/sdb1 mounted at /media/Courier: 52.0 GiB available",
+        self.assertIn("Filesystem /dev/sdb1 (ext4) mounted at /media/Courier: 52.0 GiB available",
                       w.call("disk_usage", {"path": "/media/Courier", "scope": "filesystem"}))
         w = world("system.drive-free")
         vault = w.call("disk_usage", {"path": "/media/Vault", "scope": "filesystem"})
-        self.assertEqual(vault, "Filesystem /dev/vdb4 mounted at /media/Vault: 273.0 GiB available, 67.0 GiB used, "
+        self.assertEqual(vault, "Filesystem /dev/vdb4 (ext4) mounted at /media/Vault: 273.0 GiB available, 67.0 GiB used, "
                                 "340.0 GiB total.")
         for answer, accepted in (("273.0 GiB are free.", True), ("About 273 GiB.", True), ("It is 273.", True),
                                  ("273.5 GiB", False), ("2730 GiB", False), ("67.0 GiB", False)):

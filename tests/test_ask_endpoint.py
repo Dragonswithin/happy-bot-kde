@@ -1344,7 +1344,10 @@ class ObserveToolTests(unittest.TestCase):
             self.assertTrue(lines[0].endswith("(whole folder)"), lines)
             self.assertTrue(lines[1].endswith("/sub"), lines)
             filesystem = observe.disk_usage({"path": str(root / "notes.txt"), "scope": "filesystem"})
-            self.assertRegex(filesystem, r"^Filesystem .+ mounted at .+: .+ available, .+ used, .+ total\.$")
+            self.assertRegex(filesystem, r"^Filesystem .+ \(\S+\) mounted at .+: .+ available, .+ used, .+ total\.$")
+            tools = {tool.name: tool for tool in observe.observe_tools()}
+            self.assertIn("device and type", tools["disk_usage"].description)
+            self.assertIn("clipboard_history", tools["clipboard_text"].description)
             with self.assertRaisesRegex(ToolFailure, "not a folder"):
                 observe.disk_usage({"path": str(root / "notes.txt")})
 

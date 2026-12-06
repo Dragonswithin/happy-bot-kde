@@ -254,8 +254,8 @@ def disk_usage_tool(world, n, a):
             # The partition mounted nearest above the path holds it; "/" is above everything.
             mount = max((point for point in mounted if (path + "/").startswith(point.rstrip("/") + "/")), key=len)
             partition, size, used = mounted[mount]
-            row = f"{partition} {size} {used} {size - used} {round(100 * used / size)}% {mount}"
-            listing = "Filesystem 1-blocks Used Available Capacity Mounted on\n" + row + "\n"
+            row = f"{partition} ext4 {size} {used} {size - used} {round(100 * used / size)}% {mount}"
+            listing = "Filesystem Type 1-blocks Used Available Capacity Mounted on\n" + row + "\n"
         else:
             folders = [child for name in world.directory_entries(path)
                        if world.is_directory(child := posixpath.join(path, name)) and child not in mounted]
