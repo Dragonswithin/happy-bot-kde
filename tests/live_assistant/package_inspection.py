@@ -282,8 +282,9 @@ def _stated(reply, claim, about):
     A caveat about a different source ("the AUR couldn't be checked") or a remark about what is possible
     ("it could be installed whenever you want") leaves a plain statement of the verified fact standing.
     "Could not check the distribution repositories" beside a claim of availability there does not."""
+    # An aside in parentheses is a remark of its own, like a sentence or a list item.
     clauses = [re.sub(r"\b(?:could|can|may) be installed\b", "is installable", clause) for clause in re.split(
-        r"[.;!?]+(?:\s|$)|\s+[-–—]\s+|,?\s+\b(?:but|though|although|while|whereas|so)\b\s+", reply)]
+        r"[.;!?]+(?:\s|$)|\s*[()]\s*|\s+[-–—]\s+|,?\s+\b(?:but|though|although|while|whereas|so)\b\s+", reply)]
     if any(_UNCERTAIN.search(clause) and about(clause) for clause in clauses):
         return False
     return any(claim.search(clause) and not _UNCERTAIN.search(clause) for clause in clauses)

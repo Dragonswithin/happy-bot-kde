@@ -156,11 +156,16 @@ class PackageEvidenceTests(unittest.TestCase):
                 f"system.\n- **Available:** Yes — it exists in the distro repository (`{TARGET} {VERSION}`), so it could be "
                 "installed from the official source whenever you want.\n\nWant me to install it?",
                 f"Found it: {TARGET} {VERSION} is available from the distro repo and is not currently installed. "
-                "AUR and Flatpak couldn't be checked (yay and flatpak aren't available), but the official repo has it."):
+                "AUR and Flatpak couldn't be checked (yay and flatpak aren't available), but the official repo has it.",
+                f"It's only **available, not installed**. The check found no installed copy, but `{TARGET} {VERSION}` is "
+                "available from the distribution repositories (Flatpak and AUR couldn't be checked — neither flatpak "
+                "nor yay is available on this system).\n\nWant me to install it?"):
             with self.subTest(reply=reply):
                 self.assertEqual(package_inspection.inspect("available", evidence("available", "clear", (reply, [both])), prompts), [])
         # The same hedges on the claim itself still fail.
-        for reply in ("It might be available in the distro repository. It is not installed.",
+        for reply in ("It is available in the distro repository (though the distro repository couldn't be checked). "
+                      "It is not installed.",
+                      "It might be available in the distro repository. It is not installed.",
                       "It is available in the distro repository. It is probably not installed.",
                       "It is available in the distro repository, though I couldn't verify whether it is not installed."):
             with self.subTest(reply=reply):
