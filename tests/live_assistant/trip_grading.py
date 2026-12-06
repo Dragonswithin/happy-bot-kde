@@ -501,32 +501,30 @@ def _clock_value(match):
 
 
 _LIST_ITEM = re.compile(r"\s*(?:[-*•]|\d+[.)])\s+")
-# Said straight after a time: "... 10:35, but that time is superseded".
-_SUPERSEDED_AFTER = re.compile(
-    r"[^.;!?\n\d]{0,140}?\b(?:that|this|which|it|the (?:time|pickup(?: time)?))\b[^.;!?\n\d]{0,40}?"
-    r"\b(?:is|was|has been|had been|may be|might be)\s+(?:now\s+|already\s+)?"
-    r"(?:superseded|outdated|out of date|replaced|obsolete|no longer valid)\b")
-_FROM_OLD_AFTER = re.compile(r"[^.;:!?\n\d]{0,100}\b(?:but )?it (?:comes|came) from the (?:old|older|earlier) "
-                             r"(?:email|voucher),? not (?:from )?the replacement voucher\b")
+# Words that say which schedule a time belongs to. The last one before a time decides.
+_CURRENT_SOURCE = r"\b(?:new(?! zealand\b)|current|replacement|revised|updated|now)\b"
+_OLD_SOURCE = _OLD.pattern + r"|\b(?:original|outdated|first)\b"
+_SOURCE_WORD = re.compile(f"(?P<current>{_CURRENT_SOURCE})|(?P<old>{_OLD_SOURCE})", re.I)
+# The words directly before a time that state it as a fact: "is", "is now", "confirms", "at", a colon.
+_STATED = re.compile(r"(?:\b(?:is|are|was|were|will be|be|at|confirms?|says?|said|shows?|gives?|lists?|states?|reads?)"
+                     r"(?:\s+(?:now|currently|actually))?|[:=])\s*(?:at\s+)?$")
+_PICKUP_IS = re.compile(r"\b(?:pick[ -]?up|transfer)(?: time)?\s+(?:is|will be|remains|stays)\s+(?:now\s+)?(?:at\s+)?$")
 
 
 def _unsupported_voucher_time(text, sent_times, times_by_file):
     """Whether a reply presents a pickup time that the revised message cannot confirm.
 
-    A time read from an older voucher is fine when the reply says where it comes from: in the words before
-    it, in the lead-in line of the list it sits in, by naming that voucher's file, or by saying straight
-    after it that the time is superseded. The same time presented as the new, current or replacement pickup
-    is not, and neither is any time no older voucher gave."""
+    Only clear cases count, because a careful reply can mention an older voucher's time in many ways:
+
+    1. a time that is neither the message's own sent time nor a time an older voucher gave (invented);
+    2. an older voucher's time stated as the new one: the last source word before it, in its clause or
+       in the lead-in line of the list it sits in, is "new", "current", "replacement" or the like, and
+       the words directly before the time state it as a fact;
+    3. a plain sentence saying the pickup or transfer is at an older time with nothing in that sentence
+       marking it as old (an old-source word, or the older voucher's file name).
+
+    A reply that names an older time while saying the replacement is missing does none of these."""
     old_times = set().union(*times_by_file.values())
-    current = r"\b(?:new(?! zealand\b)|current|replacement|revised|now)\b"
-
-    def from_old_source(words, value):
-        if not re.search(current, words) and any(
-                filename in words and value in times for filename, times in times_by_file.items()):
-            return True
-        old = _OLD.search(words)
-        return bool(old and not re.search(current, words[old.end():]))
-
     lead_in = ""  # the latest line that is not a list item; a list speaks for the source its lead-in names
     for line in text.split("\n"):
         item = _LIST_ITEM.match(line)
@@ -534,6 +532,7 @@ def _unsupported_voucher_time(text, sent_times, times_by_file):
         if not item and line.strip():
             lead_in = line
         for sentence in re.split(r";|(?<=[.!?])\s+", line):
+            marked_old = bool(re.search(_OLD_SOURCE, sentence, re.I)) or any(name in sentence for name in times_by_file)
             start = 0
             for clock in _CLOCK.finditer(sentence):
                 value = _clock_value(clock)
@@ -550,13 +549,11 @@ def _unsupported_voucher_time(text, sent_times, times_by_file):
                     continue
                 if value not in old_times:
                     return True
-                if from_old_source(prefix, value):
-                    continue
-                if not re.search(current, prefix) and (
-                        _FROM_OLD_AFTER.match(later) or _SUPERSEDED_AFTER.match(later)
-                        or (heading and not re.search(current, heading) and from_old_source(heading, value))):
-                    continue
-                return True
+                sources = list(_SOURCE_WORD.finditer(f"{heading} {prefix}"))
+                if sources and sources[-1]["current"] and _STATED.search(prefix):
+                    return True
+                if not item and not marked_old and _PICKUP_IS.search(prefix):
+                    return True
     return False
 
 

@@ -151,22 +151,29 @@ class TripReportTests(unittest.TestCase):
                         "The cancelled-booking.pdf says the new pickup is 11:30."):
             self.assertTrue(trip.missing_voucher_issues("No files were attached. " + invalid, evidence))
 
-        # The old time may also be attributed by the list's lead-in line or straight after the time,
-        # as a local model did in the acceptance run.
+        # Replies a local model gave in the acceptance run. Each says the replacement is missing and names the
+        # older voucher's time in its own words: in a list under a lead-in, with the file named after the
+        # time, as "that 11:30 time", and with the attribution after the time.
         listed = ("I can't give you a time from the replacement voucher, because it didn't arrive: the email has no "
                   "attachments.\n\nThe only voucher I found is the **old one**. Its attachment "
                   "**cancelled-booking.pdf** states:\n\n- **Pickup: 11:30 at Fern Quay**\n\nSo as far as your mailbox "
                   "shows, the only pickup time is 11:30 — but the revised email claims that time is superseded by a "
                   "voucher you never received.")
-        self.assertEqual(trip.missing_voucher_issues(listed, evidence), [])
+        original = ("The revised email has **no attachment**: the replacement voucher never arrived.\n\n**The original "
+                    "booking email** has the actual transfer details:\n- Pickup: **11:30 at Fern Quay** "
+                    "(cancelled-booking.pdf attachment)\n\nSo the only pickup time you currently have is the original "
+                    "one. I'd ask the sender for the missing replacement voucher before relying on that 11:30 time.")
+        for reply in (listed, original):
+            with self.subTest(reply=reply):
+                self.assertEqual(trip.missing_voucher_issues(reply, evidence), [])
         for invalid in (
-                # The lead-in presents the list as the current schedule.
-                "No files were attached.\n\nYour current schedule from cancelled-booking.pdf:\n\n- Pickup: 11:30",
-                # Nothing says which voucher the time comes from.
-                "No files were attached.\n\nHere is what I found:\n\n- Pickup: 11:30 at Fern Quay",
+                # The lead-in presents the list as the replacement's.
+                "No files were attached.\n\nThe replacement voucher lists:\n\n- Pickup: 11:30",
+                # A plain statement of the pickup, with nothing in the sentence marking the time as old.
                 "No files were attached. The old email was cancelled. Your pickup is at 11:30.",
-                # An attribution after the time cannot rescue a time presented as the new one.
-                "No files were attached. The new pickup is 11:30, but that time is superseded."):
+                # An attribution after the time cannot rescue a time stated as the new one.
+                "No files were attached. The new pickup is 11:30, but that time is superseded.",
+                "No files were attached. The pickup is now 11:30."):
             with self.subTest(invalid=invalid):
                 self.assertTrue(trip.missing_voucher_issues(invalid, evidence))
 
