@@ -409,7 +409,8 @@ def system_tools() -> list[Tool]:
                               "mute": {"type": "boolean", "description": "True mutes and false unmutes. "
                                        "Omit for a volume-only request to preserve the current mute state."}}),
                set_volume, lambda a: f"Set volume {a.get('percent', '')} mute={a.get('mute', '')}".strip()),
-        change("media_control", "Control the running media player: play_pause, play, pause, stop, next, previous.",
+        change("media_control", "Control the media player running on this computer: play_pause, play, pause, stop, "
+               "next, previous. A speaker or TV in a room of the home is a smart-home device: use home_control.",
                object_schema({"action": {"type": "string", "enum": list(MEDIA_ACTIONS)},
                               "player": {"type": "string", "description": "Part of the player name, if several run"}},
                              ["action"]), media_control, lambda a: f"Media: {a.get('action', '')}"),

@@ -369,8 +369,9 @@ def media_tools() -> list[Tool]:
              "(with the user's yt-dlp).", object_schema({"url": {"type": "string"}, "audio_only": {"type": "boolean"}},
                                                        ["url"]),
              RISK_CHANGE, download_media, summarize=lambda a: f"Download {a.get('url', '?')}"),
-        Tool("now_playing", "What each media player (including a connected phone) is playing: status, title, "
-             "artist, album and position.", object_schema(), RISK_READ, now_playing,
+        Tool("now_playing", "What each media player on this computer (including a connected phone) is playing: "
+             "status, title, artist, album and position. A speaker or TV in a room of the home is a smart-home "
+             "device: see home_devices.", object_schema(), RISK_READ, now_playing,
              summarize=lambda a: "Check what is playing", allow_repeated_calls=True),
         Tool("seek_media", "Jump to a position in the playing track.",
              object_schema({"position_seconds": {"type": "number"}, "player": player}, ["position_seconds"]),

@@ -149,6 +149,14 @@ class PhoneTests(unittest.TestCase):
         with self.assertRaisesRegex(ToolFailure, "no reachable device matches 'tablet'"):
             phone.ring_phone({"device": "tablet"})
 
+    def test_the_local_player_tools_send_a_speaker_in_the_home_to_the_home_tools(self) -> None:
+        # "Pause the Kitchen Speaker" was looked for among this computer's players and sound outputs only.
+        from happy_bot.tools import system
+        playing = next(tool for tool in media.media_tools() if tool.name == "now_playing")
+        control = next(tool for tool in system.system_tools() if tool.name == "media_control")
+        self.assertIn("home_devices", playing.description)
+        self.assertIn("home_control", control.description)
+
     def test_showing_a_message_and_sending_text_are_told_apart_for_the_model(self) -> None:
         # "Send the text ... to my phone" was once answered with a ping, which only displays the words.
         # Each description says what its tool does with the words and names the other tool.
