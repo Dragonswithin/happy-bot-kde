@@ -9,18 +9,20 @@ tightened in one spot.
 
 ``classify_command`` returns ``(risk, reason)``: ``danger`` with the reason
 found (shown on the approval card); ``read`` for a command recognised as only
-reading (``_reads``), so a user who chose to approve every change
-(``approval_policy`` "changes") is still not asked about reads; and
-``change`` for everything else.
+reading, so a user who chose to approve every change (``approval_policy``
+"changes") is still not asked about reads; and ``change`` for everything
+else. Which command lines only read is decided in ``shell_reads.py``
+(``reads``), by its own reading of the line; this module decides ``danger``.
 
 How it looks at a command:
 
 - The line is split into simple commands at ``;``, ``&&``, ``||``, ``|``,
-  ``&`` and newlines, honouring quotes. Leading variable assignments and
-  wrappers (``env``, ``nice``, ``nohup``, ``time``, ``timeout``, ...) are
-  skipped to find the real program. The brackets of a subshell or group around
-  a command are dropped first (``_ungrouped``); escaped ones, such as
-  ``find``'s ``\\( … \\)``, are arguments and stay.
+  ``&`` and newlines, honouring quotes; a line continued with a backslash
+  is one line. Leading variable assignments and wrappers (``env``, ``nice``,
+  ``nohup``, ``time``, ``timeout``, ...) are skipped to find the real
+  program. The brackets of a subshell or group around a command are dropped
+  first (``_ungrouped``); escaped ones, such as ``find``'s ``\\( … \\)``,
+  are arguments and stay.
 - Each program is checked against the lists below; some need a matching
   argument (``git clean``, ``pacman -R``, ``find -delete``). Installing or
   upgrading system software (``pacman -S``, ``yay -S``, ``apt install``,
@@ -28,9 +30,15 @@ How it looks at a command:
   and counts too; searching and querying (``pacman -Ss``, ``-Q``, ``shelly
   search``) do not.
 - Commands passed as strings (``sh -c``, ``bash -c``, ``xargs``, ``eval``,
-  command substitution) are classified recursively.
+  command substitution, the command after sed's ``e``) are classified
+  recursively.
 - Inline interpreter code (``python -c``, ``perl -e``, ``node -e``) cannot be
   parsed, so it is searched for words that delete or run other programs.
+- A redirection is read from words split at blanks. In a line with a command
+  substitution that takes the closing bracket for part of the file name
+  (``2>/dev/null)``), so there a finding counts only if it is still made
+  when each substitution is read apart from the command around it
+  (``_really_redirects``).
 - A ``>`` redirection onto a file that already exists overwrites it and
   counts as deletion; ``>>`` appends and does not.
 - Quitting, killing or starting the desktop itself (``plasmashell``, KWin,
@@ -54,6 +62,9 @@ from __future__ import annotations
 import os
 import re
 import shlex
+
+from .shell_read_scripts import sed_runs
+from .shell_reads import reads, substitution_end
 
 DANGER = "danger"
 CHANGE = "change"
@@ -106,6 +117,7 @@ _SHELL_FROM_DOWNLOAD = re.compile(
 _URL_HOST = re.compile(r"https?://([^/\s\"']+)")
 _SEPARATORS = re.compile(r"(\|\||&&|;|\||&|\n)")
 _SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+_SUBSTITUTED = "\x1a"  # stands where a command substitution was taken out of a line (``_apart``)
 
 
 def _split_commands(line: str) -> list[str]:
@@ -116,7 +128,9 @@ def _split_commands(line: str) -> list[str]:
     index = 0
     while index < len(line):
         char = line[index]
-        if quote:
+        if char == "\\" and quote != "'" and line[index + 1:index + 2] == "\n":
+            index += 1  # a backslash before a new line joins the two lines
+        elif quote:
             current.append(char)
             if char == "\\" and quote == '"' and index + 1 < len(line):
                 index += 1
@@ -164,14 +178,63 @@ def _check_redirections(tokens: list[str], cwd: str) -> str:
     return ""
 
 
-def _classify_simple(command: str, cwd: str, depth: int) -> str:
-    """Return a reason if this single command is dangerous, else ''."""
+def _apart(line: str, depth: int = 0) -> list[str]:
+    """The line with the text of every command substitution taken out of it, then each such text, likewise
+    without the substitutions inside it. Quotes are honoured: "$(" inside single quotes is only text."""
+    outer: list[str] = []
+    texts: list[str] = []
+    quote, index, unclosed = "", 0, 0
+    while index < len(line):
+        char = line[index]
+        start = end = -1
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif char == "\\":
+            outer.append(line[index:index + 2])
+            index += 2
+            continue
+        elif char in "'\"":
+            quote = "" if quote == char else quote or char
+        elif char == "`":
+            start, end = index + 1, line.find("`", index + 1)
+        elif line.startswith("$(", index) and unclosed < 20:  # one that never closes is looked for to the end
+            start, end = index + 2, substitution_end(line, index + 2)
+            unclosed += end < 0
+        if end >= start >= 0 and depth < 8:
+            texts += _apart(line[start:end], depth + 1)
+            outer.append(_SUBSTITUTED)
+            index = end + 1
+        else:
+            outer.append(char)
+            index += 1
+    return ["".join(outer)] + texts
+
+
+def _really_redirects(line: str, cwd: str) -> bool:
+    """Whether a redirection in the line still overwrites a file or writes to a system path when each command
+    substitution is read apart from the command around it (``_apart``).
+
+    ``_check_redirections`` reads words split at blanks, so in ``ls $(command -v x 2>/dev/null)`` it takes the
+    bracket that closes the substitution for the end of the file name and reports ``/dev/null)``. A report
+    from a line with a substitution therefore counts only if this second reading finds one too."""
+    for text in _apart(line):
+        for command in _split_commands(text):
+            try:
+                if _check_redirections(shlex.split(_ungrouped(command), posix=True), cwd):
+                    return True
+            except ValueError:
+                return True  # not readable this way: the first reading stands
+    return False
+
+
+def _classify_simple(command: str, cwd: str, depth: int, line: str = "") -> str:
+    """Return a reason if this single command is dangerous, else ''. ``line`` is the whole line it is part of."""
     try:
         tokens = shlex.split(command, posix=True)
     except ValueError:
         return "could not be read reliably (unbalanced quotes)"
     reason = _check_redirections(tokens, cwd)
-    if reason:
+    if reason and not (("$(" in line or "`" in line) and not _really_redirects(line, cwd)):
         return reason
     while tokens:
         head = tokens[0]
@@ -300,6 +363,12 @@ def _classify_simple(command: str, cwd: str, depth: int) -> str:
             if len(targets) == 2 and os.path.isfile(destination) and not any(a in ("-n", "--no-clobber", "-i", "-b") for a in arguments):
                 return f"overwrites the existing file {targets[-1]}"
         return ""
+    if program == "sed" and depth < 4:
+        # sed's "e" runs a command: one written in the script is classified like any command passed as a string.
+        for inner in sed_runs(arguments):
+            reason = _classify_line(inner, cwd, depth + 1)
+            if reason:
+                return reason
     if program in ("tee", "sed", "chmod", "chown", "touch", "mkdir", "kwriteconfig6"):
         if program == "sed" and not any(a == "-i" or a.startswith("-i") or a == "--in-place" for a in arguments):
             return ""
@@ -357,7 +426,7 @@ def _classify_line(line: str, cwd: str, depth: int) -> str:
             if reason:
                 return reason
     for command in _split_commands(line):
-        reason = _classify_simple(_ungrouped(command), cwd, depth)
+        reason = _classify_simple(_ungrouped(command), cwd, depth, line)
         if reason:
             return reason
     return ""
@@ -464,86 +533,6 @@ def raises_privileges(command: str) -> bool:
 
 
 READ = "read"
-# Programs that only read, whatever their arguments (``_reads``). Anything else is a change unless a rule in
-# ``_READ_WHEN`` says these arguments only read.
-_READ_PROGRAMS = frozenset({
-    "cat", "tac", "nl", "ls", "dir", "tree", "grep", "egrep", "fgrep", "rg", "ag", "head", "tail", "wc", "cut", "tr",
-    "uniq", "column", "fold", "rev", "strings", "od", "xxd", "hexdump", "echo", "printf", "true", "false", "test", "[",
-    "pwd", "id", "whoami", "groups", "uname", "uptime", "hostname", "date", "cal", "df", "du", "free", "ps", "pgrep",
-    "pidof", "top", "seq", "sleep", "file", "stat", "which", "whereis", "type", "realpath", "readlink", "basename",
-    "dirname", "printenv", "locale", "getent", "lsblk", "lscpu", "lsusb", "lspci", "lsmod", "lsof", "findmnt", "blkid",
-    "diff", "cmp", "comm", "md5sum", "sha1sum", "sha256sum", "sha512sum", "b2sum", "cksum", "jq", "yq", "less",
-    "more", "journalctl", "dmesg", "xdg-user-dir", "kreadconfig5", "kreadconfig6", "kscreen-doctor", "lsattr",
-    "sensors", "nproc", "arch", "vulkaninfo", "glxinfo", "clinfo", "fc-list", "fc-match",
-})
-_FIND_WRITES = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
-_SYSTEMCTL_READS = {"status", "show", "cat", "is-active", "is-enabled", "is-failed", "is-system-running",
-                    "list-units", "list-unit-files", "list-timers", "list-sockets", "list-dependencies", "list-jobs",
-                    "get-default", "show-environment"}
-_GIT_READS = {"status", "log", "diff", "show", "blame", "ls-files", "ls-tree", "rev-parse", "describe", "shortlog",
-              "grep", "cat-file", "reflog"}
-_READ_WHEN = {
-    "find": lambda args: not _FIND_WRITES & set(args),
-    "sed": lambda args: not any(a.startswith(("-i", "--in-place")) for a in args)
-                        and not any(re.search(r"(^|[;}\s])[wWe]\s", a) for a in args if not a.startswith("-")),
-    "sort": lambda args: not any(a.startswith(("-o", "--output")) for a in args),
-    "awk": lambda args: not any(re.search(r">|\|\s*\"|system\s*\(", a) for a in args),
-    "systemctl": lambda args: bool(set(a for a in args if not a.startswith("-")) & _SYSTEMCTL_READS)
-                              and next((a for a in args if not a.startswith("-")), "") in _SYSTEMCTL_READS,
-    "git": lambda args: next((a for a in args if not a.startswith("-")), "") in _GIT_READS
-                        or args[:1] in (["branch"], ["remote"]) and len(args) <= 2 and all(a.startswith("-") for a in args[1:]),
-    # Listing the bus, a service's objects or an object's methods reads; calling a method may change anything.
-    "qdbus": lambda args: len([a for a in args if not a.startswith("-")]) <= 2,
-    "qdbus6": lambda args: len([a for a in args if not a.startswith("-")]) <= 2,
-    "busctl": lambda args: next((a for a in args if not a.startswith("-")), "") in ("list", "status", "tree", "introspect"),
-    "nmcli": lambda args: any(a in ("show", "list", "status") for a in args) or args[:1] in (["general"], ["-t"]),
-    "ip": lambda args: any(a in ("show", "list") for a in args) or len([a for a in args if not a.startswith("-")]) <= 1,
-    "pactl": lambda args: next((a for a in args if not a.startswith("-")), "").startswith(("list", "info", "get-", "stat")),
-    "wpctl": lambda args: next((a for a in args if not a.startswith("-")), "") in ("status", "get-volume", "inspect"),
-    "loginctl": lambda args: next((a for a in args if not a.startswith("-")), "").startswith(("show", "list", "session-status", "user-status")),
-    "hostnamectl": lambda args: next((a for a in args if not a.startswith("-")), "status") == "status",
-    "timedatectl": lambda args: next((a for a in args if not a.startswith("-")), "status") in ("status", "show", "list-timezones"),
-    "pacman": lambda args: bool(args) and all(re.match(r"^-[QF]|^-S[A-Za-z]*[sicpgl]", a) or not a.startswith("-") for a in args)
-                           and any(re.match(r"^-[QF]|^-S[A-Za-z]*[sicpgl]", a) for a in args),
-    "flatpak": lambda args: next((a for a in args if not a.startswith("-")), "") in ("list", "info", "search", "remotes"),
-}
-# Redirections that write nothing: discarding output, or joining stderr to stdout.
-_HARMLESS_REDIRECT = re.compile(r"(?:^|\s)(?:\d*|&)>>?\s*/dev/null\b|(?:^|\s)\d*>&\d\b")
-
-
-def _reads(command: str, depth: int = 0) -> bool:
-    """Whether every part of the command line only reads (redirections to /dev/null and ``2>&1`` allowed)."""
-    if depth > 3:
-        return False
-    for match in _SUBSTITUTION.finditer(command):
-        inner = match.group(1) or match.group(2) or ""
-        if inner.strip() and not _reads(inner, depth + 1):
-            return False
-    parts = [_ungrouped(part) for part in _split_commands(command)]
-    if not any(parts):
-        return False
-    for part in parts:
-        if not part:
-            continue
-        cleaned = _HARMLESS_REDIRECT.sub(" ", part)
-        if re.search(r"(?<![<>=!])>|<\(", cleaned):
-            return False  # writes a file, or runs a process substitution
-        try:
-            words = shlex.split(cleaned, posix=True)
-        except ValueError:
-            return False
-        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
-            return False  # setting a variable before a command: treat as running something unknown
-        words = [word for word in words if not re.match(r"^\d*<", word)]
-        if not words:
-            return False
-        program, args = os.path.basename(words[0]), words[1:]
-        if program in _READ_PROGRAMS:
-            continue
-        rule = _READ_WHEN.get(program)
-        if rule is None or not rule(args):
-            return False
-    return True
 
 
 def classify_command(command: str, cwd: str | None = None) -> tuple[str, str]:
@@ -551,4 +540,4 @@ def classify_command(command: str, cwd: str | None = None) -> tuple[str, str]:
     reason = _classify_line(command, cwd or os.path.expanduser("~"), 0)
     if reason:
         return DANGER, reason
-    return (READ, "") if _reads(command) else (CHANGE, "")
+    return (READ, "") if reads(command) else (CHANGE, "")

@@ -289,7 +289,13 @@ or make an OS-level change; a shell command recognised as only reading (`grep`,
 status`, `kreadconfig6`, output sent to `/dev/null`) is `read`, so even the
 "changes" policy does not ask about it (2026-11-29, the maintainer, after a
 panel move asked about eleven reads; an uncommitted rule that sent every
-unrecognised shell command to `danger` was replaced). An uncertain D-Bus
+unrecognised shell command to `danger` was replaced). That recognition is an
+allowlist (`shell_reads.py`): a program none of whose options writes or starts
+anything, or the reading forms of one that has such options, on a line whose
+shell syntax it can follow. An option, a `sed` or `awk` script or a shell
+construct it does not know makes the command a `change` (2026-12-06, after
+`sed -n '1e date'`, `git diff --output=FILE`, `sort --compress-program=sh` and
+others that write a file or start a program were found among the reads). An uncertain D-Bus
 method needs one-time approval. Every model call to a writable MCP server needs the same approval.
 Instant search requires an explicitly read-only search tool. Background and
 external callers decline actions that need a decision they cannot collect.
@@ -360,6 +366,8 @@ src/happy_bot/
     glib_loop.py        the one GLib main loop the DBus features share
     permissions.py      approval policy, the gate, pending approvals, action log
     shell_risk.py       decides whether a shell command is a danger action
+    shell_reads.py      tells which shell commands only read; the programs'
+                        reading forms are in shell_read_*.py
     model_discovery.py  finds model services running on this computer
     providers/          base contract, openai_compatible
     tools/              registry, catalog, observe, windows, gui, apps,

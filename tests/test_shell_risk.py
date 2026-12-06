@@ -4,6 +4,12 @@ The classifier decides which commands wait for the user's approval, so the
 cases here are the specification: every dangerous form listed must be caught
 and every ordinary command listed must run freely. Add a case here before
 changing a pattern.
+
+The same holds for the ``read`` verdict, which lets a command run unasked
+even for a user who approves every change: ``NOT_READS`` lists commands that
+must never get it, ``READS`` and ``STILL_READS`` commands that must. The rule
+itself is ``happy_bot.shell_reads``; ``tests/test_shell_reads.py`` holds its
+finer cases.
 """
 
 from __future__ import annotations
@@ -82,6 +88,60 @@ SAFE = [
     "kquitapp6 dolphin", "kstart6 dolphin", "ps aux | grep plasmashell", "pkill -f dolphin",
 ]
 
+# Commands that write a file, change a setting or start a program, yet were classed "read" before 2026-12-06,
+# so that a user who approves every change was not asked about them.
+NOT_READS = [
+    # reported by the maintainer
+    "sed -n '1e date' notes.txt", "sed 's/a/b/e' f", "sort --compress-program=sh f", "rg --pre sh pattern",
+    "kscreen-doctor output.HDMI-A-1.disable", "nmcli -t connection delete Home", "git diff --output=/tmp/x",
+    "pacman -Sc", "date -s tomorrow", "file -C -m magic", "uniq a b", "xxd a b", "tree -o x", "yq -i .a=1 f.yml",
+    # suspected by the maintainer, confirmed in each program's manual
+    "journalctl --vacuum-time=1s", "journalctl --rotate", "journalctl --flush", "awk -i inplace '{print}' f",
+    "awk -f prog f", """awk '"date" | getline x; {print x}' f""", "git reflog expire --expire=now --all",
+    "git reflog delete HEAD@{1}", "git grep -Oless pattern", "git grep --open-files-in-pager pattern",
+    "git -c diff.external=sh diff", "git -c core.pager=sh log", "git branch --unset-upstream", "less -o out file",
+    "vulkaninfo --html", "ag --pager sh pattern", "hostname newname", "dmesg -C", "xxd -r a b", "printf -v PATH /tmp; ls",
+    "ip -batch file", "nmcli general hostname newname",
+    # found while going through every recognised program's manual
+    "./cat notes.txt", "/tmp/bin/ls", "$HOME/bin/ls", "ls <> out.txt", "echo ${PATH:=/tmp}",
+    "git log --output=out.txt", "git shortlog --output=out.txt HEAD", "git blame --output=out.txt f",
+    "git cat-file --textconv HEAD:f", "git status --help", "sed --expression='w out.txt' f", "sed -n '1W out.txt' f",
+    "sed -n 's/a/b/gw out.txt' f", "sed -n -f script.sed f", "awk -o 'BEGIN{}'", "awk -l readfile 'BEGIN{}'",
+    """awk 'BEGIN { f = "system"; @f("date") }'""", """awk '{ print |& "sh" }' f""", "busctl --address=unixexec:path=/tmp/x list",
+    "busctl --host=h list", "qdbus6 --bus unixexec:path=/tmp/x", "systemctl --host=h status x",
+    "timedatectl status set-ntp true", "pactl -n list set-sink-mute 0 1", "nmcli -t radio wifi off",
+    "nmcli general logging level DEBUG", "nmcli general reload", "nmcli -t device disconnect wlan0", "ip -b file",
+    "pacman -Fy", "pacman -Syi vlc", "kscreen-doctor --dpms off", "kscreen-doctor -o output.1.disable",
+    "journalctl --cursor-file=out.txt", "journalctl --vacuum-size=1M", "dmesg -c", "dmesg -n 1", "hostname -F file",
+    "date 010112002030", "blkid -g", "sensors -s", "vulkaninfo --json", "vulkaninfo -o out.txt", "tree -R -L 1",
+    "yq -s .a f.yml", "rg --hostname-bin sh pattern", "less -O out file", "less '+!date' file", "less -k keys file",
+    "sort --compress-program sh f", "xxd a -u", "xdg-user-dir 'A_DIR:-}; date; echo ${B'", "uniq *.txt", "sort *.txt",
+    'echo "names.txt -o out.txt"; sort $_', "sort $nothing-o out.txt f", "uniq f }", "cat < /dev/tcp/example.org/80",
+]
+# Commands that only read, yet were classed "change", so that the same user was asked for nothing.
+READS = ["command -v ls", "cd /tmp && ls", "tar -tf a.tar", "wl-paste", "xclip -o", "LC_ALL=C ls", "pacman -Qu --dbonly"]
+# The ordinary reading forms of the programs that were recognised before the rule was tightened: still unasked.
+STILL_READS = [
+    "journalctl -u x", "journalctl -b -1 -p err --no-pager", "journalctl --user -u x -n 50 --since '1 hour ago'",
+    "git log", "git log --oneline -5", "git log --pretty=format:%h --since=yesterday -- src", "git diff --stat HEAD~1",
+    "git show HEAD:file", "git status -sb", "git blame -L 1,5 file", "git grep -n pattern", "git reflog",
+    "git rev-parse --abbrev-ref HEAD", "git -C /tmp/repo log --oneline @{upstream}..HEAD", "git ls-files", "git branch -a",
+    "sed -n 5p f", "sed -n '1,10p' f", "sed 's/a/b/g' f", "sed -e 's/a/b/' -e '/c/d' f", r"sed ':a;N;$!ba;s/\n/,/g' f",
+    "awk '{print $1}' f", "awk -F: '{print $1}' /etc/passwd", "awk 'NR==2 {print $3}' f", "awk '/foo|bar/ {print}' f",
+    "awk '{s+=$1} END {print s/NR}' f", "rg pattern", "rg -n -i pattern src", "rg --files -g '*.py'",
+    "kscreen-doctor -o", "kscreen-doctor -j", "nmcli -t device status", "nmcli -t -f ACTIVE,SSID connection show --active",
+    "nmcli device wifi list", "nmcli general status", "nmcli", "ip a", "ip -4 addr show dev eth0", "ip route", "ip -br link",
+    "systemctl status x", "systemctl --user list-units --all", "systemctl is-active x", "systemctl --failed",
+    "find . -name '*.txt' -type f", "find /tmp -maxdepth 2 -newer f -size -10k -print", "sort -rn -k2 f", "sort -t: -k1,1 f",
+    "uniq -c", "ls | sort | uniq -c | sort -rn | head", "date", "date +%F", "date -d yesterday +%s", "hostname", "hostname -f",
+    "file notes.txt", "file -b --mime-type f", "dmesg | tail", "dmesg -T --level=err", "tree -L 2", "less file", "xxd f | head",
+    "xxd -l 16 f", "yq . f.yml", "busctl list", "qdbus6 org.kde.plasmashell /PlasmaShell", "pactl list short sinks",
+    "wpctl status", "loginctl list-sessions", "hostnamectl", "timedatectl", "flatpak list --app", "pacman -Qi vlc",
+    "pacman -Ss vlc", "pacman -F file", "printf '%s\n' a", "test -f x && cat x", "[ -d x ] || echo no", "blkid", "sensors",
+    "vulkaninfo --summary", "time ls", "timeout 5 ls", "(cd /tmp; ls)", "ls $HOME", 'cat "$HOME/notes.txt"',
+    'echo "$(date)"', "ls -la $(command -v ls)", "cat ${XDG_CONFIG_HOME:-$HOME/.config}/kdeglobals",
+]
+
 
 class ShellRiskTests(unittest.TestCase):
     def test_dangerous_commands_are_caught(self) -> None:
@@ -123,6 +183,41 @@ class ShellRiskTests(unittest.TestCase):
         for command in changes:
             with self.subTest(command=command):
                 self.assertEqual(classify_command(command)[0], "change")
+
+    def test_commands_that_change_something_are_never_reads(self) -> None:
+        for command in NOT_READS:
+            with self.subTest(command=command):
+                self.assertNotEqual(classify_command(command, "/nonexistent")[0], "read")
+
+    def test_commands_that_only_look_are_reads(self) -> None:
+        for command in READS + STILL_READS:
+            with self.subTest(command=command):
+                self.assertEqual(classify_command(command, "/nonexistent"), ("read", ""))
+
+    def test_a_substitution_bracket_and_a_continued_line_are_not_dangers(self) -> None:
+        # Both were refused before 2026-12-06: the first as writing to "/dev/null)", the bracket that closes
+        # the substitution taken into the file name; the second as unreadable, for its trailing backslash.
+        self.assertEqual(classify_command("ls -la $(command -v x 2>/dev/null) 2>/dev/null", "/nonexistent"), ("read", ""))
+        self.assertEqual(classify_command("ls $(ls /tmp 2>/dev/null | head -1) 2>/dev/null", "/nonexistent"), ("read", ""))
+        self.assertEqual(classify_command("cat notes.txt \\\n  | grep a \\\n  | wc -l", "/nonexistent"), ("read", ""))
+        self.assertEqual(classify_command("mkdir -p a \\\n  && touch a/b", "/nonexistent"), ("change", ""))
+        # The second reading withdraws only what the bracket caused.
+        for command in ("ls $(command -v x 2>/dev/null) > /etc/passwd", "echo $(echo x > /etc/passwd)",
+                        "echo $(echo $(date) > /etc/passwd)", "echo '$(' > /etc/passwd ')'", "rm -rf \\\n ~/x"):
+            with self.subTest(command=command):
+                self.assertEqual(classify_command(command, "/nonexistent")[0], "danger")
+        # A command that follows a continued line is part of the line: these two were "change" before, the
+        # command after the backslash never looked at.
+        self.assertIn("deletes files", classify_command("ls && \\\n  rm -rf x", "/nonexistent")[1])
+        self.assertIn("administrator", classify_command("mkdir a && \\\n  sudo reboot", "/nonexistent")[1])
+
+    def test_a_command_run_by_sed_is_classified_like_any_command_string(self) -> None:
+        self.assertIn("deletes files", classify_command("sed -n '1e rm -rf x' notes.txt")[1])
+        self.assertIn("deletes files", classify_command("sed -i -e '$e rm x' notes.txt")[1])
+        self.assertIn("administrator", classify_command("sed -n '/a/{e sudo reboot\n}' notes.txt")[1])
+        for command in ("sed -n '1e date' notes.txt", "sed 's/a/b/e' notes.txt", "sed -n 'e' notes.txt"):
+            with self.subTest(command=command):  # a harmless command, or one sed builds itself: asked, not refused
+                self.assertEqual(classify_command(command, "/nonexistent"), ("change", ""))
 
     def test_overwriting_depends_on_what_exists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
