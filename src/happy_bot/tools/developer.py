@@ -48,6 +48,10 @@ _UNIT = re.compile(r"^[A-Za-z0-9@:._-]{1,120}$")
 _PATCH_COMMAND = {"Staged": "`git diff --cached` for staged changes", "Unstaged": "`git diff` for unstaged changes"}
 
 
+# What journalctl prints when a filter or a unit has no entries.
+NO_ENTRIES = "-- No entries --"
+
+
 def read_journal(arguments: dict[str, Any]) -> str:
     command = ["journalctl", "--no-pager", "-o", "short-iso", "-n", str(min(int(arguments.get("lines") or 80), MAX_LINES))]
     since = str(arguments.get("since") or "").strip()
@@ -55,20 +59,34 @@ def read_journal(arguments: dict[str, Any]) -> str:
     if since and not re.fullmatch(r"[0-9: -]{4,19}|today|yesterday|-?\d+ ?(min|h|hours?|days?) ago", since):
         raise ToolFailure("'since' must be like 2026-11-23 14:00, today, yesterday or '2h ago'")
     unit = str(arguments.get("unit") or "").strip()
-    if unit:
-        if not _UNIT.match(unit):
-            raise ToolFailure("'unit' must be a unit name")
-        command += ["--user-unit" if arguments.get("user_unit") else "-u", unit]
+    if unit and not _UNIT.match(unit):
+        raise ToolFailure("'unit' must be a unit name")
+    filters = []
     priority = arguments.get("priority")
     if priority:
         if priority not in ("emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"):
             raise ToolFailure("'priority' must be err, warning, notice, info, ...")
-        command += ["-p", priority]
+        filters += ["-p", priority]
     grep = str(arguments.get("contains") or "").strip()
     if grep:
-        command += ["--grep", grep, "--case-sensitive=false"]
-    output = run_command(command, timeout=30)
-    text = (output["stdout"] or output["stderr"]).strip()
+        filters += ["--grep", grep, "--case-sensitive=false"]
+
+    def entries(scope: list[str]) -> str:
+        output = run_command(command + scope + filters, timeout=30)
+        return (output["stdout"] or output["stderr"]).strip()
+
+    if not unit:
+        return entries([]) or "No matching journal entries."
+    # A system service and one of the user's own are logged under different options, and a request seldom
+    # says which the service is. Unless the call does, the system's is read first and then the user's.
+    chosen = arguments.get("user_unit")
+    scopes = [["--user-unit", unit]] if chosen is True else [["-u", unit]] if chosen is False else \
+        [["-u", unit], ["--user-unit", unit]]
+    text = ""
+    for scope in scopes:
+        text = entries(scope)
+        if text and text != NO_ENTRIES:
+            return text
     return text or "No matching journal entries."
 
 
@@ -355,7 +373,10 @@ def developer_tools() -> list[Tool]:
         Tool("read_journal", "Read the system log (journal): this boot or since a time, optionally one service, a "
              "minimum priority (err, warning) and text to look for. Use it to explain what went wrong. A Docker or "
              "Podman container keeps its own log: use containers for that.",
-             object_schema({"since": text, "unit": text, "user_unit": {"type": "boolean"}, "priority": text,
+             object_schema({"since": text, "unit": text,
+                            "user_unit": {"type": "boolean", "description": "true for one of the user's own services "
+                                          "(those user_services lists), false for a system service. Leave it out "
+                                          "to look in both."}, "priority": text,
                             "contains": text, "lines": {"type": "integer"}}), RISK_READ, read_journal,
              summarize=lambda a: "Read the system log"),
         Tool("user_services", "The user's background services: which run and which failed, and the timers that "

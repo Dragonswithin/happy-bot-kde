@@ -447,6 +447,27 @@ class DeveloperTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ToolFailure):
                 developer.read_journal(bad)
 
+    def test_a_service_is_read_from_the_users_journal_when_the_systems_has_nothing(self) -> None:
+        # A request names a service, seldom which journal holds it. "journalctl -u" on one of the user's own
+        # services says "-- No entries --", which a model then reports as no log.
+        def journal(mine, **arguments):
+            seen = []
+
+            def run(command, timeout=30):
+                seen.append("user" if "--user-unit" in command else "system")
+                return result("09:20 loom-sync: stale lease" if seen[-1] == "user" and mine else developer.NO_ENTRIES)
+
+            with mock.patch.object(developer, "run_command", side_effect=run):
+                return developer.read_journal({"unit": "loom-sync", **arguments}), seen
+
+        self.assertEqual(journal(True), ("09:20 loom-sync: stale lease", ["system", "user"]))
+        self.assertEqual(journal(False), (developer.NO_ENTRIES, ["system", "user"]))
+        # The call can say which it means, and then only that journal is read.
+        self.assertEqual(journal(True, user_unit=True), ("09:20 loom-sync: stale lease", ["user"]))
+        self.assertEqual(journal(True, user_unit=False), (developer.NO_ENTRIES, ["system"]))
+        tool = next(tool for tool in developer.developer_tools() if tool.name == "read_journal")
+        self.assertIn("user_services", tool.parameters["properties"]["user_unit"]["description"])
+
     def test_services_are_listed_with_the_timers_that_start_them(self) -> None:
         units = ("paper-index.service loaded active running Index the papers\n"
                  "loom-sync.service loaded failed failed Sync the loom\n")
