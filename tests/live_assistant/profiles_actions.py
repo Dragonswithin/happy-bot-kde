@@ -1,10 +1,11 @@
 """Apply model-issued changes to a private dictionary. Never execute a command or contact an app.
 
 apply() answers every change that World.read does not: windows and workspaces, widgets and panels,
-sound and media, devices and services, reminders, tasks, calendar, mail and the phone. File and
-document changes are handed to profiles_files.py; the changes that run production tool code are in
-profiles_backends.py and never reach apply(). A command for a terminal window is run by
-profiles_shell.py, and the terminal is recorded only when the command ended with status 0.
+sound and media, devices and services, mail and the phone. File and document changes are handed to
+profiles_files.py, and reminders, tasks and calendar events to profiles_schedule.py; the changes that
+run production tool code are in profiles_backends.py and never reach apply(). A command for a terminal
+window is run by profiles_shell.py, and the terminal is recorded only when the command ended with
+status 0.
 
 A change resolves its target the way the production tool does (a phone by part of its name, a service
 with or without its suffix, a player by part of its name) and is recorded under the target's own name.
@@ -17,19 +18,17 @@ a request means (reachable_phone, which runs the production choice over the pair
 state of a systemd unit (user_units).
 
 Calls production treats as one request record one state. World.call has already removed the arguments
-production reads as left out (profiles_arguments.py). Here, a task field, an event field, a window flag
-or a volume setting sent with the value it already has is not recorded; a new task's fields left at the
-value every new task has are not recorded; an event's length is recorded only when it is not the default
-hour (or day); and titles and times are recorded in the one spelling production stores.
+production reads as left out (profiles_arguments.py). Here, a window flag or a volume setting sent with
+the value it already has is not recorded.
 """
 
 import json
 import re
-from datetime import date, datetime, timedelta
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 from . import profiles_files as files
+from . import profiles_schedule as schedule
 from .profiles_backends import reachable_phone, user_units
 from .profiles_shell import started_in, terminal_report
 from .profiles_data import (APPLICATIONS, AUDIO_DEVICES, DEFAULT_PLAY_QUEUE, DOWNLOADS_FOLDER, DRIVES, FIXTURE_NOW,
@@ -42,18 +41,13 @@ from happy_bot.tools.browser import BROWSER_APP
 from happy_bot.tools.gui import WEB_FIELD
 from happy_bot.tools.defaults import _mime_types
 from happy_bot.tools.media import AUDIO_SUFFIXES, microphone_mute_value
-from happy_bot.tools.reminders import parse_when
 from happy_bot.tools.software import _PERMISSION
 from happy_bot.tools.widgets import _checked_settings, resolve as resolve_widget
 
-TODO_FIELDS = "text due group priority repeat parent reminder"
-# What tasks.TaskStore gives a task for each field the request leaves out.
-NEW_TASK = {"due": "", "group": "", "priority": "none", "repeat": "none", "parent": "", "reminder": ""}
 # A setting is projected onto the same key for every request, regardless of the test case.
 FIELD_GROUPS = {
     "set_key_repeat": ("keyboard", "delay_ms rate", {}),
     "send_notification": ("notice", "title body", {}),
-    "add_todo": ("todo.new", TODO_FIELDS, {}),
     "open_in_editor": ("editor", "path line", {}),
     "download_media": ("download", "url audio_only", {}),
     "make_picture": ("picture", "prompt size edit", {}),
@@ -74,48 +68,6 @@ def player(a):
     return "Elisa"
 
 
-def moment(value, name):
-    try:
-        return datetime.fromisoformat(value.strip())
-    except ValueError as error:
-        raise ValueError(f"{name} must be a date (2030-04-18) or a date and time (2030-04-18T10:00)") from error
-
-
-def spelling(value):
-    """A date or a local date and time in one spelling: production reads "2030-04-18 10:00:00" as "2030-04-18T10:00"."""
-    text = value.strip()
-    when = datetime.fromisoformat(text)
-    if len(text) == 10 or when.tzinfo is not None:
-        return text
-    return when.isoformat(timespec="auto" if when.second or when.microsecond else "minutes")
-
-
-def task_rules(task):
-    """Refuse what tasks.TaskStore refuses for the task a request would leave, in its words."""
-    try:
-        date.fromisoformat(task.get("due") or "2030-01-01")
-    except ValueError as error:
-        raise ValueError("The 'due' date must be YYYY-MM-DD.") from error
-    if task.get("repeat", "none") != "none" and (not task.get("due") or task.get("parent")):
-        raise ValueError("Recurring tasks need a due date and must be top-level tasks.")
-    reminder = task.get("reminder")
-    if reminder and (not task.get("due") or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", reminder)):
-        raise ValueError("A reminder needs a due date and a local time in HH:MM format.")
-
-
-def task_fields(a):
-    """The task fields a request gave, with single spaces as tasks.TaskStore stores them."""
-    given = {key: " ".join(str(a[key]).split()) for key in TODO_FIELDS.split() if key in a}
-    if given.get("text") == "":
-        raise ValueError("Enter a task name up to 2,000 characters and a group up to 120 characters.")
-    return given
-
-
-def event_line(ident, event):
-    where = f" at {event['location']}" if event.get("location") else ""
-    return f"{event['title']}: {event['start']} to {event['end']}{where} [event id {ident}]"
-
-
 def apply(world, name, a):
     state = world.state
 
@@ -129,108 +81,8 @@ def apply(world, name, a):
 
     if name in files.CHANGES:
         return files.change(world, name, a)
-    if name == "set_reminder":
-        a = {"kind": "reminder", **a}
-        when = parse_when(a, now=FIXTURE_NOW)
-        title = a["text"].strip()
-        if not title:
-            raise ValueError("Give reminder text.")
-        ident = f"r{world.next_reminder_id}"
-        world.next_reminder_id += 1
-        state.update({f"reminder.{ident}.text": title, f"reminder.{ident}.when": f"{when:%Y-%m-%d %H:%M}",
-                      f"reminder.{ident}.kind": a["kind"], f"reminder.{ident}.exists": True})
-        return f"{a['kind'].title()} {ident} set for {when:%A %d %B, %H:%M}: {title}"
-    if name == "cancel_reminder":
-        if not state.get(f"reminder.{a['id']}.exists"):
-            raise ValueError(f"no reminder has the id '{a['id']}'. Reminders: {world.read('list_reminders', {})}")
-        put(f"reminder.{a['id']}.exists", False)
-        return "Cancelled the reminder: " + state[f"reminder.{a['id']}.text"]
-    if name == "add_todo":
-        # A field sent with the value every new task has makes the same task as leaving it out.
-        a = {key: value for key, value in task_fields(a).items() if value != NEW_TASK.get(key)}
-        if a.get("parent"):
-            parent = world.current_todos().get(a["parent"])
-            if parent is None or parent.get("parent"):
-                raise ValueError("Select a top-level task as the parent.")
-        task_rules(a)
-        ident = f"t{world.next_todo_id}"
-        world.next_todo_id += 1
-        fields(*FIELD_GROUPS[name])
-        world.todos[ident] = {"text": a["text"], **{key: a[key] for key in ("due",) if key in a},
-                              "group": a.get("group", ""),
-                              **{key: a[key] for key in ("priority", "repeat", "parent", "reminder") if key in a},
-                              "done": False}
-        return f"Create task: {a['text']} (id: {ident})"
-    if name in ("edit_todo", "complete_todo", "reopen_todo", "delete_todo"):
-        todos = world.current_todos()
-        ident = a.get("id")
-        if name == "complete_todo" and not ident:
-            wanted = str(a.get("item") or "").strip().casefold()
-            open_items = [key for key, item in todos.items() if not item["done"]]
-            found = [key for number, key in enumerate(open_items, 1)
-                     if wanted == str(number) or (wanted and not wanted.isdigit() and wanted in todos[key]["text"].casefold())]
-            if len(found) != 1:
-                raise ValueError("Specify one open to-do from list_todos.")
-            ident = found[0]
-        if ident not in todos:
-            raise ValueError("No task has that ID. Use an ID from list_todos.")
-        if name == "edit_todo":
-            task_rules({**todos[ident], **task_fields(a)})
-            # A field sent with the value the task already has changes nothing.
-            for key, value in task_fields(a).items():
-                if value != todos[ident].get(key, NEW_TASK.get(key)):
-                    put(f"todo.{ident}.{key}", value)
-        else:
-            put(f"todo.{ident}." + ("exists" if name == "delete_todo" else "done"), name == "complete_todo")
-        title = world.current_todos().get(ident, todos[ident])["text"]
-        return f"{name.split('_')[0].capitalize()} task: {title} (id: {ident})"
-    if name in ("add_event", "change_event"):
-        if a.get("last_day"):
-            a = {**a, "end": (date.fromisoformat(a["last_day"]) + timedelta(days=1)).isoformat()}
-        elif a.get("end_time"):
-            a = {**a, "end": a["end_time"]}
-    if name == "add_event":
-        title = " ".join(a["title"].split())
-        if not title:
-            raise ValueError("give the event a title")
-        start = moment(a["start"], "start")
-        whole_day = len(a["start"].strip()) == 10
-        end = moment(a["end"], "end") if "end" in a else start + (
-            timedelta(days=1) if whole_day else timedelta(minutes=a.get("minutes") or 60))
-        if end <= start:
-            raise ValueError("The end must come after the start, and both must be dates or both times.")
-        fields("event.new", "location notes")
-        state.update({"event.new.title": title, "event.new.start": spelling(a["start"])})
-        # An event with no ending lasts an hour, or a day when it has no time. That length is no extra request.
-        length = (end - start).total_seconds() / 60
-        if length != (24 * 60 if whole_day else 60):
-            put("event.new.duration", int(length) if length.is_integer() else length)
-        ident = f"ev{world.next_event_id}"
-        world.next_event_id += 1
-        shown = end.date().isoformat() if whole_day else end.isoformat(timespec="minutes")
-        world.events[ident] = {"title": title, "start": spelling(a["start"]),
-                               "end": spelling(a["end"]) if "end" in a else shown,
-                               **({"location": a["location"]} if a.get("location") else {})}
-        return "Added " + event_line(ident, world.events[ident])
-    if name in ("change_event", "delete_event"):
-        before = world.current_events().get(a["id"])
-        if before is None:
-            raise ValueError(f"no event has the id {a['id']!r}; give an event id from agenda")
-        if name == "delete_event":
-            put(f"event.{a['id']}.exists", False)
-            return f"Deleted {before['title']}."
-        given = {key: a[key] for key in ("title", "start", "end", "location") if key in a}
-        for key in ("start", "end"):
-            if key in given:
-                moment(given[key], key)
-                given[key] = spelling(given[key])
-        if "title" in given:
-            given["title"] = " ".join(given["title"].split())
-        # A field sent with the value the event already has changes nothing.
-        for key, value in given.items():
-            if value != before.get(key, ""):
-                put(f"event.{a['id']}.{key}", value)
-        return "Changed it to " + event_line(a["id"], world.current_events()[a["id"]])
+    if name in schedule.CHANGES:
+        return schedule.change(world, name, a)
     if name == "set_power_profile":
         put("power.profile", a["profile"])
         return f"Power profile set to {a['profile']}."

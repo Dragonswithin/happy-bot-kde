@@ -17,11 +17,11 @@ canonical() does two things:
 
 Equivalences that depend on the desktop's state are settled where that state is known: a routine field
 or a pointer setting sent with the value it already has and a cover turned "on" (routine_tool,
-input_tool and home_tool in profiles_backends.py); an event of the default length and a task field, an
-event field, a window flag or a volume setting sent unchanged (profiles_actions.py); a display's scale
-or rotation sent unchanged (World.state starts with them, profiles.py); a document saved in the
-Documents folder by name (profiles_files.py); a terminal command that changes folder first
-(profiles_shell.py).
+input_tool and home_tool in profiles_backends.py); an event of the default length and a task field or
+an event field sent unchanged (profiles_schedule.py); a window flag or a volume setting sent unchanged
+(profiles_actions.py); a display's scale or rotation sent unchanged (World.state starts with them,
+profiles.py); a document saved in the Documents folder by name (profiles_files.py); a terminal command
+that changes folder first (profiles_shell.py).
 """
 
 import posixpath

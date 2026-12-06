@@ -10,9 +10,9 @@ a call that asks for something else, which must still fail.
 
 The rules live where the call is read: arguments production reads as left out in
 profiles_arguments.py; a terminal command that changes folder first in profiles_shell.py; values that
-depend on the desktop's state in profiles_backends.py, profiles_actions.py and profiles_files.py. That
-a change shows in the read which checks it is tested in test_live_catalog_readback.py, and the grading
-rules themselves in test_live_catalog_profiles.py.
+depend on the desktop's state in profiles_backends.py, profiles_actions.py, profiles_schedule.py and
+profiles_files.py. That a change shows in the read which checks it is tested in
+test_live_catalog_readback.py, and the grading rules themselves in test_live_catalog_profiles.py.
 """
 
 import sys

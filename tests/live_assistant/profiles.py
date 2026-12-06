@@ -7,11 +7,12 @@ module: a tool that runs production code goes to its backend in profiles_backend
 table), reads and changes alike, a search answered from fixed rows to profiles_rows.py, window
 placement to profiles_windows.py, browser tabs and forms to profiles_browser.py and shell commands to
 profiles_shell.py. apply holds the other changes and hands file and document changes to
-profiles_files.py. A read is built from the fixture records plus the changes recorded so far, so the
-read a model checks a change with shows that change and leaves the rest as it was. A read that finds
-nothing answers in the production tool's words for that. A request the desktop refuses, whether
-production code or the fixture refused it, leaves World.call as a Refusal: the tool registry shows a
-model its text as any tool's refusal, and the tests catch it as a ValueError.
+profiles_files.py and reminders, tasks and calendar events to profiles_schedule.py. A read is built
+from the fixture records plus the changes recorded so far, so the read a model checks a change with
+shows that change and leaves the rest as it was. A read that finds nothing answers in the production
+tool's words for that. A request the desktop refuses, whether production code or the fixture refused
+it, leaves World.call as a Refusal: the tool registry shows a model its text as any tool's refusal, and
+the tests catch it as a ValueError.
 
 World owns the state all of them share. World.state holds the graded changes, and starts with the
 settings a change can write back unchanged (a display's mode, scale and rotation, the panel, default
