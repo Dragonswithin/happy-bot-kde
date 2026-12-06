@@ -4,7 +4,8 @@ No program is ever started. run() reads a command as bash groups it (simple comm
 "&&", "||", ";" or a new line, "<" for input, "~", $HOME and $PWD expanded) and runs it over World's
 files with the few programs modelled here: bash's own pwd, cd, echo, true, false, test, command and
 type, then cat, wc, sha256sum, python3 and git (their version, and git status in the fixture's
-repository). What they print, in which order and with which exit status is what bash 5 and the GNU
+repository), and ls, head, tail, grep and find from profiles_shell_files.py. An unquoted "*", "?" or
+"[...]" becomes the files it matches (profiles_shell_files.expand). What they print, in which order and with which exit status is what bash 5 and the GNU
 programs give for the same command over the same files. A caller reads one stream holding standard
 output and error output together, as production's run_command reads them.
 
@@ -37,7 +38,8 @@ import posixpath
 import re
 import shlex
 
-from .profiles_arguments import tidy
+from . import profiles_shell_files as listing
+from .profiles_shell_files import MISSING, place as _place, text_of as _text
 
 HOME_FOLDER = "/tmp/home"
 REPOSITORY = "/fixture/project"
@@ -64,9 +66,8 @@ Untracked files:
 """
 BASH = "/bin/bash: line 1: "
 SYNTAX = "/bin/bash: -c: line 1: "
-MISSING = "No such file or directory"
 BUILTINS = ("pwd", "cd", "echo", "true", "false", "test", "[", "[[", "command", "type")
-PROGRAMS = (*BUILTINS, "cat", "wc", "sha256sum", "python3", "git")
+PROGRAMS = (*BUILTINS, "cat", "wc", "sha256sum", "python3", "git", *listing.PROGRAMS)
 COMPARISONS = {"-eq": operator.eq, "-ne": operator.ne, "-gt": operator.gt, "-ge": operator.ge,
                "-lt": operator.lt, "-le": operator.le}
 SEQUENCE = ("&&", "||", ";")
@@ -83,26 +84,11 @@ _GIT_FOLDER = re.compile(rf"\s*git\s+-C\s+{_FOLDER}\s+(\S.*)", re.S)
 COUNTS = {"l": "lines", "w": "words", "m": "chars", "c": "bytes"}
 
 
-def _place(directory, name):
-    """The path a command means by a name: as written from the root or the home folder, else under the directory."""
-    return tidy(name if name.startswith(("/", "~")) else posixpath.join(directory, name))
-
-
-def _text(world, directory, name):
-    """A file's text, or the reason the system gives for not reading it."""
-    path = _place(directory, name)
-    if world.is_directory(path):
-        return None, "Is a directory"
-    if not world.exists(path):
-        return None, MISSING
-    # The fixture holds no bytes for its pictures and documents, so they cannot be shown.
-    return (None, "Input/output error") if world.is_binary(path) else (world.state["file." + path], "")
-
-
 def _words(command):
     """The command's words and operators as bash separates them. A new line ends a command unless an operator waits."""
     words = []
     for line in command.splitlines():
+        line = listing.protect(line)
         line = re.sub(r"(?<!\S)&>\s*/dev/null(?![^\s;|&)])", f"> /dev/null {QUIET}", line)
         line = re.sub(r"(?<!\S)2>\s*/dev/null(?![^\s;|&)])", QUIET, line)
         line = re.sub(r"(?<!\S)2>&1(?![^\s;|&)])", MERGED, line)
@@ -379,6 +365,8 @@ def _simple(world, directory, words, stdin):
         return _git(world, directory, arguments)
     if program in ("cat", "wc", "sha256sum"):
         return _filter(world, directory, program, arguments, stdin)
+    if program in listing.PROGRAMS:
+        return listing.run_program(world, directory, program, arguments, stdin)
     return [(True, f"{BASH}{program}: command not found\n")], 127
 
 
@@ -435,7 +423,8 @@ def run(world, command, directory):
     for connector, part in _split(words, SEQUENCE):
         if not part or (connector == "&&" and status) or (connector == "||" and not status):
             continue
-        part = [_expanded(word, directory) for word in part]
+        # An unquoted pattern becomes the files it matches, in the folder the command is in by then.
+        part = [name for word in part for name in listing.expand(world, directory, _expanded(word, directory))]
         status, directory = _pipeline(world, directory, [stage for _, stage in _split(part, ("|",))], shown)
     return status, "".join(shown).strip()
 

@@ -83,8 +83,8 @@ from happy_bot.tools.memory import memory_tools
 from happy_bot.tools.registry import ToolFailure
 from happy_bot.tools.routine_tools import routine_tools
 from .profiles_data import (ACTION_LOG, APPLICATIONS, DISPLAYS, DRIVES, FILES, FILE_AGES_DAYS, FILE_AGE_DAYS,
-                            FILE_SIZES_MIB, FIXTURE_NOW, HOME, NETWORK_HOSTS, NOTIFICATIONS, PHONES,
-                            PRINT_JOBS, SERVICES, TIMERS, UNDOABLE, WALLPAPERS, WIFI_NETWORKS)
+                            FILE_SIZES_MIB, FIXTURE_NOW, HOME, INSTALLED_APPLICATIONS, NETWORK_HOSTS, NOTIFICATIONS, PHONES,
+                            PACKAGES, PRINT_JOBS, SERVICES, TIMERS, UNDOABLE, WALLPAPERS, WIFI_NETWORKS)
 
 
 def saved_routines(entries):
@@ -96,9 +96,12 @@ def saved_routines(entries):
 @contextmanager
 def pacman_packages():
     """pacman's package and file lists, the one package database installed_software finds on this desktop."""
-    commands = {("pacman", "-Q"): "vectorlab-bin 3.2\ninkscape 1.4.2",
-                ("pacman", "-Qlq", "--", "vectorlab-bin"): "/usr/bin/vectorlab",
-                ("pacman", "-Qlq", "--", "inkscape"): "/usr/bin/inkscape"}
+    commands = {("pacman", "-Q"): "\n".join(f"{package} {version}" for package, version in PACKAGES)}
+    for package, _ in PACKAGES:
+        files = ["/usr/bin/" + package.removesuffix("-bin")]
+        files += [f"/usr/share/applications/{ident}.desktop" for _, _, _, ident, owner, _ in INSTALLED_APPLICATIONS
+                  if owner == package]
+        commands["pacman", "-Qlq", "--", package] = "\n".join(files)
 
     def package_query(command, timeout):
         return {"ok": tuple(command) in commands, "stdout": commands.get(tuple(command), "")}

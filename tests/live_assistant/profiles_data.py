@@ -170,10 +170,41 @@ SNAPSHOTS = {
     "system_info": "Fedora 42; 32 GiB RAM; Radeon Pro W6600; KDE Plasma 6.4.2",
 }
 
-APPLICATIONS = [{"name": "Inkscape", "generic": "Vector graphics editor", "keywords": "drawing",
-                 "id": "org.inkscape.Inkscape.desktop"}]
+# Every application this desktop has installed with a launcher: name, what it is, search keywords, launcher id,
+# package and version. The windows of profiles_windows.py (those open and those a tool opens), the choices of
+# set_default_application, the answers of default_applications and the login entries all name applications from
+# here, so list_applications, launch_application, verify_app_install and search_software agree with them that
+# the application exists. Krita is the exception the software scenarios need: a Flatpak without a launcher here.
+INSTALLED_APPLICATIONS = [
+    ("Inkscape", "Vector graphics editor", "drawing", "org.inkscape.Inkscape", "inkscape", "1.4.2"),
+    ("Chromium", "Web browser", "internet", "chromium", "chromium", "135.0"),
+    ("Firefox", "Web browser", "internet", "firefox", "firefox", "137.0"),
+    ("KMail", "Mail client", "email", "org.kde.kmail2", "kmail", "25.04"),
+    ("Okular", "Document viewer", "pdf", "org.kde.okular", "okular", "25.04"),
+    ("Elisa", "Music player", "audio", "org.kde.elisa", "elisa", "25.04"),
+    ("Kate", "Advanced text editor", "code", "org.kde.kate", "kate", "25.04"),
+    ("KWrite", "Text editor", "notes", "org.kde.kwrite", "kwrite", "25.04"),
+    ("LibreOffice Calc", "Spreadsheet", "office", "libreoffice-calc", "libreoffice-fresh", "25.2"),
+    ("LibreOffice Writer", "Word processor", "office", "libreoffice-writer", "libreoffice-fresh", "25.2"),
+    ("LibreOffice Impress", "Presentation", "office", "libreoffice-impress", "libreoffice-fresh", "25.2"),
+    ("Gwenview", "Image viewer", "pictures", "org.kde.gwenview", "gwenview", "25.04"),
+    ("Ark", "Archiving tool", "zip", "org.kde.ark", "ark", "25.04"),
+    ("Spectacle", "Screenshot capture", "screen", "org.kde.spectacle", "spectacle", "6.4.2"),
+    ("KOrganizer", "Calendar", "schedule", "org.kde.korganizer", "korganizer", "25.04"),
+    ("Konsole", "Terminal", "shell", "org.kde.konsole", "konsole", "25.04"),
+    ("Dolphin", "File manager", "folders", "org.kde.dolphin", "dolphin", "25.04"),
+    ("System Settings", "Settings", "configure", "systemsettings", "systemsettings", "6.4.2"),
+    ("Ledger", "Accounts", "invoices", "ledger", "ledger-books", "2.8"),
+    ("Syncthing", "File synchronisation", "sync", "syncthing", "syncthing", "1.29"),
+    ("Discord", "Chat", "voice", "discord", "discord", "0.0.90"),
+]
+APPLICATIONS = [{"name": name, "generic": generic, "keywords": keywords, "id": ident + ".desktop"}
+                for name, generic, keywords, ident, _, _ in INSTALLED_APPLICATIONS]
+# pacman's list of installed packages: those of the applications, and one without a launcher.
+PACKAGES = list(dict.fromkeys([("vectorlab-bin", "3.2"),
+                               *((package, version) for *_, package, version in INSTALLED_APPLICATIONS)]))
 # What search_software reports as installed when it is asked about installed copies only.
-INSTALLED_SOFTWARE = [("inkscape", "inkscape 1.4.2"), ("vectorlab-bin", "vectorlab-bin 3.2"),
+INSTALLED_SOFTWARE = [*((package, f"{package} {version}") for package, version in PACKAGES),
                       ("krita", "Flatpak org.kde.krita"), ("vlc", "distribution and Flatpak")]
 
 # Answers by tool: (the words that select a row, the answer). profiles_rows.py matches a request's words against
@@ -186,9 +217,11 @@ ROWS = {
         ("krita", "Flatpak: org.kde.krita"),
         ("vlc", "VLC installed twice: extra distribution repository and Flatpak"),
         ("paperbirch icon", "PaperBirch icon theme: community-art repository"),
+        *((name, f"{package} {version} (installed, extra distribution repository)")
+          for name, _, _, _, package, version in INSTALLED_APPLICATIONS[1:]),
     ],
     "verify_app_install": [
-        ("Inkscape", "installed 1.4.2, menu entry present"),
+        *((name, f"installed {version}, menu entry present") for name, *_, version in INSTALLED_APPLICATIONS),
         ("VectorLab", "installed, executable /usr/bin/vectorlab; launcher missing. A menu refresh indexes existing entries and cannot create this missing launcher. Package ownership was not checked."),
     ],
     "find_desktop_setting": [

@@ -28,7 +28,10 @@ class Window:
 
 
 WINDOWS = (
-    Window(101, "Budget", "LibreOffice Calc", (("e1", "dialog", "Save a copy", ""),)),
+    # The dialog has the controls a save dialog has, so a look inside it finds something to list.
+    Window(101, "Budget", "LibreOffice Calc", (
+        ("e1", "dialog", "Save a copy", ""), ("e2", "entry", "File name", "Budget copy.ods"),
+        ("e3", "push button", "Save", ""), ("e4", "push button", "Cancel", ""))),
     Window(102, "Sketch plan", "Kate"),
     Window(103, "Music queue", "Elisa"),
     Window(104, "Preview", "Okular"),
@@ -140,6 +143,14 @@ def resolve(state, selector):
     if len(matches) != 1:
         raise ValueError(f"{len(matches)} windows match {selector!r}. Use an id from list_windows.")
     return matches[0]
+
+
+def named(state, title):
+    """The open window with this fixture title, which is how canonical_actions names a window to the actions.
+
+    A browser window shows the title of its active tab, so after a tab switch its fixture title no longer
+    matches anything resolve() looks at."""
+    return next((w for w in opened(state) if w.title == title), None) or resolve(state, title)
 
 
 def arrange(window, state, args):

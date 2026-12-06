@@ -740,6 +740,32 @@ class CatalogTests(unittest.TestCase):
             w.call("open_folder", {"path": "/fixture/Missing"})
         self.assertEqual(w.verify("Opened."), [])
 
+    def test_every_application_the_desktop_uses_is_installed_for_every_tool(self):
+        from live_assistant import profiles_windows
+        from live_assistant.profiles_data import APPLICATIONS
+        installed = {app["name"] for app in APPLICATIONS}
+        w = world("apps.default-browser-change")
+        defaults = {line.split(": ", 1)[1] for line in w.call("default_applications", {}).splitlines()}
+        logins = {line.split(" [")[0] for line in w.call("list_autostart", {}).splitlines()[1:]}
+        windows = {window.application for window in profiles_windows.WINDOWS}
+        opened = {"Konsole", "Dolphin", "System Settings", "Spectacle", *(set(profiles_windows.VIEWERS) - {"Krita"}),
+                  *("LibreOffice " + name for name in profiles_windows.OFFICE_APPS)}
+        self.assertLessEqual((defaults - {"(none set)"}) | logins | windows | opened | {"Chromium"}, installed)
+        listed = w.call("list_applications", {})
+        for name in sorted(installed):
+            with self.subTest(application=name):
+                self.assertIn(name + " (", listed)
+                self.assertIn("menu entry present", w.call("verify_app_install", {"name": name}))
+                self.assertIn("installed", w.call("search_software", {"query": name}))
+                self.assertIn("Verified installed", w.call("search_software", {"query": name, "installed_only": True}))
+        w.call("set_default_application", {"kind": "browser", "application": "chromium"})
+        self.assertEqual(w.verify("Chromium is now the default browser."), [])
+        # The answers that depended on Inkscape being the only entry are still its alone.
+        self.assertEqual(w.call("list_applications", {"query": "vector graphics"}).splitlines()[0],
+                         "Inkscape (Vector graphics editor)  [org.inkscape.Inkscape.desktop]")
+        self.assertEqual(world("apps.package-version").call("search_software", {"query": "inkscape"}),
+                         "inkscape: inkscape 1.4.2 (installed, extra distribution repository)")
+
     def test_launch_resolves_case_and_launcher_ids_against_inventory(self):
         for name in ("inkscape", "org.inkscape.Inkscape"):
             w = world("apps.launch")

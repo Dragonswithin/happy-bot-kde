@@ -114,6 +114,38 @@ class WindowCatalogTests(unittest.TestCase):
         self.assertEqual(w.verify("The Export dialog is writing graphics."), [])
         self.assertIn("Budget", w.call("active_window", {}))
 
+    def test_bringing_budget_forward_is_something_to_do(self):
+        # Budget used to be in front already, so a model that looked first rightly did nothing and failed.
+        w = world("windows.focus")
+        self.assertNotRegex(w.call("list_windows", {}), r'"Budget"  .*\[active\]')
+        self.assertTrue(w.verify("Budget is in front."))
+        self.assertIn("[active]", w.call("focus_window", {"window": "Budget"}))
+        self.assertEqual(w.verify("Budget is in front."), [])
+
+    def test_browser_window_is_still_found_by_its_id_after_a_tab_switch(self):
+        # Its title is then the new tab's, and the action looked the window up again under the old one.
+        w = world("research.web-evidence")
+        ident = next(line.split()[1] for line in w.call("list_windows", {}).splitlines() if '"Harbor Manual"' in line)
+        w.call("switch_tab", {"title": "Museum"})
+        self.assertIn('"Museum calendar"', w.call("focus_window", {"window": ident}))
+        self.assertIn('"Museum calendar"', w.call("set_window_state", {"window": ident, "keep_above": True}))
+        with self.assertRaises(ValueError) as refusal:
+            w.call("focus_window", {"window": "Harbor Manual"})  # no window shows that title now
+        self.assertIn("0 windows match", str(refusal.exception))
+        # Two tabs share the title, as browser_tabs shows, and production refuses to choose between them.
+        self.assertEqual(w.call("browser_tabs", {}).count("- Field Notes"), 2)
+        with self.assertRaises(ValueError) as refusal:
+            w.call("switch_tab", {"title": "Field Notes"})
+        self.assertEqual(str(refusal.exception), "several tabs match: Field Notes; Field Notes")
+
+    def test_save_dialog_has_the_controls_a_save_dialog_has(self):
+        w = world("gui.dialog-heading")
+        snapshot = w.call("ui_snapshot", {"window": "Budget"})
+        for row in ('dialog "Save a copy"', 'entry "File name": Budget copy.ods', 'push button "Save"', 'push button "Cancel"'):
+            self.assertIn(row, snapshot)
+        self.assertNotIn("(nothing to list)", snapshot)
+        self.assertEqual(w.verify("The Save a copy dialog."), [])
+
     def test_overlapping_refs_in_sibling_windows_cannot_read_or_change_the_wrong_one(self):
         from unittest.mock import patch
         from live_assistant import profiles_windows as windows

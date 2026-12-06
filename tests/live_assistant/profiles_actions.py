@@ -37,7 +37,7 @@ from .profiles_data import (APPLICATIONS, AUDIO_DEVICES, DEFAULT_PLAY_QUEUE, DOW
                             FLATPAK_APPS, MAIL, PHONE_NOTIFICATIONS, PRINT_JOBS, PROCESSES, SERVICES, TIMERS,
                             UNDOABLE, VPN_PROFILES)
 from .profiles_windows import (NOTICE_WINDOW, controls, current as front_window, describe, element, flags, opened,
-                               resolve, viewer)
+                               named, viewer)
 from happy_bot.tools.apps import match_applications
 from happy_bot.tools.browser import BROWSER_APP
 from happy_bot.tools.gui import WEB_FIELD
@@ -336,18 +336,18 @@ def apply(world, name, a):
             raise ValueError(f"there are {len(world.desktops)} virtual desktops")
         if name == "set_window_state":
             # A flag or a desktop sent with the value the window already has changes nothing.
-            now = flags(resolve(state, a["window"]), state)
+            now = flags(named(state, a["window"]), state)
             a = {key: value for key, value in a.items() if key not in now or value != now[key]}
         fields(f"windows.{a['window']}", WINDOW_FIELDS[name])
-        return "Now: " + describe(resolve(state, a["window"]), state)
+        return "Now: " + describe(named(state, a["window"]), state)
     if name == "focus_window":
-        target = resolve(state, a["window"])
+        target = named(state, a["window"])
         # The window an opened notification brought up is already in front: focusing it asks for nothing more.
         if not (target.number >= NOTICE_WINDOW and target == front_window(state)):
             put("focus", a["window"])
         return "Focused: " + describe(target, state)
     if name == "close_window":
-        closing = describe(resolve(state, a["window"]), state)
+        closing = describe(named(state, a["window"]), state)
         put(f"windows.{a['window']}.open", False)
         return "Asked to close: " + closing
     if name == "close_other_windows":
@@ -483,7 +483,7 @@ def apply(world, name, a):
         return f"{plugin} on {where}: " + " ".join(done)
     if name in ("ui_press", "ui_set_text", "press_keys", "type_text"):
         window = str(a.get("window") or state.get("focus", "Budget"))
-        target = resolve(state, window)
+        target = named(state, window)
         if name == "ui_set_text":
             role = element(target, state, a["element"])[1]
             if BROWSER_APP.search(target.application):
@@ -512,7 +512,7 @@ def apply(world, name, a):
             put("focus", window)
         return f'Pressed {", ".join(a["keys"])} in "{window}" (id {target.id}).'
     if name == "set_default_application":
-        names = ("Chromium", "Firefox", "KMail", "Okular", "Elisa", "Kate")
+        names = [app["name"] for app in APPLICATIONS]
         app = next((name for name in names if name.casefold() == a["application"].strip().casefold()), None)
         if app is None:
             raise ValueError(f"'{a['application'].strip()}' matches 0 applications (none); give the exact name")
@@ -521,8 +521,9 @@ def apply(world, name, a):
         return f"{app} now opens {a['kind']}."
     if name in ("add_autostart", "remove_autostart"):
         target = a.get("application", a.get("entry", "")).strip()
-        names = {"inkscape": "Inkscape", "syncthing": "Syncthing", "discord": "Discord"}
-        app = names.get(target.casefold().removesuffix(".desktop"))
+        names = {key.casefold(): app["name"] for app in APPLICATIONS
+                 for key in (app["name"], app["id"].removesuffix(".desktop"), app["name"].lower() + ".desktop")}
+        app = names.get(target.casefold()) or names.get(target.casefold().removesuffix(".desktop"))
         if not app or (name == "remove_autostart" and not state.get("autostart." + app)):
             raise ValueError(f"'{target}' matches 0 applications; give the exact name" if name == "add_autostart"
                              else f"say which entry. {world.read('list_autostart', {})}")

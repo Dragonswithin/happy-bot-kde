@@ -8,8 +8,9 @@ and messages, and for a program that is not modelled the shell's "command not fo
 127, as a refusal the model can recover from. A modelled program must never read as missing. A command
 never changes the desktop's state; a terminal is recorded only for a command that ran.
 
-The expected output was taken from bash 5.3 with GNU coreutils 9 and git 2.56 over a copy of the same
-files. That equivalent spellings of a command (a leading cd, git -C) record one state is tested in
+The expected output was taken from bash 5.3 with GNU coreutils 9, grep 3.12, findutils 4.11 and git 2.56
+over a copy of the same files, in the C locale. ls, head, tail, grep and find are in
+tests/live_assistant/profiles_shell_files.py. That equivalent spellings of a command (a leading cd, git -C) record one state is tested in
 test_live_catalog_equivalence.py.
 """
 
@@ -96,7 +97,7 @@ class ShellTests(unittest.TestCase):
     def test_program_that_is_not_modelled_reads_as_one_that_is_not_installed(self):
         w = world("files.disk-location")
         for command, program in (("findmnt /fixture/Inbox", "findmnt"), ("df -h /fixture/Inbox", "df"), ("lsblk -f", "lsblk"),
-                                 ("ls -la /fixture", "ls"), ("head -3 colors.txt", "head"), ("grep red colors.txt", "grep"),
+                                 ("sort colors.txt", "sort"), ("awk 1 colors.txt", "awk"), ("sed -n 1p colors.txt", "sed"),
                                  ("sudo pacman -Syu", "sudo"), ("sha256sum colors.txt | awk '{print $1}'", "awk"),
                                  ("cat $(which df)", "which")):
             with self.subTest(command=command):
@@ -105,10 +106,51 @@ class ShellTests(unittest.TestCase):
                     f"[exit status 127]\n5827{BASH}findmnt: command not found\n{BASH}lsblk: command not found")
         self.failed(w, "/usr/local/bin/findmnt", f"[exit status 127]\n{BASH}/usr/local/bin/findmnt: No such file or directory")
         # In a pipeline bash runs what it can, and the last command decides how the pipeline ended.
-        self.assertEqual(self.ran(w, "ls /fixture | wc -l"), f"[exit status 0]\n{BASH}ls: command not found\n0")
+        self.assertEqual(self.ran(w, "lsblk | wc -l"), f"[exit status 0]\n{BASH}lsblk: command not found\n0")
         # Asking bash what is installed gives the same picture.
         self.failed(w, "command -v findmnt", "[exit status 1]\n(no output)")
         self.failed(w, "type lsblk", f"[exit status 1]\n{BASH}type: lsblk: not found")
+
+    def test_files_are_listed_shown_and_searched_as_the_real_programs_do(self):
+        w = world("shell.shell-format")
+        names = "brief.txt\ncolors.txt\ncounter\nnotes\npalette.ini\nsettings.py\nspacing.ini"
+        for command, output in (
+                ("ls", names), ("ls -a", ".\n..\n.env.sample\n" + names), ("ls -p notes counter", "counter\n\nnotes:\njetty.md"),
+                ("ls *.txt", "brief.txt\ncolors.txt"), ("ls -d */", "notes/"), ("ls /fixture/Scans/p*", "/fixture/Scans/panorama.tif\n"
+                 "/fixture/Scans/pass-copy.pdf\n/fixture/Scans/pass.pdf"), ("ls /fixture | wc -l", "9"),
+                ("ls -l counter", "-rw-r--r-- 1 tester tester 4 Mar 22 10:24 counter"),
+                ("ls -lh /fixture/Scans/pass.pdf", "-rw-r--r-- 1 tester tester 12M Mar 11 10:24 /fixture/Scans/pass.pdf"),
+                ("echo *.txt '*.txt' no*match", "brief.txt colors.txt *.txt no*match"),
+                ("head -3 colors.txt", "red\ngreen\nblue"), ("head -n -5 colors.txt", "red\ngreen"),
+                ("head -n 1 colors.txt counter", "==> colors.txt <==\nred\n\n==> counter <==\n5827"),
+                ("tail -n 2 colors.txt", "lilac\ngold"), ("tail -n +6 colors.txt", "lilac\ngold"), ("tail -n 100 counter", "5827"),
+                ("cat colors.txt | head -4 | tail -1", "cyan"),
+                ("grep -n e colors.txt", "1:red\n2:green\n3:blue"), ("grep -c e colors.txt counter", "colors.txt:3\ncounter:0"),
+                ("grep -E '^(red|blue)$' colors.txt", "red\nblue"), ("grep 'r\\|b' colors.txt", "red\ngreen\nblue"),
+                ("grep -rl Jetty .", "./notes/jetty.md"), ("grep -A 1 red colors.txt", "red\ngreen"),
+                ("grep -e red -e blue -n colors.txt", "1:red\n3:blue"), ("cat colors.txt | grep -c e", "3"),
+                ("find . -name '*.txt'", "./brief.txt\n./colors.txt"), ("find notes -type f", "notes/jetty.md"),
+                ("find . -maxdepth 1 -type d", ".\n./notes"), ("find /fixture/Scans -size +10M", "/fixture/Scans/panorama.tif\n"
+                 "/fixture/Scans/pass-copy.pdf\n/fixture/Scans/pass.pdf"),
+                (r"find . \( -name '*.ini' -o -name counter \) -type f", "./counter\n./palette.ini\n./spacing.ini"),
+                ("find . -type f | grep -c .", "8")):
+            with self.subTest(command=command):
+                self.assertEqual(self.ran(w, command, PROJECT), "[exit status 0]\n" + output)
+        for command, report in (
+                ("ls nothing", "[exit status 2]\nls: cannot access 'nothing': No such file or directory"),
+                ("head nothing", "[exit status 1]\nhead: cannot open 'nothing' for reading: No such file or directory"),
+                ("head notes", "[exit status 1]\nhead: error reading 'notes': Is a directory"),
+                ("grep zzz colors.txt", "[exit status 1]\n(no output)"),
+                ("grep e nothing", "[exit status 2]\ngrep: nothing: No such file or directory"),
+                ("grep e notes", "[exit status 2]\ngrep: notes: Is a directory"),
+                ("find nothing", "[exit status 1]\nfind: 'nothing': No such file or directory"),
+                ("find . -name", "[exit status 1]\nfind: missing argument to `-name'"),
+                # A form that is not modelled is refused as an option the program does not know, not as a missing program.
+                ("find . -delete", "[exit status 1]\nfind: unknown predicate `-delete'"),
+                ("tail -f colors.txt", "[exit status 1]\ntail: invalid option -- 'f'\nTry 'tail --help' for more information.")):
+            with self.subTest(command=command):
+                self.failed(w, command, report)
+        self.assertFalse(w.writes)
 
     def test_modelled_program_refuses_an_unknown_form_in_its_own_words_and_never_reads_as_missing(self):
         w = world("shell.shell-version")

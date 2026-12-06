@@ -140,7 +140,8 @@ class World:
             "location": "bottom", "alignment": "left", "height": 46, "floating": True,
             "hiding": "none", "lengthMode": "fill",
         }.items()})
-        if case.id == "gui.move-focus":
+        if case.id in ("gui.move-focus", "windows.focus"):
+            # Another window is in front, so bringing Budget forward is something to do.
             self.state["focus"] = "Preview"
         for kind, app in (("browser", "Firefox"), ("email", "KMail"), ("pdf", "Okular"), ("music", "Elisa")):
             for mime in _mime_types(kind):

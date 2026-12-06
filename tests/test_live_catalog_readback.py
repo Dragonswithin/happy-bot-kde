@@ -287,7 +287,8 @@ class ReadbackTests(unittest.TestCase):
     def test_screenshot_text_can_be_read_from_the_saved_file(self):
         w = world("gui.screenshot-active")
         path = w.call("take_screenshot", {"area": "window"}).split()[4].rstrip(".")
-        self.assertEqual(w.call("text_from_image", {"path": path}), "Budget Save a copy")
+        self.assertEqual(w.call("text_from_image", {"path": path}),
+                         "Budget Save a copy File name Budget copy.ods Save Cancel")
         self.assertEqual(w.verify("Captured the window."), [])
 
     def test_clipboard_history_leads_with_the_new_text(self):
