@@ -40,6 +40,11 @@ BINARY_FILES = (
 )
 ARCHIVES = {"/fixture/Inbox/art.zip": ("vectors/loon.svg", "thumb.png", "stamp.png", "NOTICE")}
 DOCUMENTS_FOLDER, DOWNLOADS_FOLDER = "/tmp/home/Documents", "/tmp/home/Downloads"
+# Folders that exist whether or not a fixture file is in them: the user's standard folders, which Happy Bot's
+# instructions name to the model, and the folder a routine scenario watches. A model that looks before it acts
+# must find them, or it creates them and the scenario records a change nobody asked for.
+STANDING_FOLDERS = ("/tmp/home/Desktop", DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, "/tmp/home/Music", "/tmp/home/Pictures",
+                    "/tmp/home/Videos", "/fixture/Incoming")
 # label, device, partition, capacity, transport, removable, initial mount
 DRIVES = (
     ("Vault", "/dev/vdb", "/dev/vdb4", "500G", None, False, "/media/Vault"),

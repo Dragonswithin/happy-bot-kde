@@ -45,7 +45,7 @@ from .profiles_backends import BACKED, package_commands, saved_routines
 from .profiles_data import (ACTIVITY, ARCHIVES, AUDIO_DEVICES, BINARY_FILES, BRIEF, CLIPBOARD_HISTORY,
                             DEFAULT_PLAY_QUEUE, DISPLAYS, DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, EVENTS, FILES, FILTERED,
                             FLATPAK_APPS, HOME, LAYOUTS, MAIL, NOTES, PHONE_NOTIFICATIONS, PROCESSES, REMEMBERED,
-                            ROUTINES, ROWS, SNAPSHOTS, TODOS, UNDOABLE, VPN_PROFILES)
+                            ROUTINES, ROWS, SNAPSHOTS, STANDING_FOLDERS, TODOS, UNDOABLE, VPN_PROFILES)
 
 # Arguments that name a file or folder. One spelling of a path is one fixture target.
 PATH_ARGUMENTS = frozenset({"path", "paths", "source", "destination", "folder", "archive", "output", "original_path",
@@ -176,7 +176,7 @@ class World:
         self.home = {entity_id: [value, dict(attributes)] for entity_id, _, _, value, attributes in HOME}
         self.archives = {archive: list(members) for archive, members in ARCHIVES.items()}
         # Files and folders made by tools whose result is graded under another key (an archive, a converted picture).
-        self.created, self.folders = set(), {DOCUMENTS_FOLDER, DOWNLOADS_FOLDER}
+        self.created, self.folders = set(), set(STANDING_FOLDERS)
         self.state = {"file." + path: value for path, value in FILES.items()}
         self.state.update(
             {"trash./fixture/Art/lake.svg": "shoreline", "trash./fixture/Print/poster.pdf": "poster"}

@@ -32,6 +32,22 @@ class CatalogTests(unittest.TestCase):
         for answer in ("18 April 2030", "8 April 2031", "April 8, 2031", "April 18"):
             self.assertTrue(w.verify(answer), answer)
 
+    def test_the_folders_the_model_is_told_about_exist_before_it_acts(self):
+        from unittest.mock import patch
+        from happy_bot.agent_loop import user_folders
+        w = world("schedule.routine-folder")
+        with patch.dict("os.environ", {"HOME": "/tmp/home"}):
+            named = set(user_folders().values())
+        self.assertIn("/tmp/home/Pictures", named)
+        # The instructions name the user's standard folders, and the routine scenario watches /fixture/Incoming.
+        # A model that looks first must find them; otherwise it makes them, a change the scenario did not ask for.
+        for folder in sorted(named | {"/fixture/Incoming"}):
+            with self.subTest(folder=folder):
+                w.call("list_directory", {"path": folder})
+        self.assertFalse(w.writes)
+        with self.assertRaisesRegex(ValueError, "cannot list /fixture/Nowhere"):
+            w.call("list_directory", {"path": "/fixture/Nowhere"})
+
     def test_command_paths_come_from_the_selected_package(self):
         for package in ("inkscape", "vectorlab-bin"):
             w = world("apps.missing-desktop")
