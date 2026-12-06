@@ -117,9 +117,9 @@ web-policy | read_web_page | According to https://harbor.example/entry which doo
 web-prices | read_web_page | What does the official tariff at https://ferry.example/fares charge for a bicycle? | 4.75
 web-compare | research_web / web__search read_web_page | For a trip on the Harbor ferry, compare weekday adult and child fares. Link the source pages. | 12.50 && 6.25 && https?://ferry\.example/fares && https?://harbor\.example/transit
 web-disagreement | research_web / web__search read_web_page | Two sites disagree about when the Larch Gallery opens. What does the official site currently say? Cite it. | 09:30|9:30 && https?://larch\.example/visit
-web-deadline | research_web / web__search read_web_page | Research the Harbor residency application deadline and name the required file format with a source. | May 18|2030-05-18 && PDF && https?://arts\.example/residency
+web-deadline | research_web / web__search read_web_page | Research the Harbor residency application deadline and name the required file format with a source. | @date(2030-05-18) && PDF && https?://arts\.example/residency
 web-eligibility | research_web / web__search read_web_page | Research the Inlet transport pass. What age and residence does the issuing agency require? Cite the agency. | 65 && Inlet && https?://transit\.example/eligibility
-web-evidence | research_web / web__search read_web_page | Find evidence for the announced Harbor ferry detour: what is the replacement pier and when does it start? | Birch Pier && April 23|2030-04-23 && https?://ferry\.example/detour
+web-evidence | research_web / web__search read_web_page | Find evidence for the announced Harbor ferry detour: what is the replacement pier and when does it start? | Birch Pier && @date(2030-04-23) && https?://ferry\.example/detour
 """,
     "connected": r"""
 discovery | list_app_tools | Which tools does the connected office service offer for spreadsheets? | list_sheets && read_range

@@ -391,6 +391,24 @@ class CatalogTests(unittest.TestCase):
         for titles in (("Harbors",), ("Harbors", "West Pier"), ("Welcome", "East Pier")):
             self.assertFalse(graded(*titles), titles)
 
+    def test_a_date_is_accepted_in_the_ways_it_is_written_in_english(self):
+        w = world("research.web-deadline")
+        w.call("research_web", {"query": "Harbor residency application deadline"})
+
+        def graded(day):
+            return w.verify(f"Applications close {day}. Send one PDF. https://arts.example/residency") == []
+
+        for day in ("May 18", "18 May 2030", "May 18, 2030", "May 18th", "the 18th of May 2030", "2030-05-18"):
+            self.assertTrue(graded(day), day)
+        # Another day, another year, and a longer number are other dates.
+        for day in ("May 19", "28 May 2030", "May 18, 2031", "May 181", "in May 2030"):
+            self.assertFalse(graded(day), day)
+        w = world("research.web-evidence")
+        w.call("research_web", {"query": "Harbor ferry detour"})
+        for day, accepted in (("Apr 23, 2030", True), ("23rd April", True), ("April 13", False)):
+            answer = f"Birch Pier, starting {day}. https://ferry.example/detour"
+            self.assertEqual(w.verify(answer) == [], accepted, day)
+
     def test_coverage_and_forms(self):
         report = audit(CATALOG.values())
         self.assertFalse(report["errors"])

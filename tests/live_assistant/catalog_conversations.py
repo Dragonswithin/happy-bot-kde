@@ -128,7 +128,7 @@ DIALOGUES = {
         "Read Forecast B7.",
     ),
     "connected.read-range": (
-        "Open the connected Spring budget.",
+        "Which sheets does my connected Spring budget have?",
         "Which vendor has the largest amount in Receipts A2:B4?",
     ),
 }

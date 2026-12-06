@@ -27,12 +27,17 @@ class Expectation:
 
 
 def _date_pattern(match):
-    """Allow both English date orders while checking any year the answer supplies."""
+    """Allow the ways a date is written in English while checking any year the answer supplies.
+
+    Either order of day and month, the month in full or as its first three letters, the day with or without
+    its ordinal ending ("18th") and "of" ("18th of May"), and the ISO form.
+    """
     value = date.fromisoformat(match[1])
-    month = value.strftime("%B")
-    day = rf"0?{value.day}(?!\d)"
+    full = value.strftime("%B")
+    month = full if len(full) == 3 else rf"(?:{full}|{full[:3]}\.?)"
+    day = rf"0?{value.day}(?:st|nd|rd|th)?(?!\d)"
     year = rf"(?:,?\s+{value.year}\b|(?!,?\s+\d{{4}}\b))"
-    return rf"\b(?:{value.isoformat()}\b|(?:{month}\s+{day}|{day}\s+{month})\b{year})"
+    return rf"\b(?:{value.isoformat()}\b|(?:{month}\s+{day}|{day}(?:\s+of)?\s+{month})(?!\w){year})"
 
 
 def misspell(text):
