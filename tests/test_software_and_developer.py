@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 import threading
@@ -439,6 +440,28 @@ class DeveloperTests(unittest.TestCase):
         for bad in ({"since": "$(reboot)"}, {"unit": "a b"}, {"priority": "loud"}):
             with self.subTest(bad=bad), self.assertRaises(ToolFailure):
                 developer.read_journal(bad)
+
+    def test_services_are_listed_with_the_timers_that_start_them(self) -> None:
+        units = ("paper-index.service loaded active running Index the papers\n"
+                 "loom-sync.service loaded failed failed Sync the loom\n")
+        due = 1900000000  # seconds since the epoch; systemd reports microseconds
+        timers = json.dumps([{"next": due * 1_000_000, "last": 0, "unit": "paper-archive.timer",
+                              "activates": "paper-archive.service"},
+                             {"next": 0, "unit": "idle.timer", "activates": "idle.service"}, "noise"])
+        expected = time.strftime("%Y-%m-%d %H:%M", time.localtime(due))
+        with mock.patch.object(developer, "run_checked", return_value=units), \
+                mock.patch.object(developer, "run_command", return_value=result(timers)) as asked:
+            listed = developer.user_services({})
+        self.assertEqual(asked.call_args.args[0][:4], ["systemctl", "--user", "list-timers", "--all"])
+        self.assertIn("Running: paper-index.service", listed)
+        self.assertIn("loom-sync.service loaded failed", listed)
+        self.assertIn(f"paper-archive.timer starts paper-archive.service, next run {expected}", listed)
+        self.assertIn("idle.timer starts idle.service, no run scheduled", listed)
+        # A systemd that answers with its table instead of JSON, or not at all, leaves the timers out.
+        for reply in (result("NEXT LEFT LAST PASSED UNIT ACTIVATES"), {"ok": False, "stdout": "", "stderr": "x", "returncode": 1}):
+            with mock.patch.object(developer, "run_checked", return_value=units), \
+                    mock.patch.object(developer, "run_command", return_value=reply):
+                self.assertNotIn("Timers", developer.user_services({}))
 
     def test_stopping_a_program_needs_approval_and_spares_the_daemon(self) -> None:
         tool = next(tool for tool in developer.developer_tools() if tool.name == "stop_process")

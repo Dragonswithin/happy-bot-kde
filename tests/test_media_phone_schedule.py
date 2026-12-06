@@ -115,12 +115,17 @@ class AudioTests(unittest.TestCase):
 class PhoneTests(unittest.TestCase):
     def setUp(self) -> None:
         self.cli_calls = []
-        devices = {"aaaaaaaa11": {"name": "Pixel", "type": "phone"}, "bbbbbbbb22": {"name": "Laptop", "type": "laptop"}}
+        devices = {"aaaaaaaa11": {"name": "Pixel", "type": "phone", "isPaired": True, "isReachable": True},
+                   "bbbbbbbb22": {"name": "Laptop", "type": "laptop", "isPaired": True, "isReachable": True},
+                   "cccccccc33": {"name": "Studio Tablet", "type": "tablet", "isPaired": True, "isReachable": False},
+                   "dddddddd44": {"name": "Guest Phone", "type": "phone", "isPaired": False, "isReachable": True}}
 
         def cli(arguments, timeout=30.0):
             self.cli_calls.append(arguments)
             if arguments[0] == "--list-available":
                 return "aaaaaaaa11 Pixel\nbbbbbbbb22 Laptop\n"
+            if arguments[0] == "--list-devices":  # every device KDE Connect knows, paired or only seen
+                return "".join(f"{ident} {device['name']}\n" for ident, device in devices.items())
             return ""
 
         def properties(service, path, interface):
@@ -133,6 +138,16 @@ class PhoneTests(unittest.TestCase):
                         mock.patch.object(phone.session_dbus, "properties", side_effect=properties)):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_every_paired_device_is_listed_with_its_reachability_and_id(self) -> None:
+        listed = phone.list_devices({}).splitlines()
+        self.assertEqual(listed, ["Pixel (phone, battery 40%, charging): reachable, KDE Connect ID aaaaaaaa11",
+                                  "Laptop (laptop): reachable, KDE Connect ID bbbbbbbb22",
+                                  "Studio Tablet (tablet): offline, KDE Connect ID cccccccc33"])
+        # A device seen on the network but never paired is not the user's, and an offline one cannot be rung.
+        self.assertNotIn("Guest Phone", "\n".join(listed))
+        with self.assertRaisesRegex(ToolFailure, "no reachable device matches 'tablet'"):
+            phone.ring_phone({"device": "tablet"})
 
     def test_the_one_phone_is_chosen_and_battery_shown(self) -> None:
         self.assertIn("Pixel (phone, battery 40%, charging)", phone.list_devices({}))

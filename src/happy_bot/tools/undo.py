@@ -26,10 +26,12 @@ and ``change`` otherwise. Reversals do not themselves add journal entries,
 so undoing twice steps further back instead of redoing.
 
 ``recent_activity`` reads the action log the permission gate writes
-(``actions.jsonl``, see ``permissions``) and lists what the assistant ran or
-was refused, newest first, with which changes can still be undone. It is how
-"what did you do today?" is answered from the record rather than from the
-model's memory. ``tool_usage`` totals the same log per tool.
+(``actions.jsonl``, see ``permissions``) and lists what the assistant ran, what
+failed (with the start of the error) and what was refused, newest first, with
+which changes can still be undone. It is how "what did you do today?" is
+answered from the record rather than from the model's memory. ``tool_usage``
+totals the same log per tool as ran, failed and declined, and names the call
+that failed last.
 """
 
 from __future__ import annotations
@@ -293,7 +295,9 @@ def recent_activity(arguments: dict[str, Any]) -> str:
     actions = [record for record in reversed(_action_log()) if str(record.get("time", "")) >= since][:limit]
     lines = ["Actions (newest first; from the assistant's action log since login):"]
     lines += [f"- {record.get('time', '?')}  {record.get('tool', '?')}  [{record.get('outcome', '?')}]  "
-              f"{str(record.get('arguments', ''))[:200]}" for record in actions] or ["- none recorded"]
+              f"{str(record.get('arguments', ''))[:200]}"
+              + (f"  error: {str(record['error'])[:200]}" if record.get("error") else "")
+              for record in actions] or ["- none recorded"]
     undoable = undo_journal.pending()[:limit]
     lines.append("Changes that can be undone (newest first; pass the id to undo_change):")
     lines += [f"- {entry['id']}  {entry['time']}  {entry['summary']}" for entry in undoable] or ["- none"]
@@ -301,16 +305,28 @@ def recent_activity(arguments: dict[str, Any]) -> str:
 
 
 def tool_usage(arguments: dict[str, Any]) -> str:
-    """How often each changing tool ran, failed or was declined since login, from the action log."""
+    """How often each changing tool ran, failed or was declined since login, from the action log.
+
+    A call that failed has two log lines, the one written when it was let through and its failure, so
+    "failed" counts calls among those that "ran". The last failure is named with its time and error."""
     counts: dict[str, dict[str, int]] = {}
+    last_failure = None
     for record in _action_log():
         outcome = str(record.get("outcome", "?"))
-        bucket = "declined" if outcome in ("deny", "timeout", "cancelled") or outcome.startswith("refused") else "ran"
-        counts.setdefault(str(record.get("tool", "?")), {"ran": 0, "declined": 0})[bucket] += 1
+        bucket = ("failed" if outcome == "failed" else
+                  "declined" if outcome in ("deny", "timeout", "cancelled") or outcome.startswith("refused") else "ran")
+        counts.setdefault(str(record.get("tool", "?")), {"ran": 0, "failed": 0, "declined": 0})[bucket] += 1
+        if bucket == "failed":
+            last_failure = record
     if not counts:
         return "No changes have been made since login."
     ordered = sorted(counts.items(), key=lambda item: -(item[1]["ran"] + item[1]["declined"]))
-    return "\n".join(f"{name}: ran {value['ran']}, declined {value['declined']}" for name, value in ordered[:40])
+    lines = [f"{name}: ran {value['ran']}, failed {value['failed']}, declined {value['declined']}"
+             for name, value in ordered[:40]]
+    if last_failure:
+        lines.append(f"Last failed call: {last_failure.get('tool', '?')} at {last_failure.get('time', '?')}"
+                     + (f" ({str(last_failure['error'])[:200]})" if last_failure.get("error") else ""))
+    return "\n".join(lines)
 
 
 def undo_tools() -> list[Tool]:
@@ -321,10 +337,11 @@ def undo_tools() -> list[Tool]:
              "window placement. Call it once per change to step further back.",
              object_schema({"id": {"type": "string", "description": "Optional id from recent_activity"}}),
              RISK_CHANGE, undo_change, classify=classify_undo, summarize=summarize_undo),
-        Tool("tool_usage", "How often each kind of change was made or declined since login, most used first.",
+        Tool("tool_usage", "How often each kind of change ran, failed or was declined since login, most used first, "
+             "and which call failed last.",
              object_schema(), RISK_READ, tool_usage, summarize=lambda arguments: "Count the assistant's actions"),
         Tool("recent_activity", "What the assistant actually did since the user logged in, from its action log "
-             "(including actions the user declined), and which changes can still be undone. Use it to answer "
+             "(including actions that failed and actions the user declined), and which changes can still be undone. Use it to answer "
              "'what did you do?' instead of relying on memory.",
              object_schema({"limit": {"type": "integer", "description": f"Default 20, max {MAX_ACTIVITY}"},
                             "since": {"type": "string", "description": "Only actions at or after this ISO time, "

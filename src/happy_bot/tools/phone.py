@@ -9,6 +9,8 @@ through ``kdeconnect-cli``, which ships with it.
 A device is chosen by the ``device`` argument (part of its name). Without
 one, the only reachable paired device whose type is ``phone`` is used; when
 there is none or more than one, the tool fails and lists them.
+``list_phone_devices`` lists every paired device, reachable or offline, with
+its KDE Connect ID (``paired_devices``); the actions use reachable ones only.
 
 Risk: reading (devices, battery, notifications) is ``read``; ringing,
 pinging and sending a file or text to the user's own device are ``change``.
@@ -50,7 +52,8 @@ def _device_info(device_id: str) -> dict[str, Any]:
     info: dict[str, Any] = {"id": device_id}
     try:
         state = session_dbus.properties(SERVICE, DEVICE_PATH.format(device_id), "org.kde.kdeconnect.device")
-        info.update(name=state.get("name", device_id), type=state.get("type", "?"))
+        info.update(name=state.get("name", device_id), type=state.get("type", "?"),
+                    paired=state.get("isPaired"), reachable=state.get("isReachable"))
     except (session_dbus.DBusUnavailable, session_dbus.DBusError):
         info.update(name=device_id, type="?")
     try:
@@ -72,6 +75,23 @@ def available_devices() -> list[dict[str, Any]]:
             info = _device_info(device_id)
             info["name"] = info.get("name") if info.get("name") != device_id else name
             devices.append(info)
+    return devices
+
+
+def paired_devices() -> list[dict[str, Any]]:
+    """Every paired device, reachable or not, with ``reachable`` set; a device only seen on the network is left out."""
+    reachable = {device["id"] for device in available_devices()}
+    devices = []
+    for line in _cli(["--list-devices", "--id-name-only"]).splitlines():
+        device_id, _, name = line.strip().partition(" ")
+        if not re.fullmatch(r"[0-9a-fA-F_]{8,}", device_id or ""):
+            continue
+        info = _device_info(device_id)
+        if info.get("paired") is False:
+            continue
+        info["name"] = info.get("name") if info.get("name") != device_id else name
+        info["reachable"] = device_id in reachable
+        devices.append(info)
     return devices
 
 
@@ -97,8 +117,14 @@ def choose_device(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def list_devices(arguments: dict[str, Any]) -> str:
-    devices = available_devices()
-    return "\n".join(_describe(device) for device in devices) if devices else "No paired device is reachable."
+    devices = paired_devices()
+    if not devices:
+        return "No device is paired with KDE Connect."
+    lines = [f"{_describe(device)}: {'reachable' if device['reachable'] else 'offline'}, KDE Connect ID {device['id']}"
+             for device in devices]
+    if not any(device["reachable"] for device in devices):
+        lines.append("No paired device is reachable.")
+    return "\n".join(lines)
 
 
 def ring_phone(arguments: dict[str, Any]) -> str:
@@ -196,7 +222,8 @@ def send_sms(arguments: dict[str, Any]) -> str:
 def phone_tools() -> list[Tool]:
     device = {"type": "string", "description": "Part of the device's name; default is the one reachable phone"}
     return [
-        Tool("list_phone_devices", "Phones and tablets paired with KDE Connect, with reachability and battery level. "
+        Tool("list_phone_devices", "Phones and tablets paired with KDE Connect: each one's type, whether it is reachable "
+             "or offline, its battery level when it reports one, and its KDE Connect ID. "
              "For Bluetooth accessories such as headphones or earbuds, use bluetooth_devices.",
              object_schema(), RISK_READ, list_devices, summarize=lambda a: "Check connected phones"),
         Tool("ring_phone", "Make the phone ring loudly so the user can find it.", object_schema({"device": device}),

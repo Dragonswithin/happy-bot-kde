@@ -30,7 +30,10 @@ An unanswered request is treated as a denial, never as consent.
 
 Every ``change`` and ``danger`` call that is decided, run or refused is
 appended to ``actions.jsonl`` in the runtime directory (transient, 0600) as a
-record of what the assistant did.
+record of what the assistant did. That line is written when the call is let
+through, before it runs; a call that then fails gets a second line with
+``outcome`` "failed" and the start of its error (``record_failure``, called by
+the agent loop), so the record never shows a failed change as one that worked.
 """
 
 from __future__ import annotations
@@ -167,6 +170,19 @@ class PermissionGate:
         append_audit(self.runtime_dir, {
             "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "tool": tool, "risk": risk, "outcome": outcome,
             "arguments": json.dumps(arguments, ensure_ascii=False)[:AUDIT_ARGUMENT_CHARS],
+        })
+
+    def record_failure(self, tool: str, arguments: dict[str, Any], risk: str, error: str) -> None:
+        """Add to the action log that a call this gate let through did not succeed.
+
+        ``check`` writes its line before the tool runs, so on its own the log would show a failed change as
+        one that ran. The failure is a second line with ``outcome`` "failed" and the start of the error."""
+        if self.runtime_dir is None or risk == RISK_READ:
+            return
+        append_audit(self.runtime_dir, {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "tool": tool, "risk": risk, "outcome": "failed",
+            "arguments": json.dumps(arguments, ensure_ascii=False)[:AUDIT_ARGUMENT_CHARS],
+            "error": " ".join(str(error).split())[:AUDIT_ARGUMENT_CHARS],
         })
 
     def check(self, call_id: str, tool: str, arguments: dict[str, Any], risk: str, summary: str, detail: str,

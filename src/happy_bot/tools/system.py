@@ -162,8 +162,11 @@ def list_displays(arguments: dict[str, Any]) -> str:
         if not output.get("connected"):
             continue
         size = output.get("size") or {}
+        # The mode in use carries the refresh rate; four significant digits keep 59.94 and round 143.98 to 144.
+        mode = next((mode for mode in output.get("modes") or [] if mode.get("id") == output.get("currentModeId")), {})
+        refresh = f", {float(mode['refreshRate']):.4g} Hz" if mode.get("refreshRate") else ""
         lines.append(f"{output['name']}: {'on' if output.get('enabled') else 'off'}, "
-                     f"{size.get('width', '?')}x{size.get('height', '?')}, scale {output.get('scale', 1)}"
+                     f"{size.get('width', '?')}x{size.get('height', '?')}{refresh}, scale {output.get('scale', 1)}"
                      + (", primary" if output.get("priority") == 1 else ""))
     return "\n".join(lines) or "No displays are connected."
 
@@ -421,7 +424,7 @@ def system_tools() -> list[Tool]:
                object_schema({"radio": {"type": "string", "enum": ["wifi", "bluetooth"]}, "enabled": {"type": "boolean"}},
                              ["radio", "enabled"]), set_radio,
                lambda a: f"Turn {a.get('radio', '')} {'on' if a.get('enabled') else 'off'}"),
-        Tool("list_displays", "Connected displays: name, on or off, resolution, scale, which is primary.",
+        Tool("list_displays", "Connected displays: name, on or off, resolution, refresh rate, scale, which is primary.",
              object_schema(), RISK_READ, list_displays),
         change("configure_displays", "Turn displays on or off by name. To use only an external monitor, enable it "
                "and disable the others.", object_schema({"enable": names, "disable": names}), configure_displays,

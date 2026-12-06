@@ -330,8 +330,11 @@ def run_turn(
                         call.id, call.name, call.arguments, risk, summary, detail)
                     if not allowed:
                         denied_tool, denied_summary = call.name, summary
-                    ok, text = _run_with_context(registry, call, emit, cancel) if allowed and not cancel.is_set() else (False, refusal or "Cancelled.")
+                    ran = allowed and not cancel.is_set()
+                    ok, text = _run_with_context(registry, call, emit, cancel) if ran else (False, refusal or "Cancelled.")
                     outcome = ("done" if ok else "failed") if allowed else "declined"
+                    if ran and not ok and gate is not None:
+                        gate.record_failure(call.name, call.arguments, risk, str(text))  # "what did you do?" stays true
             tool = registry.get(call.name)
             if not blocked_repeat:
                 repeats.last_ok = ok

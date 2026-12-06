@@ -5,7 +5,8 @@ answer instead of composing a shell pipeline:
 
 - ``read_journal``: ``journalctl`` for this boot or a time window, one unit
   (user or system), a minimum priority and a text filter, newest last.
-- ``user_services`` / ``user_service_action``: ``systemctl --user`` units.
+- ``user_services`` / ``user_service_action``: ``systemctl --user`` units,
+  with the user's timers, the unit each starts and its next run.
   System units are not changed here (they need root; see the broker rule).
 - ``processes``: the top processes by CPU or memory (``ps``);
   ``stop_process`` ends one by pid or name and is ``danger``, because the
@@ -25,6 +26,7 @@ model's context small.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -70,11 +72,31 @@ def read_journal(arguments: dict[str, Any]) -> str:
     return text or "No matching journal entries."
 
 
+def _user_timers() -> list[str]:
+    """One line per user timer: the unit it starts and when it next runs. [] when systemd cannot list them as JSON."""
+    listing = run_command(["systemctl", "--user", "list-timers", "--all", "--no-pager", "--output=json"], timeout=15)
+    try:
+        timers = json.loads(listing["stdout"]) if listing["ok"] else []
+    except ValueError:
+        return []
+    lines = []
+    for timer in timers if isinstance(timers, list) else []:
+        if not isinstance(timer, dict) or not timer.get("unit"):
+            continue
+        due = timer.get("next")  # microseconds since the epoch; absent or 0 when nothing is scheduled
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(due / 1e6)) if isinstance(due, (int, float)) and due else ""
+        lines.append(f"{timer['unit']} starts {timer.get('activates') or 'its unit'}, "
+                     + (f"next run {when}" if when else "no run scheduled"))
+    return lines
+
+
 def user_services(arguments: dict[str, Any]) -> str:
     output = run_checked(["systemctl", "--user", "list-units", "--type=service", "--all", "--no-pager", "--no-legend"])
     failed = [line for line in output.splitlines() if " failed " in line]
     running = [line.split()[0] for line in output.splitlines() if " running " in line]
-    return (f"Running: {', '.join(running) or 'none'}\nFailed: " + ("\n".join(failed) or "none"))
+    timers = _user_timers()
+    return (f"Running: {', '.join(running) or 'none'}\nFailed: " + ("\n".join(failed) or "none")
+            + ("\nTimers:\n" + "\n".join(timers) if timers else ""))
 
 
 def user_service_action(arguments: dict[str, Any]) -> str:
@@ -335,7 +357,8 @@ def developer_tools() -> list[Tool]:
              object_schema({"since": text, "unit": text, "user_unit": {"type": "boolean"}, "priority": text,
                             "contains": text, "lines": {"type": "integer"}}), RISK_READ, read_journal,
              summarize=lambda a: "Read the system log"),
-        Tool("user_services", "The user's background services: which run and which failed.", object_schema(),
+        Tool("user_services", "The user's background services: which run and which failed, and the timers that "
+             "start services on a schedule with their next run.", object_schema(),
              RISK_READ, user_services, summarize=lambda a: "List background services", allow_repeated_calls=True),
         Tool("user_service_action", "Start, stop, restart or show the status of one of the user's services.",
              object_schema({"unit": text, "action": {"type": "string", "enum": ["start", "stop", "restart", "status"]}},

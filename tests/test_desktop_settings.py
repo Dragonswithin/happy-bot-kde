@@ -190,6 +190,18 @@ class DisplayAndThemeTest(unittest.TestCase):
             system.restore_display_mode(entry["data"])
             self.assertEqual((state["currentModeId"], state["scale"]), ("2", 1.5))
 
+    def test_the_display_list_gives_the_refresh_rate_of_the_mode_in_use(self):
+        first = {**OUTPUT, "priority": 1, "size": {"width": 1920, "height": 1080}}
+        second = {**OUTPUT, "name": "DP-2", "priority": 2, "currentModeId": "9", "scale": 1,
+                  "size": {"width": 2560, "height": 1440},
+                  "modes": [{"id": "9", "size": {"width": 2560, "height": 1440}, "refreshRate": 143.981}]}
+        unknown = {**first, "name": "DP-3", "priority": 3, "currentModeId": "missing"}
+        with mock.patch.object(system, "_outputs", return_value=[first, second, unknown]):
+            listed = system.list_displays({}).splitlines()
+        self.assertEqual(listed[0], "HDMI-A-1: on, 1920x1080, 120 Hz, scale 1.5, primary")
+        self.assertEqual(listed[1], "DP-2: on, 2560x1440, 144 Hz, scale 1")
+        self.assertNotIn("Hz", listed[2])  # a mode the display does not list is not guessed
+
     def test_the_global_theme_is_found_by_its_name(self):
         ran = []
 

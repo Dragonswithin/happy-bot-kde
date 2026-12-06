@@ -219,11 +219,39 @@ class ActivityTests(RuntimeDirTest):
         with self.assertRaisesRegex(ToolFailure, "'limit'"):
             undo.recent_activity({"limit": 0})
 
+    def test_a_failed_call_is_logged_as_failed_and_reported_by_both_tools(self) -> None:
+        from happy_bot.permissions import ApprovalBroker, PermissionGate
+        runtime = self.root / "run" / "happy-bot"
+        runtime.mkdir()
+        gate = PermissionGate("danger", ApprovalBroker(), lambda event: None, threading.Event(), runtime_dir=runtime)
+        self.assertTrue(gate.check("1", "move_path", {"source": "/a"}, "change", "Move /a", "")[0])
+        gate.record_failure("move_path", {"source": "/a"}, "change", "the source\n is   missing")
+        self.assertTrue(gate.check("2", "set_volume", {"percent": 30}, "change", "Set the volume", "")[0])
+        gate.record_failure("read_text_file", {"path": "/b"}, "read", "unreadable")  # reads are not logged at all
+        log = [json.loads(line) for line in (runtime / "actions.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["tool"], r["outcome"]) for r in log],
+                         [("move_path", "ran without asking"), ("move_path", "failed"), ("set_volume", "ran without asking")])
+        self.assertEqual(log[1]["error"], "the source is missing")
+        activity = undo.recent_activity({})
+        self.assertIn("move_path  [failed]", activity)
+        self.assertIn("error: the source is missing", activity)
+        usage = undo.tool_usage({}).splitlines()
+        self.assertIn("move_path: ran 1, failed 1, declined 0", usage)
+        self.assertIn("set_volume: ran 1, failed 0, declined 0", usage)
+        self.assertTrue(usage[-1].startswith("Last failed call: move_path at "))
+        self.assertTrue(usage[-1].endswith("(the source is missing)"))
+
 
 class TurnActionsTests(unittest.TestCase):
     class Gate:
+        def __init__(self):
+            self.failures = []
+
         def check(self, call_id, tool, arguments, risk, summary, detail):
             return (False, "The user declined.") if tool == "risky" else (True, "")
+
+        def record_failure(self, tool, arguments, risk, error):
+            self.failures.append((tool, risk, error))
 
     class Provider:
         def __init__(self, *replies):
@@ -247,13 +275,16 @@ class TurnActionsTests(unittest.TestCase):
         ])
         calls = [ToolCallReady(ToolCall(str(index), name, {})) for index, name in enumerate(["look", "change", "broken", "risky"])]
         events = []
+        gate = self.Gate()
         run_turn(self.Provider(calls, [TextDelta("Done everything!")]), [Message("user", "go")], registry,
-                 events.append, threading.Event(), gate=self.Gate())
+                 events.append, threading.Event(), gate=gate)
         self.assertEqual(events[-1]["actions"], [
             {"summary": "Change it", "outcome": "done"},
             {"summary": "Try it", "outcome": "failed"},
             {"summary": "Delete it", "outcome": "declined"},
         ])
+        # Only the call that was let through and then failed is reported to the action log as failed.
+        self.assertEqual(gate.failures, [("broken", RISK_CHANGE, "no")])
 
     def test_hosted_models_get_redacted_tool_results(self) -> None:
         registry = ToolRegistry([Tool("read", "Read.", object_schema(), RISK_READ, lambda a: "password=hunter22")])
