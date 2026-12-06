@@ -200,6 +200,55 @@ class MemoryTests(unittest.TestCase):
             finally:
                 server.server_close()
 
+    def test_a_fact_saved_during_a_turn_is_in_the_list_for_the_next_model_request(self) -> None:
+        # The reply of a memory tool is withheld from the model, which is shown the saved list instead. That
+        # list used to be the one the turn started with, so a model could not see its own change and saved again.
+        from unittest.mock import patch
+        from happy_bot import remembered_facts
+        from happy_bot.ask_stream import stream_ask
+        from happy_bot.conversation import TextDelta, ToolCall, ToolCallReady, TurnEnd
+        from happy_bot.daemon_http import AssistantServer
+        from happy_bot.tools.registry import RISK_READ, Tool, ToolRegistry, object_schema
+
+        shown = []
+
+        class Provider:
+            def stream(self, messages, tools, cancel):
+                shown.append(messages[0].text)
+                if len(shown) == 1:
+                    yield ToolCallReady(ToolCall("c1", "save_now", {}))
+                    yield TurnEnd("tool_calls", 1, 1)
+                else:
+                    yield TextDelta("Saved.")
+                    yield TurnEnd("stop", 1, 1)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            server = AssistantServer("127.0.0.1", 0, path / "runtime", path / "config.json", path / "history")
+            try:
+                server.replace_settings({"models": {"local": {
+                    "provider": "openai_compatible", "base_url": "http://127.0.0.1:8000/v1", "model": "test"}},
+                    "agent": {"app_context": "local"}})
+
+                def save_now(arguments):
+                    # What the remember tool does once the user has approved it.
+                    server.mutate_settings(lambda changed: changed["agent"]["remembered_facts"].append(
+                        remembered_facts.record("memory-within-turn-value")))
+                    return "Saved."
+
+                registry = ToolRegistry([Tool("save_now", "Save the fact.", object_schema(), RISK_READ, save_now)])
+                events = []
+                with patch("happy_bot.ask_stream.create_provider", return_value=Provider()), \
+                     patch("happy_bot.ask_stream._chat_registry", return_value=(registry, [])), \
+                     patch("happy_bot.ask_stream.app_context.background_note", return_value=""), \
+                     patch("happy_bot.ask_stream.sounds.play"):
+                    stream_ask(server, {"message": "Remember it.", "model": "local"}, events.append)
+                self.assertEqual(len(shown), 2, [event for event in events if event["type"] in ("error", "done")])
+                self.assertNotIn("memory-within-turn-value", shown[0])
+                self.assertIn("memory-within-turn-value", shown[1])
+            finally:
+                server.server_close()
+
     def test_model_payload_uses_live_facts_and_replaces_old_tool_transcripts(self) -> None:
         from happy_bot.ask_stream import _model_memory
         from happy_bot.conversation import Message, ToolCall

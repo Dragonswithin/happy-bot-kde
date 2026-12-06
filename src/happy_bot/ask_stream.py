@@ -306,7 +306,8 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         token = project_workspace.current_chat.set(chat)
         try:
             _run_chain(chain, conversation, registry, emit, gate, agent, turn_image, body.get("walkthrough") is True,
-                       files, router=router)
+                       files, router=router,
+                       current_facts=lambda: server.settings["agent"]["remembered_facts"])
         finally:
             project_workspace.current_chat.reset(token)
     finally:
@@ -398,8 +399,11 @@ def _delegate_tool(candidates, select):
                 RISK_READ, delegate, ends_turn=True, requires_separate_call=True)
 
 
-def _run_chain(chain, conversation, registry, emit, gate, agent, turn_image=None, walkthrough=False, files=(), router=""):
-    """Give the request to each model in turn until one finishes it (see the module docstring)."""
+def _run_chain(chain, conversation, registry, emit, gate, agent, turn_image=None, walkthrough=False, files=(), router="",
+               current_facts=None):
+    """Give the request to each model in turn until one finishes it (see the module docstring).
+
+    ``current_facts`` reads the remembered facts as they are now, for ``_attempt``."""
     carried: list[dict[str, str]] = []
     forward = emit
     remaining = list(chain)
@@ -413,7 +417,7 @@ def _run_chain(chain, conversation, registry, emit, gate, agent, turn_image=None
                         hold_first_error=not last, hand_over=not router and model.get("hand_over_long", False) and not last,
                         candidates=remaining if name == router else (), succeeded=succeeded, repeated_calls=repeated_calls,
                         turn_image=turn_image, walkthrough=walkthrough, files=files,
-                        delegated_from=delegated_from)
+                        delegated_from=delegated_from, current_facts=current_facts)
         if held is None:
             return
         if held["type"] == "delegate":
@@ -603,8 +607,13 @@ def opening_request(server, name: str, message: str = "Hello") -> tuple[list[Mes
 def _attempt(provider, name: str, model: dict[str, Any], conversation, registry, emit, gate, agent,
              hold_first_error: bool, hand_over: bool = False, turn_image: str | None = None,
              walkthrough: bool = False, files=(), candidates=(), succeeded=None, repeated_calls=None,
-             delegated_from=None) -> dict[str, Any] | None:
+             delegated_from=None, current_facts=None) -> dict[str, Any] | None:
     """Run the turn on one model; return a held event, or None when the turn ended here.
+
+    ``current_facts`` returns the remembered facts as they are now. ``agent`` is the copy of the settings
+    this turn started with, and a remember or forget call during the turn replaces the settings, so
+    without it the model would be shown the list from before its own change (with the tool's reply
+    withheld by ``_model_memory``) and could not tell that the change happened.
 
     With ``hold_first_error``, an error before anything happened is returned instead of shown, so the
     caller can try the next model with the same conversation. With ``hand_over``, any error, and a
@@ -644,7 +653,8 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
     request_time = datetime.now().astimezone()
 
     def prepare(history):
-        prepared = _prepare_model_input(history, model, agent, turn_image, walkthrough, can_delegate=bool(candidates))
+        now = agent if current_facts is None else {**agent, "remembered_facts": current_facts()}
+        prepared = _prepare_model_input(history, model, now, turn_image, walkthrough, can_delegate=bool(candidates))
         if delegated_from is not None and prepared and prepared[0].role == "system":
             prepared[0] = replace(prepared[0], text=prepared[0].text +
                                   f"\nYou are {json.dumps(name)}, the assistant receiving a successful handoff from "
