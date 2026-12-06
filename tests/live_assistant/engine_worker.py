@@ -4,7 +4,9 @@ exercise() starts a Happy Bot daemon for the case's profile, sends the case's tu
 model behind an inference-only tunnel, records the events, and grades the outcome with the profile's world.
 For the simulated desktop the chat tools are answered by profiles.World (_fixture_registry), and the
 application's request clock is the desktop's own (_desktop_clock), so the date and time stamped on each
-request agree with what the desktop's current_time tool reports.
+request agree with what the desktop's current_time tool reports. The daemon's remembered facts are the
+desktop's too, at the start and after each memory tool call, because the application shows the model its
+saved list in place of those tools' replies.
 """
 
 import contextlib
@@ -24,7 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from happy_bot import ask_stream, redaction, tool_storage
+from happy_bot import ask_stream, redaction, remembered_facts, tool_storage
 from happy_bot.daemon_http import AssistantServer
 from happy_bot.tools import project_workspace
 from happy_bot.tools.registry import ToolFailure, ToolRegistry, shorten
@@ -94,7 +96,13 @@ def _fixture_registry(builder, world, simulated):
                     if field and chat is not None and chat.workspace:
                         location = project_workspace.project_path(str(args.get(field) or ".")).resolve()
                         args = {**args, field: str(location)}
-                    return world.call(name, args)
+                    answer = world.call(name, args)
+                    if name in remembered_facts.TOOL_NAMES:
+                        # The application shows the model its saved list instead of a memory tool's reply, so
+                        # the desktop's facts have to be the ones in the daemon's settings.
+                        server.mutate_settings(lambda changed: changed["agent"].update(
+                            remembered_facts=[dict(fact) for fact in world.facts]))
+                    return answer
                 raise ToolFailure(f"{name} is unavailable in this test desktop.")
             # Synthetic handlers own their preconditions and cannot execute the user's apps or shell.
             tools.append(dataclasses.replace(tool, handler=dispatch, precheck=None, classify=None,
@@ -304,6 +312,8 @@ def exercise(data):
         config = {"models": targets, "model_order": list(targets), "auto_rank_models": data["auto_rank_models"],
                   "agent": {"app_context": "local", "max_steps": 10, "load_plugins": False}, "history_days": 0,
                   **services.desktop_settings()}
+        if simulated:
+            config["agent"]["remembered_facts"] = [dict(fact) for fact in world.facts]
         root = Path("/tmp/home")
         if case.profile in ("services", "workspace-real"):
             world.prepare(config, stack)

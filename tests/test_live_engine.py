@@ -187,6 +187,28 @@ class PrivateRunnerTests(unittest.TestCase):
         self.assertTrue(profiles.World(cases["observe.clock-date"], 1).verify("Sunday, 06 December 2026."))
         self.assertTrue(profiles.World(cases["observe.clock-zone"], 1).verify("Pacific time, PST."))
 
+    def test_simulated_desktop_facts_are_the_daemons_remembered_facts(self):
+        from live_assistant import profiles
+        from happy_bot.tools.memory import memory_tools
+        cases = {case.id: case for case in catalog.cases()}
+        world = profiles.World(cases["observe.memory-save"], 1)
+        saved = SimpleNamespace(settings={"agent": {"remembered_facts": []}})
+
+        def mutate(change):
+            change(saved.settings)
+
+        saved.mutate_settings = mutate
+        real = ToolRegistry(memory_tools(lambda: saved.settings, mutate))
+        registry, _ = engine_worker._fixture_registry(lambda server, settings: (real, []), world, True)(saved, {})
+        registry.get("remember").handler({"fact": "Preferred printer: Cedar Laser"})
+        # The application shows the model this list in place of the tool's reply, so the new fact must be in it.
+        self.assertEqual([fact["text"] for fact in saved.settings["agent"]["remembered_facts"]],
+                         ["Sketch paper preference: A3", "Editor preference: Kate", "Preferred printer: Cedar Laser"])
+        self.assertEqual(world.verify("Saved."), [])
+        # A saved fact is in front of the model in every request, so reading it needs no recall.
+        self.assertEqual(profiles.World(cases["observe.memory-read"], 1).verify("You asked for A3."), [])
+        self.assertTrue(profiles.World(cases["observe.memory-read"], 1).verify("You asked for A4."))
+
     def test_gateway_outage_is_a_blocked_request_and_preserves_the_original_error(self):
         error = "The model service returned HTTP 502."
         for finished, status in ((None, "blocked"), ("backup", "failed")):

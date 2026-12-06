@@ -838,6 +838,10 @@ class World:
             elif self.case.id in ("observe.active-title", "observe.active-app") and name == "list_windows":
                 result = next((line for line in result.splitlines() if "[active" in line), "")
             results.append((name, result))
+        if "recall" in self.case.tools:
+            # Likewise the saved facts: the application lists them in every request (engine_worker.py keeps
+            # the daemon's list the same as the desktop's) and withholds the memory tools' own replies.
+            results.append(("recall", "\n".join(remembered_facts.display(fact) for fact in self.facts)))
         if "current_time" in self.case.tools:
             # The application stamps every request with the desktop's date and time (engine_worker.py gives it
             # this clock), so the model has read the clock whether or not it also calls the tool.
