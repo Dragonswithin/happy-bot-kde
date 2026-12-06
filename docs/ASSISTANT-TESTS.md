@@ -113,6 +113,10 @@ scripts/test_assistant.py continue-matrix RUN --defer-model qwen4-35b-a3b-q4_K_M
 
 The segment manifest lists the names in `deferred_models`. Omit the flag to return those checks to the queue, for example to use them as a second sample when measuring how often an answer varies.
 
+### Let an unattended run collect failures
+
+`--keep-going N` lets one segment continue past up to N failed checks instead of stopping at the first. Each one stays failed in the ledger, and the segment ends by listing their positions. Use it when nobody is watching and the failures so far have been the model's own, so they can be reviewed together. Keep N small: a fixture or grader defect usually fails every wording of a scenario, and those attempts are wasted. A blocked check still stops the segment at once. After the review, fix what was a tool, fixture or grader defect, defer what needs a decision, and continue as usual.
+
 ### Finish on one build
 
 `--status` counts passes **across recorded builds**. After a run with repairs, that number says each check passed on some build, and the last repair could have changed an answer that passed before it. Before calling the matrix green, start a fresh run of the same selection on the final checkout, for example `scripts/test_assistant.py full --model @routed`, and report its first attempts separately from the repaired ones.

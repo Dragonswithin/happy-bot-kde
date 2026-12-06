@@ -519,6 +519,9 @@ def get_parser():
     rolling.add_argument("--defer-model", action="append", default=[], metavar="MODEL",
                          help="Leave every check scheduled for this model selection outstanding for this segment, "
                               "such as the pinned repeat of the only configured model. Repeat for more selections.")
+    rolling.add_argument("--keep-going", type=int, default=0, metavar="N",
+                         help="Continue past up to N failed checks in this segment and review them together "
+                              "afterwards. A blocked check still stops the segment.")
     rolling.add_argument("--recheck-row", action="append", type=int, default=[], metavar="N",
                          help="Recheck the current passing receipt at original position N. Repeat for additional positions.")
     rolling.add_argument("--reason", default="", help="Describe the evidence for the registered rechecks.")
@@ -547,7 +550,7 @@ def main(args=None):
                                position=options.status_row, defer_input_rows=options.defer_input_row,
                                defer_models=options.defer_model, recheck_rows=options.recheck_row,
                                reason=options.reason, retry_reason=options.retry_same_build, max_checks=options.max_checks,
-                               handoff=options.handoff)
+                               handoff=options.handoff, keep_going=options.keep_going)
     quick_first = getattr(options, "quick_first", False)
     if quick_first and any((options.area, options.case, options.model, options.variant)):
         raise ValueError("--quick-first requires an unfiltered full run.")

@@ -313,6 +313,23 @@ class MatrixContinuationTests(unittest.TestCase):
         self.assertEqual(self.executed(), ["beta", "gamma", "alpha", "pinned-image"])
         self.assertEqual(self.view()["counts"], {"passed": 4})
 
+    def test_an_unattended_segment_continues_past_a_bounded_number_of_failures(self):
+        self.original([("alpha", None), ("beta", None), ("gamma", None), ("delta", None), ("epsilon", None)])
+        # Two failures are allowed; the third stops the segment, leaving the rest pending.
+        self.answers.extend(("failed", "passed", "failed", "failed"))
+        self.assertEqual(self.invoke("--keep-going", "2"), 1)
+        self.assertEqual(self.executed(), ["alpha", "beta", "gamma", "delta"])
+        self.assertEqual(self.view()["counts"], {"failed": 3, "passed": 1, "pending": 1})
+        segment = rolling._segment_dirs(rolling._chain(self.folder))[-1]
+        self.assertEqual(runner.load(segment / "manifest.json")["failure_budget"], 2)
+        # A blocked check stops at once whatever the budget, because the environment is wrong.
+        self.current = stamp("repair B")
+        self.answers.extend(("passed", "blocked"))
+        self.assertEqual(self.invoke("--keep-going", "5"), 2)
+        self.assertEqual(self.executed()[4:], ["alpha", "gamma"])
+        with self.assertRaisesRegex(ValueError, "--keep-going"):
+            self.invoke("--keep-going", "-1")
+
     def test_recheck_incorrect_historical_pass_with_stated_reason(self):
         self.original([("alpha", None), ("beta", "passed"), ("gamma", "failed")])
         self.answers.extend(["failed"])

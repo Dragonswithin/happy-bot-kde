@@ -8,6 +8,9 @@ combines the original rows and every segment into one status per original positi
 A segment can leave work outstanding on purpose: ``defer_input_rows`` names positions that wait for a person's
 decision, and ``defer_models`` names whole model selections (for example the pinned repeat of the only
 configured model). Deferred checks keep their recorded status and return to the queue when the flag is omitted.
+``keep_going`` (the segment's ``failure_budget``) lets an unattended segment continue past that many failed
+checks instead of stopping at the first; each stays failed in the ledger for review, and a blocked check
+still stops the segment.
 
 The runtime lock (``.run.lock``) allows one acceptance run at a time. A worker stops before its next check when
 the working source no longer matches the segment's snapshot, so results always belong to the build that ran them.
@@ -244,11 +247,13 @@ def launch(segment, lock_fd):
 
 
 def continue_matrix(original, *, retry_reason="", status=False, position=None, recheck_rows=(), defer_input_rows=(),
-                    defer_models=(), reason="", max_checks=None, handoff=None):
+                    defer_models=(), reason="", max_checks=None, handoff=None, keep_going=0):
     if max_checks is not None and (max_checks < 1 or status):
         raise ValueError("--max-checks requires a positive number of checks to execute")
+    if keep_going < 0:
+        raise ValueError("--keep-going takes the number of failed checks to continue past")
     if status:
-        if retry_reason or reason or recheck_rows or defer_input_rows or defer_models or handoff:
+        if retry_reason or reason or recheck_rows or defer_input_rows or defer_models or handoff or keep_going:
             raise ValueError("Inspecting status does not register rechecks or change retry authorization")
         from .rolling_status import display
         display(view(original), position=position)
@@ -308,7 +313,8 @@ def continue_matrix(original, *, retry_reason="", status=False, position=None, r
                     any(attempt["status"] in ISSUES for attempt in j["attempts"])]
         segment = {"id": segment_id, "previous": previous, "original": original.name, "created_at": _time(),
                    "source": source, "live_root": str(runner.ROOT), "positions": positions, "schedule_count": len(positions),
-                   "deferred_input_rows": sorted(deferred), "deferred_models": sorted(held_models), "require_pass": required, "same_build_stops": sorted(same_build - ({first} if retry_reason else set())),
+                   "deferred_input_rows": sorted(deferred), "deferred_models": sorted(held_models),
+                   "failure_budget": keep_going, "require_pass": required, "same_build_stops": sorted(same_build - ({first} if retry_reason else set())),
                    "retry_same_build_reason": retry_reason, "seed": baseline["seed"], "configuration": baseline["configuration"],
                    "models": baseline["models"]}
         saved_plan = runner.load(original / "manifest.json").get("handoff")
@@ -341,6 +347,9 @@ def run_segment(segment, by_id, models, *, verify_source=True, parent_pid=None):
     baseline = runner.load(segment.parents[1] / "manifest.json")
     jobs = baseline["jobs"]
     required = set(manifest["require_pass"])
+    # An unattended segment may continue past this many failed checks, to be triaged together afterwards.
+    # A blocked check always stops it: the environment is wrong, and later results would not mean much.
+    budget, failed = manifest.get("failure_budget", 0), []
     for pos in manifest["positions"]:
         if parent_pid is not None and os.getppid() != parent_pid:
             print("The matrix launcher stopped. The next check remains pending.", flush=True)
@@ -357,8 +366,15 @@ def run_segment(segment, by_id, models, *, verify_source=True, parent_pid=None):
         row = runner.perform_one(segment, job, pos, len(jobs), runner.elapsed_seed(baseline["seed"], job[0]),
                                  by_id, models, require_pass=pos in required, handoff=manifest.get("handoff"))
         if row["status"] not in FINISHED:
+            if row["status"] == "failed" and len(failed) < budget:
+                failed.append(pos)
+                print(f"Check {pos} failed; continuing ({budget - len(failed)} more allowed in this segment).", flush=True)
+                continue
             print(f"Stopped on check {pos}. After the fix run scripts/test_assistant.py continue-matrix {baseline['original']}", flush=True)
             return 1 if row["status"] == "failed" else 2
+    if failed:
+        print("Segment finished with failed checks to review: " + ", ".join(map(str, failed)), flush=True)
+        return 1
     return 0
 
 
