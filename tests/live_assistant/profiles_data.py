@@ -68,7 +68,15 @@ DRIVES = (
 # without bytes that is not listed counts as one MiB.
 FILE_SIZES_MIB = {"/fixture/Scans/panorama.tif": 184, "/fixture/Scans/ledger-old.pdf": 3, "/fixture/Scans/carton.png": 2,
                   "/fixture/Scans/pass.pdf": 12, "/fixture/Scans/pass-copy.pdf": 12}
+# How many days ago a file last changed, for the file search. A file not listed changed FILE_AGE_DAYS ago, and one
+# a tool writes during a check is new.
+FILE_AGES_DAYS = {"/fixture/Scans/panorama.tif": 40, "/fixture/Scans/ledger-old.pdf": 152, "/fixture/Scans/carton.png": 1,
+                  "/fixture/Scans/pass.pdf": 31}
+FILE_AGE_DAYS = 20
 PRINT_JOBS = {"Cedar-24": "held", "Cedar-25": "pending"}
+# Hosts the network check can resolve: the address, the ports that accept a connection, and whether the host
+# answers at all (one that does not lets a ping and a connection time out).
+NETWORK_HOSTS = {"press.fixture.test": ("192.0.2.63", (631,), True), "archive.fixture.test": ("192.0.2.99", (), False)}
 VPN_PROFILES = {"Workshop Tunnel": True, "Archive": False}
 AUDIO_DEVICES = {"output": ("Desk Speakers", "HDMI Out"), "input": ("Internal Mic", "Copper Mic")}
 # name, signal percent, security ("" is an open network)

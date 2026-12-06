@@ -87,7 +87,7 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already exists"):
             w.call("make_playlist", {**args, "include": ["Sea Glass"]})
         self.assertEqual(w.call("read_text_file", {"path": path}), content)
-        with self.assertRaisesRegex(ValueError, "No matching tracks"):
+        with self.assertRaisesRegex(ValueError, "nothing in /tmp/home/Music matches"):
             w.call("make_playlist", {"name": "Missing", "include": ["unknown artist"]})
 
     def test_mute_preserves_volume_and_level_changes_preserve_mute(self):

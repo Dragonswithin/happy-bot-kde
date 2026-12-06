@@ -148,10 +148,10 @@ def change(world, name, a):
             found = [key for number, key in enumerate(open_items, 1)
                      if wanted == str(number) or (wanted and not wanted.isdigit() and wanted in todos[key]["text"].casefold())]
             if len(found) != 1:
-                raise ValueError("Specify one open to-do from list_todos.")
+                raise ValueError(f"Say which to-do:\n{world.read('list_todos', {})}")
             ident = found[0]
         if ident not in todos:
-            raise ValueError("No task has that ID. Use an ID from list_todos.")
+            raise ValueError("That task no longer exists.")
         given, defaulted = {}, False
         if name == "edit_todo":
             given = task_fields(a)
@@ -169,7 +169,7 @@ def change(world, name, a):
         return task_receipt(action, ident, world.current_todos().get(ident, todos[ident]), given, defaulted)
     if name in ("add_event", "change_event"):
         if a.get("last_day"):
-            a = {**a, "end": (date.fromisoformat(a["last_day"]) + timedelta(days=1)).isoformat()}
+            a = {**a, "end": (moment(a["last_day"], "last_day").date() + timedelta(days=1)).isoformat()}
         elif a.get("end_time"):
             a = {**a, "end": a["end_time"]}
     if name == "add_event":

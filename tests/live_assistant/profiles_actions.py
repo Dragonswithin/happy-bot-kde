@@ -23,11 +23,13 @@ the value it already has is not recorded.
 """
 
 import json
+import posixpath
 import re
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 from . import profiles_files as files
+from .profiles_arguments import tidy
 from . import profiles_schedule as schedule
 from .profiles_backends import reachable_phone, user_units
 from .profiles_shell import started_in, terminal_report
@@ -53,11 +55,24 @@ FIELD_GROUPS = {
     "make_picture": ("picture", "prompt size edit", {}),
     "send_sms": ("sms", "phone_number message", {"phone_number": "number"}),
 }
+CONFIG_FOLDER = "/tmp/home/.config"
 WINDOW_FIELDS = {"move_resize_window": "x y width height", "set_window_state": "minimized fullscreen keep_above desktop"}
 # The settings KDE describes in this session, with their choices (None is true or false).
 KDE_SETTINGS = {("kdeglobals", "KDE", "SingleClick"): None,
                 ("kwinrc", "Windows", "FocusPolicy"): ("ClickToFocus", "FocusFollowsMouse", "FocusUnderMouse",
                                                        "FocusStrictlyUnderMouse")}
+
+
+def kde_file(value):
+    """The KDE settings file a tool was given, as its name inside the configuration folder.
+
+    A file outside that folder, by a full path or by a relative name that climbs out of it, is refused as
+    tool_storage.checked_kde_file refuses it."""
+    given = value.strip()
+    path = tidy(given if given.startswith(("/", "~")) else posixpath.join(CONFIG_FOLDER, given))
+    if not path.startswith(CONFIG_FOLDER + "/"):
+        raise ValueError(f"{given} is not a settings file in {CONFIG_FOLDER}. Give a file name such as kwinrc.")
+    return path[len(CONFIG_FOLDER) + 1:]
 
 
 def player(a):
@@ -88,7 +103,7 @@ def apply(world, name, a):
         return f"Power profile set to {a['profile']}."
     if name == "set_brightness":
         if not 1 <= a["percent"] <= 100:
-            raise ValueError("Brightness percentage must be between 1 and 100.")
+            raise ValueError("'percent' must be a number from 1 to 100")
         put("brightness.percent", a["percent"])
         return world.read("get_brightness", {})
     if name == "set_night_light":
@@ -117,7 +132,7 @@ def apply(world, name, a):
     if name == "set_wallpaper":
         image, folder = a.get("image"), a.get("folder")
         if bool(image) == bool(folder):
-            raise ValueError("Choose one wallpaper image or slideshow folder.")
+            raise ValueError("give either 'image' (one picture) or 'folder' (a slideshow of its pictures)")
         if image:
             if not world.exists(image) or world.is_directory(image):
                 raise ValueError(f"{image} is not an image file or wallpaper package that exists")
@@ -135,9 +150,9 @@ def apply(world, name, a):
         return f"Wallpaper is now a slideshow of the pictures in {folder}."
     if name == "set_volume":
         if not a:
-            raise ValueError("Give a volume percentage, a mute state, or both.")
+            raise ValueError("give 'percent' (0 to 150), 'mute' (true or false), or both")
         if "percent" in a and not 0 <= a["percent"] <= 150:
-            raise ValueError("Volume percentage must be between 0 and 150.")
+            raise ValueError("'percent' must be a number from 0 to 150")
         # A level or a mute state sent with the value it already has changes nothing.
         current = {"percent": state.get("audio.percent", world.readings["@volume"]), "mute": state.get("audio.mute", False)}
         for key in ("percent", "mute"):
@@ -160,7 +175,14 @@ def apply(world, name, a):
                 raise ValueError("only files, folders and web links can be opened")
             if not world.exists(location):
                 raise ValueError(f"{location} no longer exists")
-        put("opened.location", location)
+        # The desktop opens a folder in the file manager and an office file in the office suite, as open_folder
+        # and open_office_file do with the same path: one request, so one state.
+        if world.is_directory(location):
+            put("opened.folder", location)
+        elif location.startswith("/") and viewer(location).startswith("LibreOffice"):
+            put("office.open", location)
+        else:
+            put("opened.location", location)
         return f"Opened {location}."
     if name == "open_office_file":
         if not world.exists(a["path"]) or world.is_directory(a["path"]):
@@ -336,7 +358,7 @@ def apply(world, name, a):
         return f"Asked {len(closing)} windows to close (any with unsaved work will ask first):\n" + "\n".join(closing)
     if name == "change_panel":
         if str(a.get("panel", 7)) != "7":
-            raise ValueError(f"No panel {a['panel']}.")
+            raise ValueError(f"there is no panel {a['panel']}; list_panels shows the panels")
         fields("panels.7", "alignment location height floating hiding lengthMode")
         return "Done. Plasma now shows " + world.read("list_panels", {}) + "."
     if name == "set_app_volume":
@@ -384,7 +406,7 @@ def apply(world, name, a):
             supplied = target
             target = next((item for item in names if item.casefold() == supplied.strip().casefold()), "")
             if not target:
-                raise ValueError(f"No {typ} named {supplied!r}. Existing names: {', '.join(names)}.")
+                raise ValueError(f"there is no {label} '{supplied}'. {world.read('list_workspaces', {})}")
         new = str(a.get("name", "")).strip()
         if act in ("create", "rename"):
             if not new:
@@ -400,7 +422,7 @@ def apply(world, name, a):
             put(f"{typ}.{new}.exists", True)
             return f"Created the {label} {new}."
         if act == "remove" and len(names) == 1:
-            raise ValueError("The last workspace cannot be removed.")
+            raise ValueError("the last virtual desktop cannot be removed")
         active = state.get(typ + ".current", names[0])
         put(f"{typ}.{target}.exists", False)
         if act == "rename":
@@ -491,9 +513,9 @@ def apply(world, name, a):
         return f'Pressed {", ".join(a["keys"])} in "{window}" (id {target.id}).'
     if name == "set_default_application":
         names = ("Chromium", "Firefox", "KMail", "Okular", "Elisa", "Kate")
-        app = next((name for name in names if name.casefold() == a["application"].casefold()), None)
+        app = next((name for name in names if name.casefold() == a["application"].strip().casefold()), None)
         if app is None:
-            raise ValueError("No matching installed application")
+            raise ValueError(f"'{a['application'].strip()}' matches 0 applications (none); give the exact name")
         for mime in _mime_types(a["kind"]):
             put("defaults." + mime, app)
         return f"{app} now opens {a['kind']}."
@@ -501,22 +523,25 @@ def apply(world, name, a):
         target = a.get("application", a.get("entry", "")).strip()
         names = {"inkscape": "Inkscape", "syncthing": "Syncthing", "discord": "Discord"}
         app = names.get(target.casefold().removesuffix(".desktop"))
-        if not app:
-            raise ValueError(f"No matching application: {target}")
+        if not app or (name == "remove_autostart" and not state.get("autostart." + app)):
+            raise ValueError(f"'{target}' matches 0 applications; give the exact name" if name == "add_autostart"
+                             else f"say which entry. {world.read('list_autostart', {})}")
         key = "autostart." + app
         if name == "add_autostart":
             if state.get(key):
-                return f"{app} already has a login entry."
+                return f"{app} already starts at login."
             put(key, True)
             return f"{app} will start at login."
-        if not state.get(key):
-            raise ValueError("No matching login entry.")
         put(key, False)
         return f"{app} no longer starts at login (its entry is in the trash)."
     if name == "launch_application":
         matches = match_applications(a["name"], APPLICATIONS)
-        if len(matches) != 1:
-            raise ValueError("Expected a unique installed application.")
+        if not matches:
+            raise ValueError(f"no installed application matches '{a['name'].strip()}'. "
+                             "Use list_applications to see what exists.")
+        if len(matches) > 1:
+            options = ", ".join(f"{app['name']} [{app['id']}]" for app in matches[:10])
+            raise ValueError(f"several applications match '{a['name'].strip()}': {options}. Give the exact name or id.")
         app = matches[0]["name"]
         put(f"apps.{app}.running", True)
         return f"Started {app}."
@@ -541,7 +566,10 @@ def apply(world, name, a):
                       if removable and target in (label, disk, partition)
                       and state.get(f"drive.{label}.action") != "eject"), None)
         if found is None:
-            raise ValueError("Use the exact label or /dev path of a removable drive from list_drives.")
+            fixed = any(target in (label, disk, partition) and not removable
+                        for label, disk, partition, _, _, removable, _, _ in DRIVES)
+            raise ValueError(f"{target} is an internal drive; only removable drives are handled here" if fixed
+                             else f"no drive {target}. {world.read('list_drives', {})}")
         label, partition = found
         put(f"drive.{label}.action", a["action"])
         return {"mount": f"Mounted {partition} at /media/{label}.", "unmount": f"Unmounted {partition}.",
@@ -553,9 +581,9 @@ def apply(world, name, a):
         put(f"vpn.{matches[0]}.connected", a["connect"])
         return f"{matches[0]} is " + ("connected." if a["connect"] else "disconnected.")
     if name == "bluetooth_action":
-        wanted = a["device"].strip().casefold()
+        wanted = a["device"].strip().lower()
         if not wanted or wanted not in "reed buds":
-            raise ValueError("Specify one known accessory from bluetooth_devices. Network tunnels use set_vpn.")
+            raise ValueError(f"say which device (0 match '{wanted}'). Known: {world.read('bluetooth_devices', {})}")
         connected = a["action"] != "disconnect"
         if connected and not state.get("radio.bluetooth", True):
             raise ValueError("Bluetooth is turned off. Turn it on with set_radio first.")
@@ -564,7 +592,7 @@ def apply(world, name, a):
     if name in ("draft_mail", "send_mail"):
         reply = MAIL.get(a["reply_to"]) if a.get("reply_to") else None
         if a.get("reply_to") and reply is None:
-            raise ValueError(f"no message has the id {a['reply_to']!r}; use an id from list_mail")
+            raise ValueError("This message is no longer in the selected mailbox.")
         if any("@" not in address for address in [*a.get("to", []), *a.get("cc", [])]):
             raise ValueError("to and cc must be email addresses")
         recipients = a.get("to") or ([reply[0]] if reply else [])
@@ -628,10 +656,10 @@ def apply(world, name, a):
     if name == "make_playlist":
         queries = [q.casefold().split() for q in a["include"] if q.strip()]
         if not a["name"].strip() or not queries:
-            raise ValueError("Give a playlist name and tracks to include.")
+            raise ValueError("give a 'name' and 'include': a list of artists, albums, songs or folders")
         tracks = list(dict.fromkeys(track for words in queries for track in music_matches(words)))
         if not tracks:
-            raise ValueError("No matching tracks in /tmp/home/Music.")
+            raise ValueError("nothing in /tmp/home/Music matches; check the names with list_directory")
         filename = re.sub(r"[^A-Za-z0-9 _-]", "", a["name"]).strip() or "playlist"
         path = f"/tmp/home/Music/Playlists/{filename}.m3u"
         if state.get("file." + path) is not None:
@@ -641,14 +669,17 @@ def apply(world, name, a):
     if name == "printer_action":
         if a["action"] == "set_default":
             if a.get("printer") not in ("Cedar Laser", "Photo Ink"):
-                raise ValueError("Unknown printer. The printers are Cedar Laser and Photo Ink.")
+                raise ValueError("lpoptions: Unknown printer or class.")  # The print system's own words.
             put("printer.default", a["printer"])
             return f"{a['printer']} is now your default printer."
         if "job" not in a:
             raise ValueError("'job' is required: the job id from printers, or 'all'")
         jobs = [job for job in PRINT_JOBS if not state.get(f"printjob.{job}.cancelled") and a["job"] in (job, "all")]
-        if not jobs:
-            raise ValueError("No matching waiting job.")
+        if not jobs and a["job"] != "all":
+            # The print system's own words: a job is known by the number that ends its id.
+            number = re.search(r"(\d+)$", a["job"].strip())
+            raise ValueError(f"cancel: cancel-job failed: Job #{number[1]} does not exist." if number
+                             else f'cancel: Error - unknown destination "{a["job"].strip()}".')
         for job in jobs:
             put(f"printjob.{job}.cancelled", True)
         return "Cancelled every print job." if a["job"] == "all" else f"Cancelled print job {a['job']}."
@@ -665,7 +696,7 @@ def apply(world, name, a):
                 raise ValueError(f"{a['key']} is " + ("true or false" if KDE_SETTINGS[setting] is None
                                                       else "one of " + ", ".join(choices)))
             text = next(choice for choice in choices if choice.lower() == text.lower())
-        key = "kde." + a["file"].strip() + "." + a["group"].strip() + "." + a["key"].strip()
+        key = "kde." + kde_file(a["file"]) + "." + a["group"].strip() + "." + a["key"].strip()
         previous = state.get(key, "the default")
         put(key, text)
         if name == "write_kde_setting":

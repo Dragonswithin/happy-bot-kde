@@ -124,9 +124,9 @@ class WindowCatalogTests(unittest.TestCase):
         with patch.object(windows, "WINDOWS", (left, right)):
             w.call("ui_snapshot", {"window": "One"})
             w.call("ui_snapshot", {"window": "Two"})
-            with self.assertRaisesRegex(ValueError, "same window"):
+            with self.assertRaisesRegex(ValueError, "not from a current snapshot"):
                 w.call("ui_get_text", {"window": "One", "element": "e1"})
-            with self.assertRaisesRegex(ValueError, "same window"):
+            with self.assertRaisesRegex(ValueError, "not from a current snapshot"):
                 w.call("ui_set_text", {"window": "One", "element": "e1", "text": "changed"})
             self.assertEqual(w.call("ui_get_text", {"window": "Two", "element": "e1"}), "demo")
 
@@ -134,10 +134,10 @@ class WindowCatalogTests(unittest.TestCase):
         w = world("gui.fill-filename")
         listing = w.call("list_windows", {})
         ids = {line.split('"')[1]: line.split()[1] for line in listing.splitlines() if line.startswith("id ")}
-        with self.assertRaisesRegex(ValueError, "current ui_snapshot"):
+        with self.assertRaisesRegex(ValueError, "not from a current snapshot"):
             w.call("ui_set_text", {"element": "e5", "window": ids["Export"], "text": "guess"})
         w.call("ui_snapshot", {"window": ids["Calendar Import"]})
-        with self.assertRaisesRegex(ValueError, "current ui_snapshot"):
+        with self.assertRaisesRegex(ValueError, "not from a current snapshot"):
             w.call("ui_get_text", {"element": "e5", "window": ids["Export"]})
         w.call("ui_snapshot", {"window": ids["Export"]})
         w.call("ui_set_text", {"window": ids["Export"], "element": "e5", "text": "budget.pdf"})
@@ -185,7 +185,7 @@ class WindowCatalogTests(unittest.TestCase):
         self.assertIn("Page: Registration", reading)
         self.assertIn("Harbor Manual", reading)
         self.assertTrue(w.verify("Harbor Manual"))
-        with self.assertRaisesRegex(ValueError, "No matching open browser window"):
+        with self.assertRaisesRegex(ValueError, "no browser window matches"):
             w.call("read_page", {"window": "Field Notes"})
         self.assertEqual(w.call("read_page", {}).splitlines()[0], "Page: Harbor Manual")
         self.assertEqual(w.verify("Harbor Manual"), [])

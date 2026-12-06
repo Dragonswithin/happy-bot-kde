@@ -1,8 +1,9 @@
 """Fixture backends behind Happy Bot's real tool code in the simulated desktop.
 
 A backend here is the piece of the system a production tool talks to: a program it runs (pacman, lsblk,
-df, du, lpstat, fwupdmgr, nmcli, bluetoothctl, kscreen-doctor, systemctl, kdeconnect-cli,
-plasma-apply-colorscheme and the Plasma theme tools), a D-Bus service (org.kde.keyboard for the
+df, du, lpstat, fwupdmgr, nmcli, bluetoothctl, kscreen-doctor, systemctl, kdeconnect-cli, ping,
+plasma-apply-colorscheme and the Plasma theme tools), the resolver and a socket, the files a folder
+walk finds with their sizes and times, a D-Bus service (org.kde.keyboard for the
 keyboard layouts, KWin's input devices, the KDE Connect daemon's devices), the hardware sensor report,
 the desktop launcher entries, the wallpaper catalog, the daemon's settings store (routines, remembered
 facts), its notification record and watcher, its action log and undo journal, or the Home Assistant
@@ -40,6 +41,9 @@ What each backend reads from World, and for a change writes back under the grade
 - input_tool (KWin input device D-Bus objects): state input.<device>.<setting>.
 - drive_list (lsblk): state drive.<label>.action, through mount_points.
 - disk_usage_tool (df, du): the same partitions, and for folder sizes the files World holds.
+- network_check_tool (the resolver, ping and a socket): nothing. profiles_data.NETWORK_HOSTS is fixed.
+- find_files_tool (the folder walk and each file's size and time): the files World holds, with the
+  fixture's sizes and ages; a file written during the check is new.
 - temperature_report (the hardware sensor report): World.readings["@thermal"].
 - printer_report (lpstat): state printer.default and printjob.<job>.cancelled.
 - firmware_report (fwupdmgr): nothing. One dock update is fixed.
@@ -64,20 +68,23 @@ Wi-Fi networks, home entities and so on) are in profiles_data.py.
 import copy
 import json
 import posixpath
+import socket
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta
+from time import localtime, strftime
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from happy_bot import notification_log, routines, wallpaper_catalog
 from happy_bot.home_assistant import Entity
-from happy_bot.tools import (appearance, apps, developer, devices, home, installed_software, notifications, observe,
-                             phone, software, system, undo)
+from happy_bot.tools import (appearance, apps, developer, devices, documents, home, installed_software, notifications,
+                             observe, phone, software, system, undo)
 from happy_bot.tools.memory import memory_tools
 from happy_bot.tools.registry import ToolFailure
 from happy_bot.tools.routine_tools import routine_tools
-from .profiles_data import (ACTION_LOG, APPLICATIONS, DISPLAYS, DRIVES, FILE_SIZES_MIB, FIXTURE_NOW, HOME,
-                            NOTIFICATIONS, PHONES, PRINT_JOBS, SERVICES, TIMERS, UNDOABLE, WALLPAPERS, WIFI_NETWORKS)
+from .profiles_data import (ACTION_LOG, APPLICATIONS, DISPLAYS, DRIVES, FILES, FILE_AGES_DAYS, FILE_AGE_DAYS,
+                            FILE_SIZES_MIB, FIXTURE_NOW, HOME, NETWORK_HOSTS, NOTIFICATIONS, PHONES,
+                            PRINT_JOBS, SERVICES, TIMERS, UNDOABLE, WALLPAPERS, WIFI_NETWORKS)
 
 
 def saved_routines(entries):
@@ -233,6 +240,79 @@ def drive_list(world, n, a):
         return devices.list_drives(a)
 
 
+def network_check_tool(world, n, a):
+    """A host's address, whether it answers a ping and whether a port accepts a connection, as developer.network_check
+    reports them from the resolver, ping and a socket."""
+    def resolve(host, port):
+        if host not in NETWORK_HOSTS:
+            raise socket.gaierror(-2, "Name or service not known")
+        return [(None, None, None, "", (NETWORK_HOSTS[host][0], 0))]
+
+    def ping(command, timeout):
+        answers = NETWORK_HOSTS[command[-1]][2]
+        heard = ("3 packets transmitted, 3 received, 0% packet loss, time 2003ms\n"
+                 "rtt min/avg/max/mdev = 0.412/0.447/0.502/0.039 ms")
+        return {"ok": answers, "stdout": heard if answers else "3 packets transmitted, 0 received, 100% packet loss, time 2041ms",
+                "stderr": ""}
+
+    @contextmanager
+    def connect(address, timeout):
+        _, ports, answers = NETWORK_HOSTS[address[0]]
+        if address[1] not in ports:
+            raise ConnectionRefusedError(111, "Connection refused") if answers else TimeoutError("timed out")
+        yield
+
+    network = SimpleNamespace(getaddrinfo=resolve, gaierror=socket.gaierror, create_connection=connect)
+    with patch.object(developer, "socket", network), patch.object(developer, "run_command", side_effect=ping):
+        return developer.network_check(a)
+
+
+def file_size(world, path):
+    """A fixture file's size in bytes: its text, or what the fixture says a file without modelled bytes weighs."""
+    content = world.state.get("file." + path)
+    return len(content.encode()) if content else FILE_SIZES_MIB.get(path, 1) * 1024 ** 2
+
+
+def find_files_tool(world, n, a):
+    """The files under a folder with their sizes and ages, as documents.find_files walks and lists them.
+
+    A file's age comes from the fixture (FILE_AGES_DAYS), and a file a tool wrote during the check is new. The
+    walk skips hidden folders as production's does. The clock is the desktop's, so the dates shown are too."""
+    now = FIXTURE_NOW.timestamp()
+
+    class Found(str):
+        """A fixture file as find_files asks about it: its path, its suffix, its size and when it last changed."""
+
+        @property
+        def suffix(self):
+            return posixpath.splitext(self)[1]
+
+        def stat(self):
+            written = self in world.created or world.state.get("file." + self) != FILES.get(str(self))
+            age = 0 if written else FILE_AGES_DAYS.get(str(self), FILE_AGE_DAYS)
+            return SimpleNamespace(st_size=file_size(world, self), st_mtime=now - age * 86400)
+
+    def folder(value, name):
+        if not isinstance(value, str) or not value.strip():
+            raise ToolFailure(f"'{name}' is required and must be a path")
+        if not world.exists(value):
+            raise ToolFailure(f"{value} does not exist")
+        return value
+
+    def walk(top):
+        for name in world.directory_entries(top):
+            path = posixpath.join(top, name)
+            if not world.is_directory(path):
+                yield Found(path)
+            elif not name.startswith("."):
+                yield from walk(path)
+
+    clock = SimpleNamespace(time=lambda: now, strftime=strftime, localtime=localtime)
+    with patch.object(documents, "_existing", side_effect=folder), patch.object(documents, "_walk", side_effect=walk), \
+            patch.object(documents, "time", clock):
+        return documents.find_files(a)
+
+
 def disk_usage_tool(world, n, a):
     """Free space as df reports it and folder sizes as du reports them, behind the production disk_usage."""
     block, mebibyte, gibibyte = 4096, 1024 ** 2, 1024 ** 3
@@ -258,8 +338,7 @@ def disk_usage_tool(world, n, a):
             return mounted[path][2]  # A whole partition: what df calls used, files the fixture lacks included.
         if not world.is_directory(path):
             content = world.state.get("file." + path)
-            size = len(content.encode()) if content else FILE_SIZES_MIB.get(path, 1) * mebibyte
-            return -(-size // block) * block
+            return -(-file_size(world, path) // block) * block
         inside = (posixpath.join(path, name) for name in world.directory_entries(path))
         return block + sum(taken(child) for child in inside if child not in mounted)
 
@@ -620,6 +699,8 @@ BACKED = {
     **dict.fromkeys(("input_devices", "set_input_device"), input_tool),
     "list_drives": drive_list,
     "disk_usage": disk_usage_tool,
+    "find_files": find_files_tool,
+    "network_check": network_check_tool,
     "temperatures": temperature_report,
     "printers": printer_report,
     "firmware_updates": firmware_report,

@@ -40,7 +40,7 @@ permissions | set_permissions | Give only the owner read and write access to /fi
 document | create_document | Create a document called Mooring in the folder /fixture/Out with the text Tie the stern line. | {"document.Mooring.text":"Tie the stern line","document.Mooring.folder":"/fixture/Out"}
 spreadsheet | create_spreadsheet | Create a spreadsheet called Seeds with headers Variety and Count and one data row Pea, 8. | {"spreadsheet.Seeds.rows":[["Variety","Count"],["Pea",8]]}
 slides | create_presentation | Make a presentation called Harbors with a slide titled East Pier. | {"presentation.Harbors.first_title":"East Pier"}
-office-open | open_office_file | Open /fixture/Out/budget.ods in my office suite. | {"office.open":"/fixture/Out/budget.ods"}
+office-open | open_office_file / open_location | Open /fixture/Out/budget.ods in my office suite. | {"office.open":"/fixture/Out/budget.ods"}
 origin | file_origin | Which URL did /fixture/Scans/ticket.pdf come from? | travel\.example/download/83
 recent | recent_files | What was the most recently opened Krita drawing? | gull\.kra
 search-photo | search_photos | In my photo collection, find the image of a copper kettle. Give me the filename. | kettle-083\.jpg

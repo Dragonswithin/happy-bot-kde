@@ -234,6 +234,18 @@ class EquivalenceTests(unittest.TestCase):
         self.same("apps.playlist", look, ("write_text_file", {**playlist, "content": "#EXTM3U\n" + "\n".join(tracks) + "\n"}))
         self.different("apps.playlist", look, ("write_text_file", {**playlist, "content": "#EXTM3U\n" + tracks[0] + "\n"}))
 
+    def test_opening_a_folder_or_an_office_file_by_its_location_is_the_same_request(self):
+        # The desktop opens a folder in the file manager and an office file in the office suite either way.
+        self.same("apps.open-folder", ("open_location", {"location": "/fixture/Scans/"}))
+        self.same("files.office-open", ("open_location", {"location": "/fixture/Out/budget.ods"}))
+        self.same("apps.open-url", ("open_location", {"location": "https://museum.example/exhibit"}))
+        self.different("apps.open-folder", ("open_location", {"location": "/fixture/Art"}))
+        self.different("files.office-open", ("open_location", {"location": "/fixture/Out/status.txt"}))
+        # A text file opens in the editor: that is neither a folder shown nor an office file opened.
+        w = world("apps.open-folder")
+        w.call("open_location", {"location": "/fixture/project/settings.py"})
+        self.assertEqual(sorted(w.writes), ["opened.location"])
+
     def test_command_that_changes_folder_first_runs_in_that_folder(self):
         self.same("shell.terminal-visible", ("run_in_terminal", {"command": "cd /fixture/project && git status"}))
         self.same("shell.terminal-visible", ("run_in_terminal", {"command": "git -C /fixture/project status"}))

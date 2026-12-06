@@ -70,7 +70,7 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(w.verify("Added it to errands."), [])
         w.call("edit_todo", {"id": "t14", "priority": "high"})
         self.assertIn('"priority": "high"', w.call("list_todos", {"title": "Frame poster"}))
-        self.refused(w, "edit_todo", {"id": "t99", "text": "Phantom"}, "No task has that ID")
+        self.refused(w, "edit_todo", {"id": "t99", "text": "Phantom"}, "That task no longer exists")
 
     def test_calendar_changes_show_in_the_agenda(self):
         w = world("schedule.event-length")

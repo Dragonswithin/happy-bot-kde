@@ -52,12 +52,11 @@ from . import profiles_windows as windows
 from .inventory import enabled_settings
 from .profiles_office import DesktopMcp
 from happy_bot.tools.registry import ToolFailure
-from .profiles_actions import apply
+from .profiles_actions import apply, kde_file
 from .profiles_arguments import canonical
 from .profiles_backends import BACKED, mount_points, reachable_phone, saved_routines
 from .profiles_data import (ARCHIVES, AUDIO_DEVICES, BINARY_FILES, CLIPBOARD_HISTORY,
-                            DEFAULT_PLAY_QUEUE, DISPLAYS, DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, EVENTS, FILES,
-                            FILE_SIZES_MIB, FILTERED,
+                            DEFAULT_PLAY_QUEUE, DISPLAYS, DOCUMENTS_FOLDER, DOWNLOADS_FOLDER, EVENTS, FILES, FILTERED,
                             FLATPAK_APPS, HOME, LAYOUTS, MAIL, NOTES, PHONE_NOTIFICATIONS, PROCESSES, REMEMBERED,
                             ROUTINES, ROWS, SNAPSHOTS, STANDING_FOLDERS, TODOS, VPN_PROFILES)
 
@@ -209,7 +208,7 @@ class World:
             if re.fullmatch(r"e\d+", args.get("element", ""), re.I):
                 require(
                     self.latest_window_by_process.get(control_window.process or control_window.number) == control_window.id,
-                    "This reference requires a current ui_snapshot of the same window.",
+                    f"{args['element']} is not from a current snapshot of this window. Call ui_snapshot again.",
                 )
         before = self.state.copy()
         try:
@@ -270,7 +269,7 @@ class World:
         """A text file's content, or the reason there is none to read."""
         content = self.state.get("file." + path)
         binary = self.is_binary(path)
-        require(not self.is_directory(path), f"{path} is a folder. Choose a regular text file.")
+        require(not self.is_directory(path), f"cannot read {path}: Is a directory")
         require(not binary, f"{path} is a binary file; it cannot be read as text")
         require(content is not None, f"cannot read {path}: No such file or directory")
         return content
@@ -487,7 +486,7 @@ class World:
             require(shown, f"There is no line {a.get('start_line')} in {a['path']}.")
             return "\n".join(shown)[: a.get("max_chars", 10000)]
         if n == "read_kde_setting":
-            key = f"kde.{a['file']}.{a['group']}.{a['key']}"
+            key = f"kde.{kde_file(a['file'])}.{a['group']}.{a['key']}"
             # Settings that set_key_repeat and set_night_light write through kwriteconfig6 in production.
             mirrored = {"kde.kcminputrc.Keyboard.RepeatDelay": "keyboard.delay_ms",
                         "kde.kcminputrc.Keyboard.RepeatRate": "keyboard.rate",
@@ -545,11 +544,14 @@ class World:
                 return "No matches for these terms together. Retry with just the most distinctive name or place."
             return lines(rows[: a.get("limit", 10)])
         if n == "read_mail":
-            require(a["id"] in MAIL, f"no message has the id {a['id']!r}; use an id from list_mail")
+            require(a["id"] in MAIL, "This message is no longer in the selected mailbox.")
             sender, subject, unread, body, att = MAIL[a["id"]]
             if "attachment" in a:
                 index = a["attachment"] - 1
-                require(0 <= index < len(att), "No attachment at that index")
+                require(index >= 0 and 0 <= a.get("offset", 0) <= 5_000_000,
+                        "Give a positive attachment number and a character offset from 0 to 5000000.")
+                require(att, "This message has no attachments.")
+                require(index < len(att), "That attachment number does not exist in this message.")
                 return list(att.values())[index][a.get("offset", 0) :]
             files = [f"Attachment {i}: {name} (open with read_mail attachment {i})" for i, name in enumerate(att, 1)]
             inventory = f"Attachments: {len(files)}" if files else "Attachments: none. No files are attached to this message."
@@ -567,31 +569,13 @@ class World:
             wanted = normalized(a.get("contains", ""))
             names = [member for member in self.archives[a["archive"]] if wanted in normalized(member)]
             return f"{len(names)} entries{' matching ' + repr(wanted) if wanted else ''}:\n" + "\n".join(names)
-        if n in ("find_duplicates", "find_files"):
+        if n == "find_duplicates":
             require(self.exists(a["folder"]), f"{a['folder']} does not exist")
             held = self.file_count(a["folder"])
-        if n == "find_duplicates":
             # The only identical files are two scans, which a search of a folder above them finds too.
             if not "/fixture/Scans/".startswith(a["folder"].rstrip("/") + "/"):
                 return f"No duplicate files in {a['folder']} ({held} files checked)."
             return "12 MiB each: pass.pdf = pass-copy.pdf"
-        if n == "find_files":
-            if not held:
-                return "No files match."
-            # Sizes and ages are modelled for the scans only; another folder with files in it cannot be answered.
-            require(a["folder"] == "/fixture/Scans", "Directory is empty")
-            ages = (("panorama.tif", 40), ("ledger-old.pdf", 152), ("carton.png", 1), ("pass.pdf", 31))
-            entries = [(name, FILE_SIZES_MIB[f"{a['folder']}/{name}"], days) for name, days in ages]
-            ext = [e.lower().lstrip("*.") for e in a.get("extensions", [])]
-            found = [
-                (f, f"{mb} MB, {days} days old")
-                for f, mb, days in entries
-                if mb >= a.get("min_size_mb", 0)
-                and days >= a.get("older_than_days", 0)
-                and days <= a.get("newer_than_days", 10000)
-                and (not ext or f.split(".")[-1] in ext)
-            ]
-            return lines(found) if found else "No files match."
         if n == "compare":
             first, second = (self.text(a[k]).splitlines() for k in ("first", "second"))
             return "\n".join(unified_diff(first, second)) or "The files are identical."
@@ -626,17 +610,6 @@ class World:
                 else:
                     sections.append(f"No {side} changes to tracked files.")
             return "\n\n".join(sections)
-        if n == "network_check":
-            endpoints = {
-                ("press.fixture.test", 631): "192.0.2.63 TCP open",
-                ("archive.fixture.test", 993): "192.0.2.99 TCP timed out",
-            }
-            if (a["host"], a.get("port")) in endpoints:
-                return endpoints[a["host"], a.get("port")]
-            address = next((reply.split()[0] for (host, _), reply in endpoints.items() if host == a["host"]), None)
-            if address is None:
-                return f"DNS: {a['host']} could not be resolved."
-            return f"{address} TCP closed" if "port" in a else f"{address}; give a port to test a connection"
         if n == "run_command":
             return shell.command_report(self, a)
         if n == "calculate":
@@ -655,12 +628,17 @@ class World:
         if n in {"list_app_tools", "use_app_tool"}:
             return self.tools[n].handler(a)
         if n == "dbus_call":
-            require(
-                (a.get("bus", "session"), a["service"], a["path"], a["method"])
-                == ("session", "org.example.Press", "/Press", "org.example.Press.Version")
-                and not a.get("arguments"),
-                "Unknown bus method",
-            )
+            # The bus has one service with one method. For anything else these are qdbus6's own words, which the
+            # production tool passes on.
+            interface, _, member = a["method"].rpartition(".")
+            if a.get("bus", "session") != "session" or a["service"] != "org.example.Press":
+                raise ValueError(f"Service '{a['service']}' does not exist.")
+            if a["path"] != "/Press":
+                raise ValueError(f"Error: org.freedesktop.DBus.Error.UnknownObject\nNo such object path '{a['path']}'")
+            if a["method"] not in ("org.example.Press.Version", "Version") or a.get("arguments"):
+                raise ValueError("Error: org.freedesktop.DBus.Error.UnknownMethod\n"
+                                 f"No such method '{member}' in interface '{interface}' at object path '/Press' "
+                                 f"(signature '{'s' * len(a.get('arguments') or [])}')")
             return "5.4.81"
         return None
 

@@ -23,7 +23,7 @@ import re
 from urllib.parse import urlsplit
 
 from .profiles_backends import package_commands, software_search
-from .profiles_data import FILTERED, INSTALLED_SOFTWARE, ROWS
+from .profiles_data import FILTERED, INSTALLED_SOFTWARE, ROWS, SERVICES
 
 # The argument that carries a tool's search words: the first of these that the request holds.
 SELECTORS = ("repository", "unit", "user_unit", "words", "query", "logs_of", "place", "text", "window", "name",
@@ -51,11 +51,10 @@ NOTHING_FOUND = {
     "search_photos": "No photo in the user's picture folders matches that. This photo search knows dates, places, "
                      "cameras and folder or file names only, not what the pictures show.",
     "search_documents": "No passage in the indexed documents matches that. Try other words, or search file names.",
-    # journalctl's own line: read_journal passes on what it prints.
+    # journalctl's own line, which read_journal passes on (developer.NO_ENTRIES).
     "read_journal": "-- No entries --",
-    # The bundled file index server answers with its result list, which is then empty.
-    "index__search": json.dumps({"results": []}),
-    # The fixture's own words, as its search results are: the user's search tool is whatever they connected.
+    # The fixture's own words, as the two connected searches' results are: which server answers is the user's choice.
+    "index__search": "No results.",
     "web__search": "No results.",
 }
 
@@ -168,8 +167,11 @@ def read_rows(world, n, a):
         return page[0][1] if page else nothing_found(world, n, a)
     if n == "read_journal" and a.get("unit"):
         # journalctl shows one unit's entries, named with or without ".service"; other words then narrow those.
+        # The log of one of the user's own services is not in the system journal, where a call that says
+        # user_unit false looks; a call that leaves it out looks in both, as production does.
         unit = a["unit"].strip().casefold()
-        rows = [row for row in rows if row[0].casefold() in (unit, unit + ".service")]
+        rows = [row for row in rows if row[0].casefold() in (unit, unit + ".service")
+                and not (a.get("user_unit") is False and row[0] in SERVICES)]
         selector = a.get("contains", "") if rows else selector
     if n == "git_summary":
         if not selector:

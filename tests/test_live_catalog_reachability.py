@@ -38,7 +38,7 @@ remove_autostart entry Syncthing
 launch_application name Inkscape
 open_folder path /fixture/Scans
 open_terminal folder /fixture/project
-open_location location https://museum.example/exhibit
+open_location location https://museum.example/exhibit,/fixture/Scans,/fixture/Out/budget.ods
 set_brightness percent 33,27,29
 set_power_profile profile power-saver
 do_not_disturb minutes 35

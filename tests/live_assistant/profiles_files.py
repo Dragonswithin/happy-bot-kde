@@ -22,25 +22,42 @@ without the arguments production reads as left out (profiles_arguments.py). An o
 under its title with single spaces, as production names the file; a document's text without the blank
 lines around it, which the document writer drops; a folder only when it is not the Documents folder
 the file goes to anyway; and a presentation's first slide title after a title slide that only repeats
-the presentation's name, since the tool makes its first slide the title slide. A source that does not exist, an output that already exists and a text
-operation on a file without modelled bytes are refused as ValueError in the production tools' words,
-and World.call then restores World.state. No production handler runs here; the format lists come from
-happy_bot.tools.documents.
+the presentation's name, since the tool makes its first slide the title slide. A source that does not
+exist, an output that already exists and a text operation on a file without modelled bytes are refused
+as ValueError in the production tools' words, and World.call then restores World.state. So is a write
+the user's account cannot make: nothing is written to a system location (administrators, from
+production's list) and nothing is moved or copied into a trash folder (in_trash), each refused as the
+production tool fails there. No production handler runs here; the format lists, the system locations
+and the trash refusal come from happy_bot.
 """
 
 import re
 from pathlib import PurePosixPath
 
+from happy_bot.shell_risk import SYSTEM_PATHS
 from happy_bot.tools.documents import AUDIO_VIDEO, IMAGES
+from happy_bot.tools.files import TRASH_BY_MOVE
 from .profiles_data import DOCUMENTS_FOLDER
 
 OFFICE_FILES = {"create_document": ("document", "text folder", ".docx"),
                 "create_spreadsheet": ("spreadsheet", "rows folder chart sheet", ".xlsx"),
                 "create_presentation": ("presentation", "", ".pptx")}
 PERMISSION_NAMES = {"private": "600", "shared": "644", "executable": "755", "read-only": "444"}
+HOME_TRASH = "/tmp/home/.local/share/Trash"
 CHANGES = frozenset({"write_text_file", "edit_text_file", "make_directory", "move_path", "copy_path", "trash_path",
                      "restore_from_trash", "create_archive", "extract_archive", "convert_file", "edit_images",
                      "pdf_pages", "set_permissions", *OFFICE_FILES})
+
+
+def administrators(path):
+    """Whether only the administrator may write at a path: one of production's system locations."""
+    return any(path == root or path.startswith(root + "/") for root in SYSTEM_PATHS)
+
+
+def in_trash(path):
+    """Whether a path lies in a trash folder, as production tells: the home trash or a drive's .Trash or .Trash-UID."""
+    return (path + "/").startswith(HOME_TRASH + "/") or any(
+        re.fullmatch(r"\.Trash(?:-\d+)?", part) for part in PurePosixPath(path).parts)
 
 
 def existing(world, path):
@@ -51,7 +68,9 @@ def existing(world, path):
 
 
 def unused(world, path):
-    # These tools make a new file and never replace one.
+    # These tools make a new file and never replace one, and refuse a system location before trying.
+    if administrators(path):
+        raise ValueError(f"{path} is a system location")
     if world.exists(path):
         raise ValueError(f"{path} already exists; choose another name (nothing is replaced)")
     return path
@@ -107,6 +126,8 @@ def change(world, name, a):
             if len(titles) > 1 and titles[0].casefold() == title.casefold():
                 titles = titles[1:]
             put(f"presentation.{title}.first_title", titles[0])
+        if a.get("folder") and not a["folder"].startswith("/"):
+            raise ValueError("folder must be a full path")
         if a.get("folder") == DOCUMENTS_FOLDER:
             a = {key: value for key, value in a.items() if key != "folder"}  # Named or not, it is the same file.
         if name == "create_document":
@@ -116,6 +137,8 @@ def change(world, name, a):
         made, number = f"{a.get('folder') or DOCUMENTS_FOLDER}/{title}{suffix}", 2
         while world.exists(made):
             made, number = f"{a.get('folder') or DOCUMENTS_FOLDER}/{title} {number}{suffix}", number + 1
+        if administrators(made):
+            raise ValueError(f"could not write {made}: Permission denied")
         world.created.add(made)
         return f"Created {made}."
     if name == "write_text_file":
@@ -129,6 +152,8 @@ def change(world, name, a):
         if mode == "replace" and not existed:
             raise ValueError(f"Cannot replace {a['path']}: it does not exist. No file was created. "
                              "Use list_directory or search_project to locate the intended file.")
+        if administrators(a["path"]):
+            raise ValueError(f"could not write {a['path']}: Permission denied")
         put(path, ((state.get(path) or "") if mode == "append" else "") + a["content"])
         action = "Appended to" if mode == "append" and existed else "Replaced" if existed else "Created"
         return f"{action} {a['path']} ({len(a['content'])} characters)."
@@ -146,6 +171,8 @@ def change(world, name, a):
             if not world.is_directory(a["path"]):
                 raise ValueError(f"could not create {a['path']}: File exists")
             return f"{a['path']} already exists."
+        if administrators(a["path"]):
+            raise ValueError(f"could not create {a['path']}: Permission denied")
         put("directory." + a["path"], True)
         world.folders.add(a["path"])
         return f"Created folder {a['path']}."
@@ -155,8 +182,12 @@ def change(world, name, a):
             landing = f"{landing.rstrip('/')}/{PurePosixPath(a['source']).name}"
         if landing == a["source"]:
             raise ValueError("the source and destination are the same")
+        if in_trash(landing):
+            raise ValueError(TRASH_BY_MOVE.format(path=landing))
         if world.exists(landing) and not a.get("overwrite"):
             raise ValueError(f"{landing} already exists. Pass overwrite=true to replace it.")
+        if administrators(landing):
+            raise ValueError(f"could not {'move' if name == 'move_path' else 'copy'} {a['source']}: Permission denied")
         put("file." + landing, state[source])
         if name == "move_path":
             put(source, None)

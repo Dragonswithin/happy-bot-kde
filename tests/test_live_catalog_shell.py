@@ -187,6 +187,9 @@ class ShellTests(unittest.TestCase):
         for line in ("\tmodified:   palette.ini", "\tmodified:   spacing.ini", "\tnotes/"):
             self.assertIn(line, report)
         self.assertEqual(w.verify("git status ran in the terminal."), [])
+        # The same command through run_command gives the same lines after its own status line.
+        quiet = w.call("run_command", {"command": "git status", "working_directory": PROJECT})
+        self.assertEqual(quiet.split("\n", 1), ["[exit status 0]", report.split("\n", 1)[1]])
         self.assertIn("git status — Konsole", w.call("list_windows", {}))
         # The same repository through the read tool agrees with what the terminal showed.
         self.assertIn("Untracked notes/jetty.md", w.call("git_summary", {"repository": PROJECT}))

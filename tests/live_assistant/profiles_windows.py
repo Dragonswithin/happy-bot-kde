@@ -6,6 +6,7 @@ window shows now (minimized, fullscreen, kept above, its desktop); the window li
 profiles_actions.py uses it so a flag sent with the value the window already has is not a change.
 """
 
+import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -216,8 +217,14 @@ def controls(window, state):
 def element(window, state, selector):
     query = selector.strip().casefold()
     found = [row for row in controls(window, state) if query in (row[0].casefold(), row[2].casefold())]
-    if len(found) != 1:
-        raise ValueError(f"No unique control {selector!r} in {window.title}. Read its ui_snapshot.")
+    if not found and re.fullmatch(r"e\d+", query):
+        raise ValueError(f"{selector.strip()} is not from a current snapshot of this window. Call ui_snapshot again.")
+    if not found:
+        raise ValueError(f"no control labelled '{selector.strip()}' in \"{window.title}\". "
+                         "Call ui_snapshot to see what is there.")
+    if len(found) > 1:
+        options = "\n".join(f'{ref} {role} "{label}"' + (f": {value}" if value else "") for ref, role, label, value in found)
+        raise ValueError(f"{len(found)} controls match '{selector.strip()}'. Use a ref:\n{options}")
     return found[0]
 
 

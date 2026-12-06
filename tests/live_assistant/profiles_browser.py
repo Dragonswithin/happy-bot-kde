@@ -47,7 +47,8 @@ def page_window(state, selector=""):
             if query.strip("{}") == w.id or query in caption(window_tabs(w, state)[1]).casefold()
         ]
     if not found:
-        raise ValueError("No matching open browser window")
+        raise ValueError(f"no browser window matches '{selector.strip().lower()}'" if selector
+                         else "no web browser window is open")
     return found[-1]
 
 
@@ -106,8 +107,15 @@ def change_tab(state, name, args):
     matches = [
         i for i, t in enumerate(tabs) if words and all(word in caption(t).casefold() for word in words)
     ]
-    if not matches or (len(matches) > 1 and not args.get("all_matching")):
-        raise ValueError("No unique matching tab; list the available tabs.")
+    if not words:
+        raise ValueError("'title' is required: words from the tab's title")
+    if not matches:
+        raise ValueError(f"no open tab's title contains '{args['title']}'; use browser_tabs to see them")
+    titles = "; ".join(caption(tabs[i]) for i in matches[:10])
+    if len(matches) > 1 and name == "switch_tab":
+        raise ValueError("several tabs match: " + titles)
+    if len(matches) > 1 and not args.get("all_matching"):
+        raise ValueError(f"{len(matches)} tabs match; pass all_matching to close them all: {titles}")
     if name == "switch_tab":
         state["browser.active"] = tabs[matches[0]]
     else:

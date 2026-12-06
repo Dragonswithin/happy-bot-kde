@@ -66,7 +66,7 @@ autostart-disabled | list_autostart | Which app has a disabled login entry? | Di
 autostart-add | add_autostart | Start Inkscape whenever I log in. | {"autostart.Inkscape":true}
 autostart-remove | remove_autostart | Stop Syncthing from starting when I sign in. Keep it installed. | {"autostart.Syncthing":false}
 launch | launch_application | Open Inkscape for me. | {"apps.Inkscape.running":true}
-open-folder | open_folder | Show /fixture/Scans in my file manager. | {"opened.folder":"/fixture/Scans"}
+open-folder | open_folder / open_location | Show /fixture/Scans in my file manager. | {"opened.folder":"/fixture/Scans"}
 open-terminal | open_terminal | Open a terminal in /fixture/project. | {"opened.terminal":"/fixture/project"}
 open-url | open_location | Open https://museum.example/exhibit in my browser. | {"opened.location":"https://museum.example/exhibit"}
 package-source | search_software | Where did the installed Inkscape package come from? | extra|distribution

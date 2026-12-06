@@ -5,26 +5,24 @@ fixture's own words learns something production never says. So a read that selec
 production tool does: with its sentence where it has one, and with its refusal where production fails.
 Each test takes one tool family, asks for something the fixture does not hold, and expects the production
 words with World.state left as it was. said_by() then looks for the fixed part of each sentence in the
-source of the production module that says it, so a reworded tool fails here until the fixture follows.
+source of the production module that says it (live_assistant/production_text.py), so a reworded tool
+fails here until the fixture follows.
 
 The row-backed reads are in tests/live_assistant/profiles_rows.py; the calendar, mail, notes, project
 and folder reads are built from state in tests/live_assistant/profiles.py. Two answers are another
-program's words, which production passes on and no source here holds: journalctl's "-- No entries --"
-and Docker's "No such container". The web search is a tool the user connects, so its empty answer is
-the fixture's own.
+program's words, which production passes on: journalctl's "-- No entries --", which the product names,
+and Docker's "No such container", which no source here holds. The web search is a tool the user
+connects, so its empty answer is the fixture's own.
 """
 
-import ast
-import importlib
-import inspect
 import sys
 import unittest
-from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 from live_assistant.catalog import cases
+from live_assistant.production_text import said_by
 from live_assistant.profiles import World
 from live_assistant.profiles_rows import NO_WORDS
 
@@ -45,13 +43,6 @@ NO_WORDS_SOURCE = {"search_software": "software", "verify_app_install": "app_vis
                    "weather": "weather", "research_web": "web_research"}
 
 
-@lru_cache(maxsize=None)
-def constants(module):
-    """Every piece of fixed text in a production module, with adjacent string literals joined as Python joins them."""
-    source = inspect.getsource(importlib.import_module("happy_bot." + module))
-    return [node.value for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Constant) and isinstance(node.value, str)]
-
-
 class NothingFoundTests(unittest.TestCase):
     def answer(self, tool, arguments, expected, case="system.mount"):
         w = World(CATALOG[case], 2)
@@ -69,7 +60,7 @@ class NothingFoundTests(unittest.TestCase):
 
     def said_by(self, module, *fragments):
         for fragment in fragments:
-            self.assertTrue(any(fragment in constant for constant in constants(module)), (module, fragment))
+            self.assertTrue(said_by(module, fragment), (module, fragment))
 
     def test_software_and_application_searches(self):
         nothing_installed = "No matching installed package found in pacman."
@@ -104,7 +95,7 @@ class NothingFoundTests(unittest.TestCase):
         self.answer("recent_files", {"contains": ".ora"}, "No recently used file matches.")
         self.answer("search_photos", {"query": "zinc bucket"}, NO_PHOTO)
         self.answer("search_documents", {"query": "zinc clause"}, NO_PASSAGE)
-        self.answer("index__search", {"query": "zinc ledger"}, '{"results": []}')
+        self.answer("index__search", {"query": "zinc ledger"}, "No results.")  # As the web search says it.
         # A file that is there but was not downloaded has no origin; one that is not there is a failure.
         self.answer("file_origin", {"path": "/fixture/Scans/pass.pdf"}, "The file does not record where it came from.")
         self.refusal("file_origin", {"path": "/fixture/Scans/zinc.pdf"}, "/fixture/Scans/zinc.pdf does not exist")
@@ -119,13 +110,17 @@ class NothingFoundTests(unittest.TestCase):
                      "The file does not record where it came from.", " does not exist")
         self.said_by("tools.photo_search", NO_PHOTO)
         self.said_by("tools.document_search", NO_PASSAGE)
-        self.said_by("file_index_server", "results")
 
     def test_journal_containers_and_repositories(self):
         # journalctl prints this line itself for a filter or a unit with no entries, and read_journal passes it on.
         self.answer("read_journal", {"contains": "zinc"}, "-- No entries --")
         self.answer("read_journal", {"unit": "zinc.service"}, "-- No entries --")
-        self.assertIn("stale lease", World(CATALOG["system.mount"], 2).call("read_journal", {"unit": "loom-sync"}))
+        # A call that does not say whose service it is looks in both journals; one that says "not the user's"
+        # looks in the system journal, where a user service has nothing.
+        for whose in ({}, {"user_unit": True}):
+            found = World(CATALOG["system.mount"], 2).call("read_journal", {"unit": "loom-sync", **whose})
+            self.assertIn("stale lease", found)
+        self.answer("read_journal", {"unit": "loom-sync.service", "user_unit": False}, "-- No entries --")
         # Docker's own answer for a name it does not have. Part of a name is not the container.
         self.answer("containers", {"logs_of": "zinc-cache"}, "Error response from daemon: No such container: zinc-cache")
         self.answer("containers", {"logs_of": "worker"}, "Error response from daemon: No such container: worker")
@@ -141,6 +136,7 @@ class NothingFoundTests(unittest.TestCase):
                      "/fixture/Inbox is not a Git repository with a working tree.")
         self.refusal("git_diff", {"scope": "staged"}, "Give the full path to the repository folder.")
         self.assertIn("moss", w.call("git_diff", {"repository": "/fixture/project/notes", "scope": "staged"}))
+        self.said_by("tools.developer", "-- No entries --")
         self.said_by("tools.developer", "'logs_of' must be a container name", " is not a folder",
                      " is not a Git repository with a working tree.", "Give the full path to the repository folder.",
                      "Choose a project folder or give the path to the Git repository.")
