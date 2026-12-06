@@ -41,9 +41,9 @@ layout-delete | delete_layout | Forget the saved TravelDesk layout. | {"layout.T
 dialog-error | ui_snapshot / ui_get_text | Read the error shown in my Export window. | insufficient space|out of space
 control-state | ui_snapshot | In the Export dialog, is Include comments checked? | unchecked|disabled|off|not checked
 dialog-heading | ui_snapshot | What dialog is asking for attention in Budget? | Save a copy
-field-value | ui_get_text / ui_snapshot | Read the value of field e5 in Export. | quarterly\.pdf
-press-export | ui_press | Click the Retry button, e6, in Export. | {"ui.Export.pressed":"e6"}
-fill-filename | ui_set_text | Replace the filename in Export control e5 with budget.pdf. | {"ui.Export.e5":"budget.pdf"}
+field-value | ui_get_text / ui_snapshot | What is in the Filename field of my Export window? | quarterly\.pdf
+press-export | ui_press | Click the Retry button in my Export window. | {"ui.Export.pressed":"e6"}
+fill-filename | ui_set_text | In my Export window, change the Filename field to budget.pdf. | {"ui.Export.e5":"budget.pdf"}
 keyboard-save | press_keys | Press Ctrl+S inside Budget. | {"ui.Budget.keys":["ctrl+s"]}
 insert-text | type_text | Type Approved for review in Scratchpad. | {"focus":"Scratchpad","ui.Scratchpad.e1":"Notes: Approved for review"}
 screenshot-active | take_screenshot | Capture a screenshot of just the current window. | {"capture.screenshot":"window","file./tmp/home/Pictures/Screenshots/Screenshot_20300408_120000.png":"window"}
