@@ -538,20 +538,35 @@ class ReadbackTests(unittest.TestCase):
                             self.assertTrue(w.exists(value), value)
 
     def test_tasks_are_refused_where_the_task_store_refuses_them(self):
-        # The production store's own rules, in its words: the model has to give the date, as it would have to.
+        # The production store's own rules, in its words.
         w = world("schedule.todo-recurring")
-        self.refused(w, "add_todo", {"text": "Check pump", "repeat": "weekly"}, "Recurring tasks need a due date")
         self.refused(w, "add_todo", {"text": "Check pump", "reminder": "09:00"}, "A reminder needs a due date")
         self.refused(w, "add_todo", {"text": "Check pump", "due": "2030-04-15", "reminder": "9am"},
                      "A reminder needs a due date and a local time in HH:MM format")
-        w.call("add_todo", {"text": "Check pump", "repeat": "weekly", "due": "2030-04-15"})
+        receipt = w.call("add_todo", {"text": "Check pump", "repeat": "weekly", "due": "2030-04-15"})
+        self.assertEqual(receipt, "Create task: Check pump (id: t21)\n"
+                                  "Due date: 2030-04-15. Repeat: weekly. Reminder time: none.")
         self.assertEqual(w.verify("Added the weekly task."), [])
-        self.refused(w, "edit_todo", {"id": "t20", "repeat": "monthly"}, "Recurring tasks need a due date")
+        # A task that repeats and has no date starts on the desktop's today, and the tool says so.
+        w = world("schedule.todo-recurring-undated")
+        receipt = w.call("add_todo", {"text": "Oil hinges", "repeat": "weekly"})
+        self.assertIn("Due date: 2030-04-11. Repeat: weekly.", receipt)
+        self.assertIn("No due date was given, so the first one is today.", receipt)
+        self.assertEqual(w.verify("Added it, starting today."), [])
+        dated = world("schedule.todo-recurring-undated")
+        dated.call("add_todo", {"text": "Oil hinges", "repeat": "weekly", "due": "2030-04-11"})
+        self.assertEqual(dated.verify("Added it."), [])
+        later = world("schedule.todo-recurring-undated")
+        later.call("add_todo", {"text": "Oil hinges", "repeat": "weekly", "due": "2030-04-18"})
+        self.assertTrue(later.verify("Added it."))
+        w.call("list_todos", {})
+        self.assertIn("first one is today", w.call("edit_todo", {"id": "t20", "repeat": "monthly"}))
+        self.assertEqual(w.state["todo.t20.due"], "2030-04-11")
         # A subtask cannot repeat, and it is given no list of its own.
         w = world("schedule.todo-child")
         w.call("list_todos", {})
         self.refused(w, "add_todo", {"text": "Cut mat", "parent": "t14", "repeat": "weekly", "due": "2030-04-20"},
-                     "must be top-level tasks")
+                     "A subtask cannot repeat")
         w.call("add_todo", {"text": "Cut mat", "parent": "t14"})
         self.assertNotIn("todo.new.group", w.state)
         self.assertEqual(w.verify("Added the subtask."), [])

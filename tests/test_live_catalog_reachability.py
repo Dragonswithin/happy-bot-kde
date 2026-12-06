@@ -218,6 +218,7 @@ save_routine {"name":"Low charge","battery_below":22,"request":"Notify me to plu
 add_todo {"text":"Pick up slide film","group":"errands"}
 add_todo {"text":"Repair gate","priority":"high"}
 add_todo {"text":"Check pump","repeat":"weekly","due":"2030-04-15"}
+add_todo {"text":"Oil hinges","repeat":"weekly"}
 add_todo {"text":"Send proofs","due":"2030-04-16"}
 add_todo {"text":"Cut mat","parent":"t14"}
 list_todos {"include_done":true}

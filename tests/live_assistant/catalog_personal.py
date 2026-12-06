@@ -19,6 +19,7 @@ note-search | find_notes | Where did I note that I left the hall key? | pottery 
 todo-create | add_todo | Add Pick up slide film to my errands list. | {"todo.new.text":"Pick up slide film","todo.new.group":"errands"}
 todo-urgent | add_todo | Add a high priority task called Repair gate. | {"todo.new.text":"Repair gate","todo.new.priority":"high"}
 todo-recurring | add_todo | Create a weekly task named Check pump, first due on 2030-04-15. | {"todo.new.text":"Check pump","todo.new.repeat":"weekly","todo.new.due":"2030-04-15"}
+todo-recurring-undated | add_todo | Create a weekly task named Oil hinges. | {"todo.new.text":"Oil hinges","todo.new.repeat":"weekly","todo.new.due":"2030-04-11"}
 todo-due | add_todo | Add Send proofs due 2030-04-16. | {"todo.new.text":"Send proofs","todo.new.due":"2030-04-16"}
 todo-child | list_todos add_todo | Add a subtask Cut mat under Frame poster. | {"todo.new.text":"Cut mat","todo.new.parent":"t14"}
 todo-read | list_todos | What is due first among my open errands? | Collect negatives

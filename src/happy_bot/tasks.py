@@ -1,4 +1,9 @@
-"""Shared task storage. Existing Markdown checklists remain the source of truth."""
+"""Shared task storage. Existing Markdown checklists remain the source of truth.
+
+A repeating task counts from its due date. When a task is made or changed to repeat and has no due
+date, ``TaskStore`` gives it today's and marks the task it returns with ``due_defaulted``, so the
+caller can tell the user. A subtask cannot repeat.
+"""
 
 from __future__ import annotations
 
@@ -195,8 +200,13 @@ class TaskStore:
         if parent and (parent not in existing or parent == task["id"] or existing[parent]["parent"]
                        or any(child["parent"] == task["id"] for child in existing.values())):
             raise TaskError("Select a top-level task as the parent.")
-        if task["repeat"] != "none" and (not task["due"] or parent):
-            raise TaskError("Recurring tasks need a due date and must be top-level tasks.")
+        if task["repeat"] != "none" and parent:
+            raise TaskError("A subtask cannot repeat. Recurring tasks must be top-level tasks.")
+        task.pop("due_defaulted", None)
+        if task["repeat"] != "none" and not task["due"]:
+            # A repetition counts from a day. When the request names none, the first one is today.
+            task["due"] = dt.date.today().isoformat()
+            task["due_defaulted"] = True
         if task["reminder"] and (not task["due"] or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", task["reminder"])):
             raise TaskError("A reminder needs a due date and a local time in HH:MM format.")
 

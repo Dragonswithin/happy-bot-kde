@@ -88,6 +88,27 @@ class TaskFlow(unittest.TestCase):
         self.assertFalse(list(self.unit_dir.glob("*.timer")))
         self.assertFalse(any(item["parent"] == next_parent["id"] for item in self.read()))
 
+    def test_a_repeating_task_with_no_date_starts_today_and_says_so(self):
+        today = dt.date.today().isoformat()
+        reply = self.tools["add_todo"](dict(text="Check pump", repeat="weekly"))
+        self.assertIn(f"Due date: {today}. Repeat: weekly.", reply)
+        self.assertIn("No due date was given, so the first one is today.", reply)
+        made = self.read()[-1]
+        self.assertEqual((made["due"], made["repeat"]), (today, "weekly"))
+        self.assertNotIn("due_defaulted", self.path.read_text())
+        # A date that was given is kept and nothing is said about a default.
+        later = (dt.date.today() + dt.timedelta(days=3)).isoformat()
+        reply = self.tools["add_todo"](dict(text="Oil hinge", repeat="monthly", due=later))
+        self.assertIn(f"Due date: {later}. Repeat: monthly.", reply)
+        self.assertNotIn("No due date was given", reply)
+        # Making an undated task repeat starts it today too; a task that does not repeat keeps no date.
+        plain = self.update("create", text="Sweep shed")
+        self.assertEqual(plain["due"], "")
+        self.assertIn("first one is today", self.tools["edit_todo"]({"id": plain["id"], "repeat": "daily"}))
+        # A subtask cannot repeat, with or without a date.
+        with self.assertRaisesRegex(Exception, "A subtask cannot repeat"):
+            self.tools["add_todo"](dict(text="Rinse filter", parent=made["id"], repeat="weekly", due=later))
+
     def test_failed_timer_activation_leaves_task_saved_and_can_retry(self):
         due = (dt.date.today() + dt.timedelta(days=7)).isoformat()
         with patch("happy_bot.user_timers.systemctl", return_value=(False, "temporary failure")):

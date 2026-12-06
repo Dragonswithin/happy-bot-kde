@@ -8,8 +8,10 @@ World.todos or World.events, which only feed list_todos and agenda, so a second 
 graded key. World hands out the next reminder, task and event id.
 
 A request is refused where the production tools refuse it and in their words: a reminder with no text
-or an id that is not there, the rules of tasks.TaskStore for a due date, a repeating task, a reminder
-time and a parent (task_rules), an event whose end is not after its start. A refusal is a ValueError,
+or an id that is not there, the rules of tasks.TaskStore for a due date, a repeating subtask, a reminder
+time and a parent (task_rules), an event whose end is not after its start. As in production, a task that
+repeats and has no due date starts on the desktop's today (starts_today), and a task change answers with
+the scheduling lines the production tools print (task_receipt). A refusal is a ValueError,
 which World.call passes on.
 
 Calls production treats as one request record one state. A task field or an event field sent with the
@@ -53,11 +55,29 @@ def task_rules(task):
         date.fromisoformat(task.get("due") or "2030-01-01")
     except ValueError as error:
         raise ValueError("The 'due' date must be YYYY-MM-DD.") from error
-    if task.get("repeat", "none") != "none" and (not task.get("due") or task.get("parent")):
-        raise ValueError("Recurring tasks need a due date and must be top-level tasks.")
+    if task.get("repeat", "none") != "none" and task.get("parent"):
+        raise ValueError("A subtask cannot repeat. Recurring tasks must be top-level tasks.")
     reminder = task.get("reminder")
     if reminder and (not task.get("due") or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", reminder)):
         raise ValueError("A reminder needs a due date and a local time in HH:MM format.")
+
+
+def starts_today(task):
+    """Whether tasks.TaskStore gives this task today's date: it repeats and has no due date."""
+    return task.get("repeat", "none") != "none" and not task.get("due")
+
+
+def task_receipt(action, ident, task, given, defaulted):
+    """What the production task tools answer for a change, with the scheduling lines a model checks."""
+    receipt = f"{action.capitalize()} task: {task['text']} (id: {ident})"
+    if action in ("create", "edit", "reopen"):
+        if "group" in given:
+            receipt += f"\nTask list: {task.get('group') or 'none'}."
+        receipt += (f"\nDue date: {task.get('due') or 'none'}. Repeat: {task.get('repeat', 'none')}. "
+                    f"Reminder time: {task.get('reminder') or 'none'}.")
+        if defaulted:
+            receipt += "\nNo due date was given, so the first one is today."
+    return receipt
 
 
 def task_fields(a):
@@ -108,6 +128,9 @@ def change(world, name, a):
             if parent is None or parent.get("parent"):
                 raise ValueError("Select a top-level task as the parent.")
         task_rules(a)
+        defaulted = starts_today(a)
+        if defaulted:
+            a = {**a, "due": f"{FIXTURE_NOW:%Y-%m-%d}"}  # A repetition counts from a day: today, when none is named.
         ident = f"t{world.next_todo_id}"
         world.next_todo_id += 1
         fields("todo.new", TODO_FIELDS)
@@ -115,7 +138,7 @@ def change(world, name, a):
                               "group": a.get("group", ""),
                               **{key: a[key] for key in ("priority", "repeat", "parent", "reminder") if key in a},
                               "done": False}
-        return f"Create task: {a['text']} (id: {ident})"
+        return task_receipt("create", ident, world.todos[ident], a, defaulted)
     if name in ("edit_todo", "complete_todo", "reopen_todo", "delete_todo"):
         todos = world.current_todos()
         ident = a.get("id")
@@ -129,16 +152,21 @@ def change(world, name, a):
             ident = found[0]
         if ident not in todos:
             raise ValueError("No task has that ID. Use an ID from list_todos.")
+        given, defaulted = {}, False
         if name == "edit_todo":
-            task_rules({**todos[ident], **task_fields(a)})
+            given = task_fields(a)
+            task_rules({**todos[ident], **given})
+            defaulted = starts_today({**todos[ident], **given})
+            if defaulted:
+                given = {**given, "due": f"{FIXTURE_NOW:%Y-%m-%d}"}
             # A field sent with the value the task already has changes nothing.
-            for key, value in task_fields(a).items():
+            for key, value in given.items():
                 if value != todos[ident].get(key, NEW_TASK.get(key)):
                     put(f"todo.{ident}.{key}", value)
         else:
             put(f"todo.{ident}." + ("exists" if name == "delete_todo" else "done"), name == "complete_todo")
-        title = world.current_todos().get(ident, todos[ident])["text"]
-        return f"{name.split('_')[0].capitalize()} task: {title} (id: {ident})"
+        action = name.split("_")[0]
+        return task_receipt(action, ident, world.current_todos().get(ident, todos[ident]), given, defaulted)
     if name in ("add_event", "change_event"):
         if a.get("last_day"):
             a = {**a, "end": (date.fromisoformat(a["last_day"]) + timedelta(days=1)).isoformat()}

@@ -128,6 +128,8 @@ def note_tools(read_settings: Callable[[], dict[str, Any]]) -> list[Tool]:
                 result += f"\nTask list: {item['group'] or 'none'}."
             result += (f"\nDue date: {item['due'] or 'none'}. Repeat: {item['repeat']}. "
                        f"Reminder time: {item['reminder'] or 'none'}.")
+            if item.get("due_defaulted"):
+                result += "\nNo due date was given, so the first one is today."
         return f"{result}\n{warning}" if warning else result
 
     text = {"type": "string"}
@@ -148,6 +150,7 @@ def note_tools(read_settings: Callable[[], dict[str, Any]]) -> list[Tool]:
         Tool("add_todo", "Create a task or subtask with optional scheduling details. For a subtask under a "
              "named task, call list_todos first, put its ID in parent, and put only the subtask title in text. "
              "Set a due date, priority, repeat, or reminder only when the user requests it for the new task. "
+             "A repeating task given no due date starts today. "
              "Subtasks do not inherit these fields from their parent. "
              "Preserve literal names and quoted titles.",
              object_schema(fields, ["text"]), RISK_CHANGE, lambda a: change("create", a)),
