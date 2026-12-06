@@ -416,7 +416,8 @@ class Index:
             semantic_model.prepare(model, lambda: server.settings["agent"]["local_only"], download_progress)
             if self.stop.is_set():
                 return
-            ensure_runtime_root(directory())
+            from .feature_locations import managed_directory
+            ensure_runtime_root(managed_directory("search", directory()))
             threading.Thread(target=copy_context().run, args=(self._count, cfg), daemon=True,
                              name="meaning-index-count").start()
             problems = set()

@@ -41,7 +41,8 @@ class PlaceError(ValueError):
 
 
 def database_path() -> Path:
-    return feature_runtime.folder() / "place-names.sqlite"
+    from .feature_locations import file_path
+    return file_path("photo_index", feature_runtime.folder() / "place-names.sqlite")
 
 
 def ready() -> bool:

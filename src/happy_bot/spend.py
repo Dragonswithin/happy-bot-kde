@@ -36,7 +36,8 @@ _lock = threading.Lock()
 
 def ledger_path() -> Path:
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / APP_DIR_NAME / "spend.json"
+    from .feature_locations import file_path
+    return file_path("accounting", Path(base) / APP_DIR_NAME / "spend.json")
 
 
 def _month() -> str:

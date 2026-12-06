@@ -97,7 +97,7 @@ UI_DEFAULTS: dict[str, Any] = {
     "floating_popup_x": -1, "floating_popup_y": -1,
     "web_pins": [], "web_hidden": [],
     "floating_docked": False, "floating_size": 100, "floating_opacity": 40, "floating_x": -1, "floating_y": -1,
-    "first_run_skipped": False, "imported": [], "start_screen": ["files", "web", "calculate", "help", "calendar"],
+    "storage_setup_complete": False, "first_run_skipped": False, "imported": [], "start_screen": ["files", "web", "calculate", "help", "calendar"],
     "start_screen_places": {}, "start_greeting": True, "start_field": True, "start_model_picker": True,
     "start_grid": [4, 4], "clock_zones": [],
 }

@@ -34,12 +34,15 @@ ColumnLayout {
     signal configured()
     signal chatCleared()
     property bool deletingModel: false
-    readonly property bool setupBusy: deletingModel || installingStarter || scanning || usingKey !== "" || !!onlineLoader.item?.adding
+    readonly property bool setupBusy: !!simpleForm.item?.folderBusy || deletingModel || installingStarter || scanning || usingKey !== "" || !!onlineLoader.item?.adding
     readonly property color accent: Look.assistantAccent(page.settings?.ui?.robot_mascot ?? true,
         page.settings?.ui?.robot_style || "pip", Kirigami.Theme.highlightColor)
     function goBack() {
-        if (simpleSetup) {
-            if (!simpleForm.item?.browsing) return false;
+        if (simpleForm.item?.folderOpen) {
+            if (!simpleForm.item.folderBusy) simpleForm.item.closeFolder();
+            return true;
+        }
+        if (simpleSetup && simpleForm.item?.browsing && !adding) {
             simpleForm.item.closeBrowser();
             return true;
         }
@@ -77,6 +80,7 @@ ColumnLayout {
         ? (fittingModels.find(item => item.model === selectedModel) || options.chat)
         : screenshots.checked && options?.picture && !preferredChat?.vision
         ? options.picture : preferredChat
+    onLocalOnlyChanged: if (localOnly && adding === "online") adding = ""
     readonly property bool localOnly: page.settings?.agent?.local_only === true
     property var starterJob: ({ state: "idle" })
     readonly property bool installingStarter: starterJob.state === "working"
@@ -133,7 +137,7 @@ ColumnLayout {
     }
     readonly property var routerDownload: {
         const fitting = options?.fitting_models || [];
-        const candidates = [options?.quick, ...fitting.filter(item => item.download_gb <= 4), options?.chat, ...fitting];
+        const candidates = [options?.everyday, options?.quick, ...fitting.filter(item => item.download_gb <= 4), options?.chat, ...fitting];
         return candidates.find(item => item && !modelNames.some(name => {
             const model = models[name];
             return isLocal(model.base_url) && model.model === item.model
@@ -545,7 +549,7 @@ ColumnLayout {
     Loader {
         id: simpleForm
         active: section.simpleSetup
-        visible: active
+        visible: active && section.adding !== "online"
         Layout.fillWidth: true
         sourceComponent: SimpleChatSetup {
             setup: section
@@ -584,7 +588,7 @@ ColumnLayout {
         appearance: section.page.settings?.ui
         Layout.fillWidth: true
         embedded: section.guided
-        visible: !section.simpleSetup
+        visible: !section.simpleSetup || section.adding === "online"
         title: i18n("Add a model")
         iconName: "list-add"
         description: section.order.length === 0
@@ -641,16 +645,6 @@ ColumnLayout {
                 accent: section.accent
                 nativeLook: !(section.page.settings?.ui?.robot_mascot ?? true)
                 onClicked: { section.routerSetupModel = ""; section.adding = "download"; }
-            }
-            SetupChoice {
-                objectName: "setupChatOnline"
-                visible: !section.localOnly
-                text: i18n("Connect an online service")
-                hint: i18n("Your provider receives chats and may charge for use")
-                symbol: "network-workgroup"
-                accent: section.accent
-                nativeLook: !(section.page.settings?.ui?.robot_mascot ?? true)
-                onClicked: section.adding = "online"
             }
             SetupChoice {
                 objectName: "setupChatOwnServer"
@@ -828,6 +822,7 @@ ColumnLayout {
             }
             DownloadFolder {
                 objectName: "localChatDownloadFolder"
+                kind: "models"
                 visible: !section.showingFound && !!section.starterChat && !section.localOnly && !section.installingStarter
                 Layout.fillWidth: true
                 page: section.page

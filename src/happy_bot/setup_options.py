@@ -1,4 +1,11 @@
-"""Offline starter suggestions for a computer with no AI services configured."""
+"""Offline starter suggestions for a computer with no AI services configured.
+
+After the ordinary memory and disk checks, a catalog entry reviewed for this exact shared-memory GPU
+(``everyday_rocm_target``, compared with the GPU's ``gfx_target_version``) becomes the everyday
+recommendation, unless it keeps part of itself on disk (``ssd_offload``) and the model folder is not on an
+SSD (``ssd_check.current_is_ssd``, which identifies the medium and runs no speed test). ``ssd_models``
+lists the catalog's SSD-offload models for the wizard.
+"""
 
 import math
 import os
@@ -141,6 +148,19 @@ def options(root=None, *, refresh=False, force=False, chat_folder=None):
     result = describe(release, platform.machine(), os.cpu_count() or 1, memory,
                       bool(shutil.which("ollama")), bool(voice.local_speech_engine()), budget, models=models, disk_free=model_space,
                       single_vram=vram if gpu_count > 1 else budget)
+    # Apply a reviewed hardware match only after the normal memory and storage fit checks.
+    # Identifying the storage medium here does not run the optional SSD speed test.
+    target = kfd_node(gpu).get("gfx_target_version") if shared else None
+    if target:
+        from . import ssd_check
+        for entry in result["fitting_models"]:
+            if entry.get("everyday_rocm_target") != target or not entry["use_gpu"]:
+                continue
+            if entry.get("ssd_offload") and not ssd_check.current_is_ssd(location):
+                continue
+            result["everyday"] = entry
+            break
+    result["ssd_models"] = [entry["model"] for entry in models if entry.get("ssd_offload")]
     base = starter_catalog.fits(state["feature_thresholds"]["whisper_base"], available, result["threads"], disk_free)
     result.update(speech_model="base" if base else "tiny", amd_engine=amd_engine, engine_download_gb=round(engine_bytes / 1e9, 1),
                   disk_free_gib=round(disk_free / GIB, 1) if disk_free is not None else None)

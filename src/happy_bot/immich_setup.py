@@ -131,7 +131,8 @@ volumes:
 
 
 def state_path() -> Path:
-    return feature_runtime.folder().parent / "immich-state.json"
+    from .feature_locations import file_path
+    return file_path("photo_service", feature_runtime.folder().parent / "immich-state.json")
 
 
 def state() -> dict[str, Any]:
@@ -303,7 +304,7 @@ def set_up(unit_dir: Path, settings: dict[str, Any], email: str, name: str, pass
     with LOCK:
         if state().get("folder"):
             raise SetupError("Happy Bot has already set up Immich. Remove it first to set it up again.")
-        base = download_storage.library_folder(settings).parent
+        base = download_storage.data_home() / "happy-bot"
         ready = readiness(base)
         if not ready["ok"]:
             raise SetupError(ready["problem"])
@@ -344,7 +345,8 @@ def _stop(unit_dir: Path, current: dict[str, Any], delete_data: bool) -> None:
         except SetupError:
             pass
     if delete_data and current.get("folder"):
-        shutil.rmtree(current["folder"], ignore_errors=True)
+        from .feature_locations import remove_service_data
+        remove_service_data("photo_service", current["folder"])
     state_path().unlink(missing_ok=True)
 
 

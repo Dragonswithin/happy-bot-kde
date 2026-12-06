@@ -52,7 +52,8 @@ class DownloadJob:
         return self._thread is not None and self._thread.is_alive()
 
     def start(self, server: "AssistantServer", downloads: list[kiwix_catalog.Download], ready: Ready | None = None) -> None:
-        with self._start_lock:
+        from .download_storage import starting_download
+        with starting_download(server, "archives", Busy), self._start_lock:
             if self.running:
                 raise Busy("A download is already running.")
             self.cancel.clear()

@@ -15,6 +15,9 @@ ColumnLayout {
     readonly property var alternatives: setup.fittingModels.filter(item => !ready || !setup.modelNames.some(
         name => setup.isLocal(setup.models[name].base_url) && setup.models[name].model === item.model))
     property string selectedModel: ""
+    property bool folderOpen: false
+    readonly property bool folderBusy: !!folderLoader.item?.moving || !!folderLoader.item?.changing
+    function closeFolder() { folderOpen = false; folderButton.forceActiveFocus(); }
     property bool browsing: false
     function closeBrowser() { browsing = false; browseButton.forceActiveFocus(); }
     readonly property var choice: alternatives.find(item => item.model === selectedModel) || recommended
@@ -36,6 +39,24 @@ ColumnLayout {
             : form.ready ? i18n("Chat is ready")
             : i18n("Ask questions and do everyday tasks on this computer.")
     }
+    property var providerPresets: []
+    Component.onCompleted: setup.page.client.request("GET", "/models/presets", null,
+        data => { providerPresets = data.presets || []; }, () => {})
+    Repeater {
+        model: form.setup.modelNames
+        QQC2.Label {
+            required property string modelData
+            readonly property var entry: form.setup.models[modelData]
+            readonly property var provider: form.providerPresets.find(preset =>
+                !!preset.base_url && form.setup.serviceRoot(preset.base_url) === form.setup.serviceRoot(entry?.base_url))
+            readonly property string modelId: entry?.model || modelData
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: provider ? i18n("%1 connected · %2", provider.title, modelId)
+                           : i18n("Configured · %1", modelId)
+        }
+    }
     QQC2.Label {
         visible: form.ready && (!!form.profile?.warm_first_text_ms || !!form.profile?.cold_first_text_ms) && !form.setup.installingStarter
         Layout.fillWidth: true
@@ -50,7 +71,7 @@ ColumnLayout {
         id: install
         objectName: "simpleLocalSetup"
         visible: !form.setup.installingStarter && form.canInstall && (!form.ready || form.stronger || (!!form.selectedModel && !!form.setup.routerName))
-        enabled: !form.setup.deletingModel
+        enabled: !form.setup.deletingModel && !form.folderOpen
         text: form.choice?.model !== form.recommended?.model
             ? (form.ready ? i18n("Add selected model") : i18n("Set up selected local assistant"))
             : form.ready ? i18n("Add a stronger model for harder questions") : i18n("Set up recommended local assistant")
@@ -58,7 +79,9 @@ ColumnLayout {
             ? i18n("%1 · %2 GB to download.", form.choice?.model || "", Number(form.downloadSize.toFixed(1)))
             : i18n("%1 is already downloaded.", form.choice?.model || "")) + " "
             + (form.ready ? i18n("Optional. Your everyday assistant will ask it for help when needed.")
-                          : i18n("Runs on this computer. It can use the tools you set up to search, open apps, and create tasks."))
+                          : form.choice?.model && form.choice.model === form.setup.options?.everyday?.model
+                              ? i18n("Recommended for responsive everyday chat with your graphics hardware. Setup tests it on this computer.")
+                              : i18n("Runs on this computer. It can use the tools you set up to search, open apps, and create tasks."))
         symbol: form.downloadSize > 0 ? "download" : "dialog-ok"
         accent: form.accent
         nativeLook: form.nativeLook
@@ -70,6 +93,17 @@ ColumnLayout {
             form.setup.starterRequest("POST", "/models/starter", body);
         }
     }
+    SetupChoice {
+        objectName: "setupChatOnline"
+        enabled: !form.folderOpen
+        visible: !form.setup.localOnly && !form.setup.adding && !form.setup.setupBusy
+        text: i18n("Connect with an API key")
+        hint: i18n("Use Claude, OpenAI, or another provider. Chats are sent to that provider and usage may cost money.")
+        symbol: "network-workgroup"
+        accent: form.accent
+        nativeLook: form.nativeLook
+        onClicked: form.setup.adding = "online"
+    }
     ThemedControls.Button {
         objectName: "restoreRecommendedModel"
         visible: !form.setup.installingStarter && !!form.selectedModel && form.choice?.model !== form.recommended?.model
@@ -80,7 +114,7 @@ ColumnLayout {
         id: browseButton
         objectName: "browseChatModels"
         visible: !form.setup.installingStarter && (!form.ready || !!form.setup.routerName) && form.alternatives.length > 0
-        enabled: !form.setup.deletingModel
+        enabled: !form.setup.deletingModel && !form.folderOpen
         text: form.browsing ? i18n("Close browser") : i18n("Browse models")
         icon.name: "edit-find"
         onClicked: form.browsing = !form.browsing
@@ -92,7 +126,7 @@ ColumnLayout {
         sourceComponent: ChatModelBrowser {
             models: form.alternatives
             recommended: form.recommended
-            everydayModel: form.setup.options?.quick?.model || form.setup.options?.chat?.model || ""
+            everydayModel: form.setup.options?.everyday?.model || form.setup.options?.quick?.model || form.setup.options?.chat?.model || ""
             generalModel: form.setup.options?.chat?.model || ""
             accent: form.accent
             nativeLook: form.nativeLook
@@ -101,6 +135,28 @@ ColumnLayout {
                 form.browsing = false;
                 install.forceActiveFocus();
             }
+        }
+    }
+    ThemedControls.Button {
+        id: folderButton
+        objectName: "chatDownloadLocation"
+        visible: !form.setup.installingStarter
+        enabled: !form.folderBusy && !form.setup.deletingModel
+        icon.name: "folder"
+        text: form.folderOpen ? i18n("Close download location") : i18n("Chat download location")
+        onClicked: form.folderOpen = !form.folderOpen
+    }
+    Loader {
+        id: folderLoader
+        active: form.folderOpen
+        visible: active
+        Layout.fillWidth: true
+        sourceComponent: DownloadFolder {
+            kind: "models"
+            page: form.setup.page
+            nativeLook: form.nativeLook
+            accent: form.accent
+            onMoved: form.setup.optionsStale()
         }
     }
     QQC2.Label {
@@ -130,6 +186,7 @@ ColumnLayout {
         onClicked: form.setup.starterRequest("POST", "/models/starter/stop", {})
     }
     InstalledChatModels {
+        enabled: !form.folderOpen
         Layout.fillWidth: true
         setup: form.setup
         accent: form.accent

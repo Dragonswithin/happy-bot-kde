@@ -372,6 +372,7 @@ ColumnLayout {
             // Where a download is saved, with its free space, and changing it.
             DownloadFolder {
                 objectName: "libraryDownloadFolder"
+                kind: "archives"
                 visible: !library.loadingChoices && (library.offer.offers || []).length > 0
                 Layout.fillWidth: true
                 page: library.page

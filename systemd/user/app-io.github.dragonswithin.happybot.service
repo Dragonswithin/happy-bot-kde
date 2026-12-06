@@ -10,12 +10,18 @@
 Description=Happy Bot desktop daemon
 PartOf=plasma-workspace.target
 After=plasma-workspace.target
+Before=happy-bot-radicale.service happy-bot-homeassistant.service happy-bot-searxng.service
 ConditionEnvironment=KDE_FULL_SESSION=true
 
 [Service]
 Type=simple
 WorkingDirectory=%h
 Environment=PYTHONUNBUFFERED=1
+TimeoutStartSec=infinity
+# Moves feature stores the user chose to relocate (src/happy_bot/feature_locations.py), before the daemon
+# opens them. It may copy for a long time, hence no start timeout. The "-" keeps a failed move from
+# stopping the daemon: the stores stay where they were and the storage screen shows the reason.
+ExecStartPre=-%h/.local/bin/happy-bot-daemon --apply-storage
 ExecStart=%h/.local/bin/happy-bot-daemon --foreground
 Restart=on-failure
 RestartSec=3

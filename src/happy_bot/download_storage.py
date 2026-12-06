@@ -2,16 +2,14 @@
 
 Three downloads run to tens or hundreds of gigabytes: the offline library's archives (offline_setup.py),
 the local chat engine with its models (local_chat.py) and the picture generator with its models
-(picture_setup.py). The ``storage`` settings section holds one folder for all of them,
+(picture_setup.py). The ``storage`` settings section accepts separate models, archives and pictures folders with a legacy shared default,
 ``large_downloads``: ``""`` (the default) keeps them in Happy Bot's data folder,
 ``$XDG_DATA_HOME/happy-bot/library``, ``$XDG_DATA_HOME/happy-bot/features/local-chat`` and
 ``.../features/pictures``; a chosen folder holds them as ``<folder>/library``, ``<folder>/local-chat``
 and ``<folder>/pictures``. ``library_folder``, ``local_chat_folder`` and ``picture_folder`` are where
 everything else asks. Archives the Wikipedia-only version downloaded are in a ``wikipedia`` folder
 beside it; while that still holds archives it stays the library's folder, and a move takes them to
-``library`` in the new place. Small downloads (voices, Python environments,
-the speech and meaning models) stay in Happy Bot's data folder: they are small, and an environment
-records its own path, so it cannot simply be moved.
+``library`` in the new place. Other persistent feature stores use feature_locations.py to preserve the paths recorded in existing installations.
 
 ``inspect`` says whether a folder can be used, before anything is saved: it must be an absolute path to
 a folder Happy Bot can write, not one of Happy Bot's private stores (tool_storage.py) and not a folder
@@ -36,7 +34,9 @@ import os
 import re
 import shutil
 import threading
+import tempfile
 import xml.etree.ElementTree as ElementTree
+from contextlib import contextmanager
 from contextvars import copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -67,44 +67,54 @@ def validate_storage(raw: Any) -> dict[str, Any]:
         raw = {}
     if not isinstance(raw, dict):
         raise StorageError("storage must be an object")
-    unknown = set(raw) - set(DEFAULTS)
+    unknown = set(raw) - {"large_downloads", "models", "archives", "pictures"}
     if unknown:
         raise StorageError(f"storage: unknown setting {sorted(unknown)[0]!r}")
-    folder = raw.get("large_downloads", "")
-    if not isinstance(folder, str) or len(folder) > 4096 or "\0" in folder:
-        raise StorageError("storage.large_downloads must be a folder path")
-    folder = os.path.expanduser(folder.strip())
-    if folder and not os.path.isabs(folder):
-        raise StorageError("storage.large_downloads must be an absolute path")
-    return {"large_downloads": os.path.normpath(folder) if folder else ""}
+    result = {}
+    for key, folder in (DEFAULTS | raw).items():
+        if not isinstance(folder, str) or len(folder) > 4096 or "\0" in folder:
+            raise StorageError(f"storage.{key} must be a folder path")
+        folder = os.path.expanduser(folder.strip())
+        if folder and not os.path.isabs(folder):
+            raise StorageError(f"storage.{key} must be an absolute path")
+        result[key] = os.path.normpath(folder) if folder else ""
+    return result
 
 
-def _chosen(settings: dict[str, Any] | None) -> str:
-    return ((settings or {}).get("storage") or {}).get("large_downloads", "")
+def _chosen(settings, kind="large_downloads"):
+    storage = (settings or {}).get("storage") or {}
+    return storage.get(kind, storage.get("large_downloads", ""))
+
+
+def destination(settings, kind, value):
+    if kind not in ("models", "archives", "pictures", "large_downloads"):
+        raise StorageError("Unknown download location.")
+    locations = {} if kind == "large_downloads" else settings.get("storage", {})
+    return {**settings, "storage": validate_storage({**locations, kind: value})}
 
 
 def library_folder(settings: dict[str, Any] | None = None) -> Path:
     """Where Happy Bot downloads the offline library's archives (see the module docstring for ``wikipedia``)."""
-    chosen = _chosen(settings)
+    chosen = _chosen(settings, "archives")
     base = Path(chosen) if chosen else data_home() / "happy-bot"
     return base / "wikipedia" if library_files(base / "wikipedia") else base / "library"
 
 
 def _new_library(settings: dict[str, Any] | None = None) -> Path:
     """Where the archives go when the large downloads move: ``library``, never the older ``wikipedia``."""
-    chosen = _chosen(settings)
+    chosen = _chosen(settings, "archives")
     return (Path(chosen) if chosen else data_home() / "happy-bot") / "library"
 
 
 def local_chat_folder(settings: dict[str, Any] | None = None) -> Path:
     """Where the local chat engine, its models and its home folder live."""
-    chosen = _chosen(settings)
+    chosen = _chosen(settings, "models")
     return Path(chosen) / "local-chat" if chosen else feature_runtime.folder() / "local-chat"
 
 
 def picture_folder(settings: dict[str, Any] | None = None) -> Path:
     """Where the picture generator and its models live (picture_setup.py)."""
-    chosen = _chosen(settings)
+    chosen = _chosen(settings, "pictures")
     return Path(chosen) / "pictures" if chosen else feature_runtime.folder() / "pictures"
 
 
@@ -200,9 +210,9 @@ def inspect(folder: str, home: Path | None = None) -> dict[str, Any]:
         return result
     point, kind, source = _mount(existing)
     if kind in NETWORK_FILESYSTEMS:
-        result["warning"] = "This is a network folder: the offline library and local chat stop working while it is unavailable."
+        result["warning"] = "Files stored on this network drive are unavailable when it is disconnected."
     elif point.startswith(("/run/media/", "/media/")) or _removable(source):
-        result["warning"] = "This is a removable drive: the offline library and local chat stop working while it is unplugged."
+        result["warning"] = "Files stored on this removable drive are unavailable when it is unplugged."
     result.update(ok=True, free=_free(existing))
     return result
 
@@ -236,14 +246,16 @@ def library_files(folder: Path) -> list[Path]:
         return []
 
 
-def held(settings: dict[str, Any]) -> list[Path]:
+def held(settings: dict[str, Any], kind="large_downloads") -> list[Path]:
     """What is in the large-downloads folder now: offline archives and the local chat and picture folders."""
-    folders = [local_chat_folder(settings), picture_folder(settings)]
-    return library_files(library_folder(settings)) + [f for f in folders if f.is_dir() and any(f.iterdir())]
+    folders = {"models": local_chat_folder(settings), "pictures": picture_folder(settings)}
+    archives = library_files(library_folder(settings)) if kind in ("archives", "large_downloads") else []
+    return archives + [f for key, f in folders.items() if kind in (key, "large_downloads") and f.is_dir() and any(f.iterdir())]
 
 
 def _moves(current: dict[str, Any], new: dict[str, Any]) -> list["_Move"]:
-    moves = [_Move(path, _new_library(new) / path.name) for path in library_files(library_folder(current))]
+    moves = [_Move(path, _new_library(new) / path.name) for path in library_files(library_folder(current))
+             if _chosen(current, "archives") != _chosen(new, "archives")]
     chat = local_chat_folder(current)
     if chat.is_dir() and any(chat.iterdir()):
         moves.append(_Move(chat, local_chat_folder(new)))
@@ -262,7 +274,7 @@ class _Move:
         self.renamed = False
 
     def run(self, progress: Callable[[int], None], cancel: threading.Event) -> None:
-        if self.target.exists():
+        if os.path.lexists(self.target):
             raise StorageError(f"{self.target} already exists. Move or delete it, then try again.")
         self.target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if os.stat(self.source).st_dev == os.stat(self.target.parent).st_dev:
@@ -270,19 +282,20 @@ class _Move:
             self.renamed = True
             progress(_size(self.target))
             return
-        if self.source.is_file():
-            self._copy_file(self.source, self.target, progress, cancel)
-            return
-        for parent, folders, files in os.walk(self.source):
-            here = self.target / Path(parent).relative_to(self.source)
-            here.mkdir(exist_ok=True, mode=0o700)
-            shutil.copymode(parent, here)
-            for name in files:
-                source = Path(parent) / name
-                if source.is_symlink():
-                    (here / name).symlink_to(os.readlink(source))
-                else:
-                    self._copy_file(source, here / name, progress, cancel)
+        # Stage a cross-volume copy beside its destination. Failed and cancelled copies
+        # are removed here, leaving the original usable and the same destination retryable.
+        with tempfile.TemporaryDirectory(dir=self.target.parent) as temporary:
+            staged = Path(temporary) / "copy"
+            if self.source.is_file():
+                self._copy_file(self.source, staged, progress, cancel)
+            else:
+                def copy(source, target):
+                    self._copy_file(Path(source), Path(target), progress, cancel)
+                    return target
+                shutil.copytree(self.source, staged, symlinks=True, copy_function=copy)
+            if cancel.is_set():
+                raise StorageError("The move was stopped; nothing was changed.")
+            staged.rename(self.target)
 
     @staticmethod
     def _copy_file(source: Path, target: Path, progress: Callable[[int], None], cancel: threading.Event) -> None:
@@ -307,6 +320,18 @@ class _Move:
             self.target.unlink()
 
 
+@contextmanager
+def starting_download(server, kind, error_type):
+    job = getattr(server, "download_storage", None)
+    if job is None:
+        yield
+        return
+    with job.lock:
+        if job.running and job.state.get("kind", "large_downloads") in (kind, "large_downloads"):
+            raise error_type("Wait for the storage move to finish before starting this download.")
+        yield
+
+
 class MoveJob:
     """Changing the large-downloads folder, moving what is there, in the background (see the module docstring)."""
 
@@ -328,31 +353,40 @@ class MoveJob:
         with self.lock:
             self.state.update(changes)
 
-    def start(self, server: "AssistantServer", folder: str) -> dict[str, Any]:
+    def start(self, server: "AssistantServer", folder: str, kind="large_downloads") -> dict[str, Any]:
         """Use ``folder`` (``""`` for the default) for large downloads; returns the job's state."""
         value = validate_storage({"large_downloads": folder})["large_downloads"]
         checked = inspect(value)
         if not checked["ok"]:
             raise StorageError(checked["problem"])
         value = checked["folder"]
-        if server.library_download.running:
-            raise StorageError("Wait for the library download to finish, or stop it, before changing the folder.")
-        worker = server.local_chat_setup.worker
-        if worker and worker.is_alive():
-            raise StorageError("Wait for local chat setup to finish before changing the folder.")
         with self.lock:
             if self.running:
                 raise StorageError("The downloads are already being moved.")
-            moves = _moves(server.settings, {**server.settings, "storage": {"large_downloads": value}})
+            if kind in ("archives", "large_downloads") and server.library_download.running:
+                raise StorageError("Wait for the library download to finish, or stop it, before changing the folder.")
+            worker = server.local_chat_setup.worker
+            if kind in ("models", "large_downloads") and worker and worker.is_alive():
+                raise StorageError("Wait for local chat setup to finish before changing the folder.")
+            picture_job = getattr(server, "picture_setup", None)
+            if kind in ("pictures", "large_downloads") and picture_job and picture_job.status()["state"] == "working":
+                raise StorageError("Wait for image generation setup to finish before changing the folder.")
+            new = destination(server.settings, kind, value)
+            roots = [local_chat_folder(new), picture_folder(new), _new_library(new)]
+            if any(a.resolve().is_relative_to(b.resolve()) for i, a in enumerate(roots) for j, b in enumerate(roots) if i != j):
+                raise StorageError("Choose a folder outside the other download locations.")
+            moves = _moves(server.settings, new)
+            if any(move.target.resolve().is_relative_to(move.source.resolve()) for move in moves):
+                raise StorageError("Choose a folder outside the downloads being moved.")
             total = sum(_size(move.source) for move in moves)
             self.cancel.clear()
-            self.state = {"state": "moving", "folder": value, "done_bytes": 0, "total_bytes": total, "message": ""}
-            self._thread = threading.Thread(target=copy_context().run, args=(self._run, server, value, moves, total),
+            self.state = {"state": "moving", "kind": kind, "folder": value, "done_bytes": 0, "total_bytes": total, "message": ""}
+            self._thread = threading.Thread(target=copy_context().run, args=(self._run, server, new, kind, moves, total),
                                             daemon=True, name="download-storage-move")
             self._thread.start()
         return self.status()
 
-    def _run(self, server: "AssistantServer", value: str, moves: list[_Move], total: int) -> None:
+    def _run(self, server: "AssistantServer", new_settings: dict, kind: str, moves: list[_Move], total: int) -> None:
         from . import local_chat, offline_setup, picture_setup
 
         done = 0
@@ -362,7 +396,7 @@ class MoveJob:
             done += count
             self._set(done_bytes=min(done, total))
 
-        new_settings = {**server.settings, "storage": {"large_downloads": value}}
+        archives_changed = _chosen(server.settings, "archives") != _chosen(new_settings, "archives")
         old_library, new_library = str(library_folder(server.settings)), str(_new_library(new_settings))
         old_chat, new_chat = local_chat_folder(server.settings), local_chat_folder(new_settings)
         old_drawing, new_drawing = picture_folder(server.settings), picture_folder(new_settings)
@@ -383,15 +417,17 @@ class MoveJob:
             for move in moves:
                 move.run(progress, self.cancel)
                 finished.append(move)
-            if units:
+            if units and old_chat != new_chat:
                 local_chat.relocate(server.unit_dir, new_chat, restart=False)
                 rewritten = True
+            if units and old_drawing != new_drawing:
                 picture_setup.relocate(server.unit_dir, new_drawing, restart=False)
                 drawing_moved = True
 
             def change(settings: dict[str, Any]) -> None:
-                settings["storage"] = {"large_downloads": value}
-                offline_setup.point_reader(settings, old_library, new_library)
+                settings["storage"] = new_settings["storage"]
+                if archives_changed:
+                    offline_setup.point_reader(settings, old_library, new_library)
 
             server.mutate_settings(change)
         except Exception as error:  # noqa: BLE001  any failure puts things back; the job never stays "moving"
@@ -413,7 +449,7 @@ class MoveJob:
             self._set(state="failed", message=f"The folder was not changed. {error}")
             return
         library = server.settings["library"]
-        if new_library in library.get("folders", []) and old_library != new_library and library.get("server"):
+        if archives_changed and new_library in library.get("folders", []) and old_library != new_library and library.get("server"):
             server.mcp.restart(library["server"])
         problem = ""
         if paused:
@@ -431,15 +467,20 @@ class MoveJob:
                 move.finish()
             except OSError as error:
                 problem += f" The old copy of {move.source.name} could not be deleted: {error}"
-        where = value or "Happy Bot's own folder"
-        self._set(state="done", done_bytes=total, message=f"Large downloads now go to {where}."
+        label = {"models": "Chat models", "archives": "Library archives", "pictures": "Image models"}.get(kind, "Large downloads")
+        where = _chosen(new_settings, kind) or "Happy Bot's own folder"
+        self._set(state="done", done_bytes=total, message=f"{label} now go to {where}."
                   + (" What was already downloaded was moved." if moves else "") + problem)
 
 
-def status(server: "AssistantServer") -> dict[str, Any]:
+def status(server: "AssistantServer", kind="large_downloads") -> dict[str, Any]:
     """The settings page's view: the folder in use, its free space, what it holds and any move under way."""
-    folder = _chosen(server.settings)
+    folder = _chosen(server.settings, kind)
     checked = inspect(folder)
-    return {"folder": folder, "default_folder": str(data_home() / "happy-bot"), "free": checked["free"],
-            "warning": checked["warning"], "used_bytes": sum(_size(path) for path in held(server.settings)), "library": str(library_folder(server.settings)),
+    stores = {"models": local_chat_folder, "archives": library_folder, "pictures": picture_folder}
+    current = stores[kind](server.settings) if kind in stores else Path(folder or data_home() / "happy-bot")
+    default = stores[kind]({}) if kind in stores else data_home() / "happy-bot"
+    return {"folder": folder, "default_folder": str(default), "paths": [str(current)], "recommended_paths": [str(default)],
+            "free": checked["free"],
+            "warning": checked["warning"], "used_bytes": sum(_size(path) for path in held(server.settings, kind)), "library": str(library_folder(server.settings)),
             "local_chat": str(local_chat_folder(server.settings)), "move": server.download_storage.status()}

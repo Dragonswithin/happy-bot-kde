@@ -56,7 +56,7 @@ import "barInput.js" as BarInput
  *   past that too, up to the screen (`fitsContent`, `fitLimit`).
  *   The welcome becomes the setup wizard's theme step (AssistantWelcome.qml
  *   `firstRun`) while no model is chosen and setup was not skipped, or
- *   after `openSetup` (`revisitingSetup`); its "Start setup" opens
+ *   after `openSetup` (`revisitingSetup`); its Next button opens
  *   FirstRunSetup.qml in its place (`firstRunWizardOpen`).
  *
  * The conversations drawer (ConversationDrawer.qml) slides out to the left of the chat when the user
@@ -1558,6 +1558,7 @@ AssistantSurface {
                             });
                         }
                         onSetupChosen: {
+                            view.setupStep = "";
                             view.firstRunWizardOpen = true;
                             welcomeArea.contentY = 0;
                         }

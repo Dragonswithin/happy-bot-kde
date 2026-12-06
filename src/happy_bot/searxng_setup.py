@@ -433,7 +433,8 @@ def remove(unit_dir: Path) -> None:
                             [current["engine"], "image", "rm", f"{IMAGE}@{current.get('version', '')}"],
                             [current["engine"], "image", "rm", f"{IMAGE}:latest"]):
                 subprocess.run(command, capture_output=True, timeout=60, check=False)
-        shutil.rmtree(folder(), ignore_errors=True)
+        from .feature_locations import remove_service_data
+        remove_service_data("web", folder())
 
 
 def describe_download() -> str:

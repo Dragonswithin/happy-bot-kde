@@ -383,7 +383,8 @@ class SetupJob:
             raise SetupError("Local only is on, so nothing can be downloaded. Turn it off first.")
         if not ready["ok"]:
             raise SetupError(ready["problem"])
-        with self.lock:
+        from .download_storage import starting_download
+        with starting_download(server, "pictures", SetupError), self.lock:
             if self.worker and self.worker.is_alive():
                 raise SetupError("The picture generator is already being set up.")
             if not server.manage_units:

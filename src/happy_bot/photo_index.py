@@ -46,7 +46,8 @@ SCHEMA = ("CREATE TABLE IF NOT EXISTS photos (path TEXT PRIMARY KEY, size INTEGE
 
 
 def database_path() -> Path:
-    return feature_runtime.folder().parent / "photo-index.sqlite"
+    from .feature_locations import file_path
+    return file_path("photo_index", feature_runtime.folder().parent / "photo-index.sqlite")
 
 
 def _connect() -> sqlite3.Connection:

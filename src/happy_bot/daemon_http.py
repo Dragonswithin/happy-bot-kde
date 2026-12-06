@@ -60,9 +60,16 @@ notifications (``notification_watcher.start``, for "what did I miss?") and liste
 that start routines (``routine_events.RoutineEvents``: Bluetooth, battery power, monitors, login), and,
 when the user switched hands-free on, listens for "Hey Happy Bot" (``hands_free.HandsFree``).
 At start, after a settings save and after an engine setting change, ``engine_warmup.Warmup`` has the local
-chat engine read Happy Bot's instructions and tools ahead of the first chat, on a timer thread. Tests that build an ``AssistantServer`` themselves get none of these. On shutdown the
+chat engine read Happy Bot's instructions and tools ahead of the first chat, on a timer thread. A further
+thread (``local_chat.update_loop``) points Happy Bot's own chat engine unit at a newer reviewed engine
+release once a day, for its next start. Tests that build an ``AssistantServer`` themselves get none of these. On shutdown the
 sampler stops, the state file and token are removed and every tool server
 is stopped.
+
+``main`` has one mode that serves nothing: ``--apply-storage`` moves the feature stores the user chose to
+relocate (``feature_locations.apply_pending``) and exits. The unit runs it before each start, while no
+daemon thread has those files open; it reports a failure and still returns 0, so a move that cannot be
+applied never keeps the daemon from starting.
 """
 
 from __future__ import annotations
@@ -76,6 +83,7 @@ import json
 import os
 import secrets
 import signal
+import sys
 import threading
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -560,6 +568,9 @@ def serve(host: str, port: int, runtime_dir: Path | None = None) -> int:
     threading.Thread(target=immich_setup.update_loop, args=(server.unit_dir, searxng_closing),
                      kwargs={"report": lambda message: print(message, flush=True)}, name="immich-update",
                      daemon=True).start()
+    from . import local_chat
+    threading.Thread(target=local_chat.update_loop, args=(server, searxng_closing),
+                     name="local-chat-update", daemon=True).start()
     # The local chat engine reads Happy Bot's instructions and tools ahead of the first chat (engine_warmup).
     server.engine_warmup.request(15)
     # Happy Bot's own picture generator (picture_updates): moved to the reviewed list's newer build weekly.
@@ -602,6 +613,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=int(os.environ.get("HAPPY_BOT_DAEMON_PORT", default_port())),
     )
+    parser.add_argument("--apply-storage", action="store_true", help="Apply confirmed feature storage moves before startup.")
     parser.add_argument("--foreground", action="store_true", help="Run the HTTP bridge in the foreground.")
     parser.add_argument(
         "--print-context",
@@ -613,6 +625,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.apply_storage:
+        # Runs before every daemon start (the unit's ExecStartPre). Whatever happens here, the daemon must
+        # still start: a saved move that cannot be applied is reported on the storage screen instead.
+        try:
+            from .feature_locations import apply_pending
+            apply_pending()
+        except Exception as error:  # noqa: BLE001
+            print(f"Could not apply the saved storage plan: {error}", file=sys.stderr)
+        return 0
     if args.print_context:
         print(json.dumps(desktop_context.combined_context(args.print_context), indent=2, ensure_ascii=False))
         return 0

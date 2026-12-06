@@ -265,7 +265,7 @@ ColumnLayout {
             objectName: "startFirstRunSetup"
             enabled: welcome.setupAvailable && !welcome.savingTheme
             primary: true
-            text: i18n("Start setup")
+            text: i18n("Next")
             icon.name: "go-next"
             onClicked: welcome.setupChosen()
         }

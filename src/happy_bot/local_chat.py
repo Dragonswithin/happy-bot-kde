@@ -17,6 +17,11 @@ its GPU backend (``backend``: the build's own, or Ollama's Vulkan backend with i
 comparing). engine_tuning.py measures both. Setup sets the context
 size suggested for the model it just downloaded (local_engine.py ``plan``); the user changes them in a
 model's settings in the setup wizard (local_engine.py ``apply``, which calls ``write_engine``).
+
+``update_loop`` (a daemon thread, once a day) keeps Happy Bot's own engine on the reviewed release:
+``stage_engine_update`` downloads and verifies ``VERSION`` when the unit still starts an older engine
+Happy Bot installed, then points the unit at it for the engine's next start, so a chat in progress is not
+interrupted. It does nothing under Local only, for a unit Happy Bot did not write, or while setup runs.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -40,12 +46,12 @@ from .feature_runtime import SetupError
 from .network import urlopen
 from .runtime_paths import DAEMON_UNIT, write_private_file
 
-VERSION = "0.40.18"
+VERSION = "0.40.21"
 # Sizes and SHA-256 digests published on the pinned Ollama GitHub release.
 PACKAGES = {
-    "amd64": (1648243083, "b82649006cb5b54ed1237fa2d1a26a7f939a4fd03150033759acbff7ff315adf"),
-    "arm64": (1704011634, "63f01dae3b65641866991e75e2aecb7aed8a4041f4c2c3c7d92862c5a47ebed6"),
-    "amd64-rocm": (1059212502, "d404a0f936a69ecf7904f228f68cf65021fdf45e4b66db3fb9c8603abd206447"),
+    "amd64": (1678084821, "cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d972602064d7b"),
+    "arm64": (1736527046, "3c1ea88ea926ff2996ded5d2062a4fca3cccde198b2b3997603b10d121a8be67"),
+    "amd64-rocm": (1065522926, "84e990b5d562ae4dee488353e5fa3de92e8a4e7ab9da92380b3211598e83c304"),
 }
 UNIT = "happy-bot-local-chat.service"
 # The default desktop tool schemas alone can exceed 15,000 tokens. The engine's context size until the
@@ -107,8 +113,11 @@ def _unpack(archive, stage):
         raise SetupError("Install zstd in your software manager to unpack the local chat engine.")
 
 
-def prepare_engine(amd, progress, location):
-    if binary := existing_binary(amd, location):
+def prepare_engine(amd, progress, location, *, managed_only=False):
+    private = runtime_path(amd, location) / "bin/ollama"
+    if private.is_file():
+        return str(private)
+    if not managed_only and (binary := shutil.which("ollama")):
         return binary
     location.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = runtime_path(amd, location)
@@ -132,8 +141,58 @@ def prepare_engine(amd, progress, location):
             archive.unlink()
         if not os.access(stage / "bin/ollama", os.X_OK):
             raise SetupError("The downloaded engine is missing its executable. Retry setup.")
-        stage.rename(target)
+        try:
+            stage.rename(target)
+        except OSError:
+            # A concurrent setup can finish installing the same verified release first.
+            if not os.access(private, os.X_OK):
+                raise
     return str(target / "bin/ollama")
+
+
+def stage_engine_update(server, closing):
+    """Point our unit at the reviewed runtime for its next start. Keep active chats running."""
+    if not server.manage_units or server.settings["agent"]["local_only"]:
+        return ""
+    unit = _own_unit(server.unit_dir)
+    if not unit or server.local_chat_setup.status()["state"] == "working":
+        return ""
+    location = root(server.settings)
+    original = unit.read_text()
+    for previous in location.glob("ollama-*/bin/ollama"):
+        match = re.fullmatch(r"ollama-(\d+\.\d+\.\d+)(-rocm)?", previous.parents[1].name)
+        command = f"ExecStart={user_timers.quote_exec(str(previous))} serve"
+        if not match or command not in original.splitlines():
+            continue
+        if tuple(map(int, match[1].split("."))) >= tuple(map(int, VERSION.split("."))):
+            return ""
+
+        def progress(*_):
+            if closing.is_set() or server.settings["agent"]["local_only"]:
+                raise SetupError("Engine update paused.")
+
+        binary = prepare_engine(bool(match[2]), progress, location, managed_only=True)
+        with server.local_chat_setup.lock:
+            progress()
+            if unit.read_text() != original or server.local_chat_setup.status()["state"] == "working":
+                return ""
+            replacement = f"ExecStart={user_timers.quote_exec(binary)} serve"
+            write_private_file(unit, original.replace(command + "\n", replacement + "\n"))
+            _systemctl("daemon-reload")
+        return f"Verified Ollama {VERSION} for the next local chat engine start."
+    return ""
+
+
+def update_loop(server, closing):
+    while not closing.is_set():
+        try:
+            message = stage_engine_update(server, closing)
+            if message:
+                print(message, flush=True)
+        except (OSError, SetupError) as error:
+            print(f"Local chat engine update: {error}", flush=True)
+        if closing.wait(24 * 3600):
+            return
 
 
 def _systemctl(*args):
@@ -400,7 +459,8 @@ class StarterJob:
         if server.settings["agent"]["local_only"] and not (choice.get("downloaded") and
                 existing_binary(options["amd_engine"], root(server.settings))):
             raise SetupError("Allow downloads in Privacy first, or choose an existing local model.")
-        with self.lock:
+        from .download_storage import starting_download
+        with starting_download(server, "models", SetupError), self.lock:
             if self.worker and self.worker.is_alive():
                 raise SetupError("Local chat setup is already running.")
             if not server.manage_units:

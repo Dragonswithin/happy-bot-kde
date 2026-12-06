@@ -39,6 +39,28 @@ class LocalChatTests(unittest.TestCase):
                 with self.assertRaisesRegex(local_chat.SetupError, "different service"):
                     local_chat.engine_service(units, "/another/ollama", root / "data")
 
+    def test_managed_upgrade_preserves_unit_and_stages_only_the_reviewed_binary(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            old = folder / "ollama-0.1.0-rocm/bin/ollama"
+            new = local_chat.runtime_path(True, folder) / "bin/ollama"
+            for binary in (old, new):
+                binary.parent.mkdir(parents=True)
+                binary.touch()
+            original = local_chat._unit_text(32123, str(old), folder, {"context": 65536, "backend": "vulkan"})
+            unit = folder / local_chat.UNIT
+            unit.write_text(original)
+            job = local_chat.StarterJob()
+            server = SimpleNamespace(manage_units=True, settings={"agent": {"local_only": True}},
+                                     local_chat_setup=job, unit_dir=folder)
+            with patch.object(local_chat, "root", return_value=folder), patch.object(local_chat, "_systemctl") as ctl:
+                self.assertFalse(local_chat.stage_engine_update(server, job.stop))
+                server.settings["agent"]["local_only"] = False
+                self.assertTrue(local_chat.stage_engine_update(server, job.stop))
+                self.assertEqual(unit.read_text(), original.replace(str(old), str(new)))
+                self.assertFalse(local_chat.stage_engine_update(server, job.stop))
+                ctl.assert_called_once_with("daemon-reload")
+
     def test_pull_needs_explicit_success_and_honors_stop(self):
         for body, cancelled, reason in (
             (b'{"status":"pulling"}\n', False, "ended early"),

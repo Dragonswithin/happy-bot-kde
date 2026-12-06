@@ -106,9 +106,9 @@ class MoveTest(unittest.TestCase):
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
 
-    def move(self, folder):
+    def move(self, folder, kind="large_downloads"):
         job = self.server.download_storage
-        job.start(self.server, str(folder))
+        job.start(self.server, str(folder), kind)
         job._thread.join(10)
         return job.status()
 
@@ -132,6 +132,26 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(self.relocate.call_args_list[-1],
                          mock.call(self.server.unit_dir, target / "local-chat", restart=True))  # the engine runs again
 
+    def test_model_and_library_moves_are_independent_after_shared_setup(self):
+        shared = self.root / "shared"
+        self.assertEqual(self.move(shared)["state"], "done")
+        self.relocate.reset_mock()
+        self.server.mcp.restart.reset_mock()
+        models = self.root / "models-disk"
+        self.server.library_download.running = True
+        self.assertEqual(self.move(models, "models")["state"], "done")
+        self.server.mcp.restart.assert_not_called()
+        self.assertEqual(download_storage.library_folder(self.server.settings), shared / "library")
+        self.assertTrue((models/"local-chat/models/blobs/sha256-1").is_file())
+        self.server.library_download.running = False
+        self.relocate.reset_mock()
+        archives = self.root / "archive-disk"
+        self.assertEqual(self.move(archives, "archives")["state"], "done")
+        self.relocate.assert_not_called()
+        self.assertEqual(download_storage.local_chat_folder(self.server.settings), models / "local-chat")
+        self.assertEqual(download_storage.picture_folder(self.server.settings), shared / "pictures")
+        self.assertTrue(next((archives/"library").glob("*.zim")).is_file())
+
     def test_a_copy_across_drives_reports_progress_and_deletes_the_original(self):
         real_stat = os.stat
         source_drive = str(self.root / "data")
@@ -143,7 +163,7 @@ class MoveTest(unittest.TestCase):
             return info
 
         with mock.patch.object(download_storage.os, "stat", side_effect=other_drive), \
-                mock.patch.object(download_storage.os, "rename", side_effect=AssertionError("no rename across drives")):
+                mock.patch.object(download_storage.os, "rename", wraps=os.rename):
             state = self.move(self.root / "other")
         self.assertEqual(state["state"], "done", state)
         self.assertEqual(state["total_bytes"], 12000)

@@ -108,9 +108,10 @@ Item {
             session.stopFinding();
             session.needsSetup = true;
             session.uiLoaded = true;
-            session.ui = Object.assign({}, session.ui, {first_run_skipped:false, robot_style:theme.style, robot_mascot:theme.mascot});
+            session.ui = Object.assign({}, session.ui, {storage_setup_complete:false, first_run_skipped:false, robot_style:theme.style, robot_mascot:theme.mascot});
             const start = findChild(view, "startFirstRunSetup");
             verify(start.visible);
+            compare(start.text, "Next");
             const field = findChild(view, "assistantSearchField");
             verify(!field.visible);
             const welcome = findChild(view, "assistantWelcome");
@@ -129,6 +130,68 @@ Item {
             const settings = {agent:{}, ui:session.ui, models:{}, voice:{}, roles:{}};
             latest("/settings").success({settings});
             const back = findChild(view, "firstRunBack");
+            const storageCard = findChild(view, "setupChoice-storage");
+            verify(storageCard.enabled && !findChild(view, "setupChoice-chat").enabled);
+            compare(requestsAt("/storage/ssds").length, 0);
+            storageCard.forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            compare(stepCard.title, "Storage");
+            back.clicked();
+            verify(!findChild(view, "setupChoice-library").enabled);
+            findChild(view, "setupChoice-storage").clicked();
+            const storageSave = findChild(view, "saveSetupStep");
+            const storage = {folder:"/test/ssd", free:200e9, used_bytes:10e9, move:{state:"idle"}};
+            latest("/storage?kind=models").success(storage);
+            compare(latest("/storage/ssds").body, {});
+            verify(findChild(view, "chatDownloadSpaceEstimate").visible);
+            verify(!findChild(view, "driveCheckModel"));
+            latest("/storage/ssds").success({drives:[{name:"Drive A",mount:"/current",folder:"",current:true,recommended:true,mbps:280},
+                {name:"Drive B",mount:"/home",folder:"/fast",mbps:200}]});
+            verify(!findVisible(view, item => item.text === "Select Drive A"));
+            const selectDrive = findVisible(view, item => item.text === "Select Drive B");
+            selectDrive.forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            compare(latest("/storage/check").body.folder, "/fast");
+            latest("/storage/check").success({ok:true,folder:"/fast",free:300e9});
+            verify(findVisible(view, item => item.text === "Selected drive: Drive B"));
+            findVisible(findChild(view,"downloadFolderConfirm"), item => item.text === "Cancel").clicked();
+            findChild(view, "storageCategory").currentIndex = 1;
+            latest("/storage?kind=archives").success(storage);
+            verify(findVisible(view, item => item.objectName === "downloadFolderLine").text.includes("/test/ssd"));
+            findVisible(view, item => item.objectName === "defaultDownloadFolder").clicked();
+            verify(!storageSave.enabled);
+            latest("/storage/check").success({ok:true, folder:"", free:200e9});
+            session.ui = Object.assign({}, session.ui, {robot_mascot:!theme.mascot});
+            const confirmFolder = findVisible(view, item => item.objectName === "useDownloadFolder");
+            verify(confirmFolder.visible && !storageSave.enabled);
+            compare(confirmFolder.nativeLook, theme.mascot);
+            confirmFolder.clicked();
+            compare(latest("/storage").body.kind, "archives");
+            latest("/storage").success({move:{state:"moving"}});
+            verify(!storageSave.enabled);
+            tryVerify(() => requestsAt("/storage?kind=archives").length > 1, 2500);
+            latest("/storage?kind=archives").success(Object.assign({}, storage, {folder:"", default_folder:"/test/home", move:{state:"done"}}));
+            latest("/settings").success({settings});
+            session.ui = settings.ui;
+            const categories = findChild(view, "storageCategory");
+            categories.currentIndex = categories.model.indexOf("Conversation history");
+            latest("/storage?kind=history").success({folder:"", paths:["/example/history"], recommended_paths:["/example/history"], on_startup:true});
+            verify(findVisible(view, item => item.objectName === "changeDownloadFolder"));
+            categories.currentIndex = categories.model.indexOf("Private settings and credentials");
+            latest("/storage?kind=settings").success({readonly:true,paths:["/example/config"],recommended_paths:["/example/config"]});
+            verify(!findVisible(view, item => item.objectName === "changeDownloadFolder"));
+            verify(findVisible(view, item => item.text === "/example/config"));
+            verify(storageSave.enabled);
+            storageSave.clicked();
+            compare(latest("/ui").body.changes, {storage_setup_complete:true});
+            latest("/ui").failure({error:"Try again"});
+            compare(stepCard.title, "Storage");
+            verify(storageSave.enabled);
+            storageSave.clicked();
+            settings.ui = Object.assign({}, settings.ui, {storage_setup_complete:true});
+            latest("/ui").success({ui:settings.ui});
+            verify(findChild(view, "setupChoice-chat").enabled);
+            compare(stepCard.title, "What would you like to set up?");
             const finish = findChild(view, "finishFirstRunSetup");
             verify(finish.visible && !finish.enabled);  // always there, greyed out until something is set up
             function choose(id) { findChild(view, "setupChoice-" + id).clicked(); }
@@ -381,15 +444,83 @@ Item {
             compare(refresh.body.force, false);
             const general = {model:"example", harder_questions:true, vision:true, memory_gib:8, download_gb:4, use_gpu:true};
             const light = {model:"small", memory_gib:4, download_gb:1, use_gpu:true};
-            refresh.success({chat:general, quick:light, fitting_models:[general, light, {model:"another", harder_questions:true, download_gb:5, memory_gib:10}], gpu_name:"Integrated graphics", shared_budget:true, gpu_budget_gib:12});
+            refresh.success({chat:general, quick:general, everyday:light, ssd_models:["test-ssd","future-ssd"], fitting_models:[general, light, {model:"another", harder_questions:true, download_gb:5, memory_gib:10}], gpu_name:"Integrated graphics", shared_budget:true, gpu_budget_gib:12});
             verify(hardware.text.includes("12 GiB of usable shared memory"));
             verify(!findChild(view, "installLocalStarter").visible);
             const install = findChild(view, "simpleLocalSetup");
             tryVerify(() => install.visible && install.width > 0);
             compare(install.nativeLook, !theme.mascot);
+            verify(install.hint.includes("responsive everyday chat"));
             compare(install.accent, view.accent);
-            verify(!findChild(view, "setupChatOnline").visible);
+            const scanCount = requestsAt("/storage/ssds").length;
+            const folderButton = findChild(view, "chatDownloadLocation");
+            folderButton.clicked();
+            latest("/storage?kind=models").success(storage);
+            findVisible(view, item => item.objectName === "defaultDownloadFolder").clicked();
+            compare(latest("/storage/check").body, {folder:"",kind:"models"});
+            latest("/storage/check").success({ok:true,folder:"",free:200e9});
+            latest("/settings").success({settings:Object.assign({}, settings, {ui:Object.assign({}, settings.ui, {robot_mascot:!theme.mascot})})});
+            const folderConfirm = findVisible(view, item => item.objectName === "useDownloadFolder");
+            verify(!!folderConfirm);
+            compare(folderConfirm.nativeLook, theme.mascot);
+            findVisible(view, item => item.text === "Cancel").clicked();
+            folderButton.clicked();
+            latest("/settings").success({settings});
+            compare(requestsAt("/storage/ssds").length, scanCount);
+            const online = findChild(view, "setupChatOnline");
+            verify(online.visible && online.enabled);
+            compare(online.parent, install.parent);
+            const choices = Array.from(install.parent.children).filter(item => item.visible);
+            compare(choices[choices.indexOf(install) + 1], online);
+            tryVerify(() => online.y >= install.y + install.height);
+            online.forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            const presets = ["claude", "openai", "gemini"].map(id => ({
+                id:id, title:id, base_url:"https://example.invalid/v1", privacy:"", key_steps:"",
+                key_url:"https://example.invalid/keys", models:[{id:id + "-test", label:"Test model"}]
+            }));
+            latest("/models/presets").success({presets:presets});
+            verify(!install.visible);
+            findChild(view, "onlineProvider-claude").clicked();
+            const key = findChild(view, "onlineProviderKey");
+            verify(key.visible);
+            key.text = "fixture-key";
+            latest("/settings").success({settings:Object.assign({}, settings, {ui:Object.assign({}, settings.ui, {robot_mascot:!theme.mascot})})});
+            findChild(view, "onlineChooseModel").clicked();
+            findChild(view, "onlineAddModel").clicked();
+            const use = latest("/models/use");
+            compare([use.body.preset, use.body.model, use.body.api_key], ["claude", "claude-test", "fixture-key"]);
+            use.failure({error:"Fixture key refused"});
+            back.clicked();
+            verify(key.visible);
+            back.clicked();
+            verify(findChild(view, "onlineProvider-gemini").visible);
+            findChild(view, "onlineProvider-openai").clicked();
+            compare(key.text, "");
+            key.text = "fixture-openai-key";
+            key.editingFinished();
+            latest("/models/probe").success({models:[{id:"codex-mini-test"}]});
+            findChild(view, "onlineChooseModel").clicked();
+            const another = findVisible(view, item => item.text === "Another model…");
+            another.click();
+            const codex = findVisible(view, item => item.text === "codex-mini-test");
+            verify(!!codex);
+            codex.clicked();
+            findChild(view, "onlineAddModel").clicked();
+            const openai = latest("/models/use");
+            compare([openai.body.preset, openai.body.model], ["openai", "codex-mini-test"]);
+            const withOpenAI = Object.assign({}, settings, {models:{
+                local:{base_url:"http://localhost:11434/v1",model:"local-test"},
+                online:{base_url:"https://api.openai.com/v1",model:"codex-mini-test"}
+            }});
+            openai.success({settings:withOpenAI, name:"online", message:"Provider connected."});
+            tryVerify(() => online.visible && !!findVisible(view, item => item.text === "Configured · codex-mini-test"));
+            latest("/settings").success({settings:Object.assign({}, settings, {agent:{local_only:true}})});
+            verify(!online.visible);
+            latest("/settings").success({settings:settings});
+            tryVerify(() => online.visible && install.visible);
             verify(!findChild(view, "wizardYourModels").active);
+            verify(!findChild(view, "wizardSsdCheck"));
             const browse = findChild(view, "browseChatModels");
             tryVerify(() => browse.visible && !findChild(view, "modelBrowserSearch"));
             browse.forceActiveFocus();
@@ -521,7 +652,7 @@ Item {
             const original = session.ui;
             session.uiLoaded = true;
             session.needsSetup = !previous.model;
-            session.ui = Object.assign({}, original, {first_run_skipped:previous.completed, robot_style:"orbit", robot_mascot:true});
+            session.ui = Object.assign({}, original, {storage_setup_complete:true, first_run_skipped:previous.completed, robot_style:"orbit", robot_mascot:true});
             try {
                 // The wizard is reopened from the right-click menus or Settings (main.qml `openSetup`),
                 // never from a button on the start screen.
@@ -544,13 +675,14 @@ Item {
                 latest("/settings").success({settings});
                 const chat = findChild(view, "setupChoice-chat");
                 verify(chat.visible && chat.nativeLook);
-                if (previous.model) compare(chat.hint, "Set up");
-                verify(session.requests.every(r => r.method === "GET"));
+                if (previous.model) compare(chat.hint, "existing");
+                verify(session.requests.every(r => r.method === "GET" || r.path === "/storage/ssds"));
                 if (!previous.model) {
                     findChild(view, "firstRunBack").click();
                     verify(start.visible && leave.visible);
                     start.click();
                     latest("/settings").success({settings});
+                    verify(findChild(view, "setupChoice-chat").enabled);
                 }
                 const finish = findChild(view, "finishFirstRunSetup");
                 verify(finish.visible && finish.enabled);
@@ -597,7 +729,7 @@ Item {
                 compare(start.nativeLook, true);
                 verify(wand.checked && start.enabled);
                 tryVerify(() => start.visible && start.contentItem?.visible && start.background?.visible
-                          && start.width > 0 && start.height > 0, 1000, "Native must show the Start setup button and its label");
+                          && start.width > 0 && start.height > 0, 1000, "Native must show the Next button and its label");
                 findChild(view, "robot-orbit").clicked();
                 compare(latest("/ui").body.changes, {robot_mascot:true, robot_style:"orbit",
                     event_sounds:{open:{theme:"orbit"}, reminder:{theme:"orbit"}}});
@@ -626,12 +758,18 @@ Item {
                 view.openSetup("web");
                 verify(view.firstRunWizardOpen);
                 const stepCard = findChild(view, "firstRunStepCard");
-                compare(stepCard.title, "Web search");
-                const settings = {agent:{}, ui:Object.assign({}, session.ui, {search_bookmarks:true}), voice:{},
-                                  models:{lab:{provider:"openai_compatible", base_url:"http://192.168.1.50:11434/v1", model:"qwen3:14b"}},
+                const settings = {agent:{}, ui:Object.assign({}, session.ui, {search_bookmarks:true,storage_setup_complete:false}), voice:{},
+                                  models:{lab:{provider:"openai_compatible", base_url:"http://192.168.1.50:11434/v1", model:"qwen3:14b"},
+                                          savedClaude:{base_url:"https://api.anthropic.com/v1",model:"claude-test"}},
                                   model_order:["lab"], auto_rank_models:true,
                                   roles:{web_search:{server:"web", tool:"search"}, file_search:{server:"files", tool:"find"}}};
                 latest("/settings").success({settings});
+                compare(stepCard.title, "Storage");
+                latest("/storage?kind=models").success({folder:"/test/ssd",free:200e9});
+                latest("/storage/ssds").success({drives:[]});
+                findChild(view, "saveSetupStep").clicked();
+                latest("/ui").success({ui:Object.assign({}, settings.ui, {storage_setup_complete:true})});
+                compare(stepCard.title, "Web search");
                 const shown = name => findVisible(stepCard, item => item.objectName === name);
                 verify(shown("turnOff-web_search"));
                 verify(shown("wizardBrowserResults"));
@@ -640,7 +778,11 @@ Item {
                 findChild(view, "setupChoice-files").clicked();
                 verify(shown("turnOff-file_search"));
                 findChild(view, "firstRunBack").clicked();
+                verify(findChild(view, "setupChoice-chat").hint.includes("claude-test"));
                 findChild(view, "setupChoice-chat").clicked();
+                latest("/models/presets").success({presets:[{title:"Claude",base_url:"https://api.anthropic.com/v1"}]});
+                verify(findVisible(stepCard, item => item.text === "Claude connected · claude-test"));
+                verify(findVisible(stepCard, item => item.text === "Configured · qwen3:14b"));
                 verify(!shown("wizardYourModels"));
                 verify(!shown("chatRouterPicker"));
                 verify(findVisible(stepCard, item => item.text === "Chat is ready"));

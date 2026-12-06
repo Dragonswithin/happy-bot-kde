@@ -96,7 +96,15 @@ class SetupOptionsTests(unittest.TestCase):
                     "happy_bot.setup_options.platform.machine", return_value="x86_64"), patch(
                     "happy_bot.setup_options.shutil.which", return_value=None):
                 disk.return_value.free = 240 * GIB
-                result = options(root)
+                with patch("happy_bot.ssd_check.current_is_ssd", return_value=True):
+                    result = options(root, chat_folder=root)
+                    self.assertEqual(result["everyday"]["model"], "qwen4:35b-a3b-q4_K_M")
+                    self.assertFalse(result["everyday"]["downloaded"])
+                    disk.return_value.free = 10 * GIB
+                    self.assertNotIn("everyday", options(root, chat_folder=root))
+                disk.return_value.free = 240 * GIB
+                with patch("happy_bot.ssd_check.current_is_ssd", return_value=False):
+                    self.assertNotIn("everyday", options(root, chat_folder=root))
             self.assertEqual(result["gpu_budget_gib"], 56)
             self.assertTrue(result["shared_budget"])
             self.assertTrue(result["chat"]["vision"])

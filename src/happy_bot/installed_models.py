@@ -89,7 +89,7 @@ def delete(server, body):
         raise SetupError("The installed model service is unavailable. Refresh the list.")
     if not managed and endpoint not in {f"http://{host}:{urlsplit(endpoint).port}" for host in ("127.0.0.1", "[::1]")}:
         raise SetupError("Choose a model from a local service.")
-    with server.local_chat_setup.lock, server.download_storage.lock:
+    with server.download_storage.lock, server.local_chat_setup.lock:
         if (server.local_chat_setup.status()["state"] == "working" or server.download_storage.running
                 or server.engine_tuning.status()["state"] == "working" or server.conversations.busy()):
             raise SetupError("Wait for the current chat, setup, or folder move to finish, then try again.")

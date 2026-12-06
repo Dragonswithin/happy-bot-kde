@@ -48,11 +48,16 @@ QQC2.Control {
     signal returned()
 
     property int feature: -1
+    property int requestedFeature: -1
+    readonly property bool storageComplete: store.settings?.ui?.storage_setup_complete === true
+    readonly property string featureId: features[feature]?.id || ""
+    readonly property bool needsOptions: featureId === "chat" || featureId === "voice"
     // A step to open, by its id in `features` (ResultsView.qml `openSetup` with a step, from Settings).
     property string step: ""
     onStepChanged: openStep()
     Component.onCompleted: openStep()
     function openStep() {
+        if (!store.ready) return;
         const index = features.findIndex(item => item.id === step);
         if (index >= 0) openFeature(index);
     }
@@ -78,17 +83,19 @@ QQC2.Control {
     }, completedHere)
     readonly property bool featureReady: feature >= 0 && !!configured[features[feature].id]
     readonly property var features: [
-        {id:"chat", title:i18n("Chat"), icon:"view-conversation-balloon-symbolic", hint:i18n("Ask Happy Bot a question")},
-        {id:"voice", title:i18n("Voice typing"), icon:"audio-input-microphone-symbolic", hint:i18n("Speak instead of typing")},
-        {id:"speech", title:i18n("Read aloud"), icon:"audio-speakers-symbolic", hint:i18n("Listen to replies")},
-        {id:"files", title:i18n("File search"), icon:"edit-find-symbolic", hint:i18n("Find files on this computer")},
-        {id:"web", title:i18n("Web search"), icon:"globe-symbolic", hint:i18n("Find answers online")},
-        {id:"library", title:i18n("Offline library"), icon:"documentation-symbolic", hint:i18n("Read reference sites offline")},
-        {id:"photos", title:i18n("Photo search"), icon:"camera-photo-symbolic", hint:i18n("Find photos by what, who, when or where")},
-        {id:"pictures", title:i18n("Image generation"), icon:"draw-brush-symbolic", hint:i18n("Make pictures from a description")},
-        {id:"office", title:i18n("Office apps"), icon:"document-new-symbolic", hint:i18n("Make documents, spreadsheets and presentations")},
-        {id:"pim", title:i18n("Calendar & mail"), icon:"view-calendar", hint:i18n("Your own calendar, contacts and mail servers")},
-        {id:"home", title:i18n("Home Assistant"), icon:"go-home", hint:i18n("Lights, heating and sensors in your home")}
+        {id:"storage", page:storagePage, title:i18n("Storage"), icon:"drive-harddisk-symbolic",
+         hint:storageComplete ? i18n("Review save locations") : i18n("Start here to choose save locations and unlock the other cards.")},
+        {id:"chat", page:chat, title:i18n("Chat"), icon:"view-conversation-balloon-symbolic", hint:i18n("Ask Happy Bot a question")},
+        {id:"voice", page:voice, title:i18n("Voice typing"), icon:"audio-input-microphone-symbolic", hint:i18n("Speak instead of typing")},
+        {id:"speech", page:speech, title:i18n("Read aloud"), icon:"audio-speakers-symbolic", hint:i18n("Listen to replies")},
+        {id:"files", page:files, title:i18n("File search"), icon:"edit-find-symbolic", hint:i18n("Find files on this computer")},
+        {id:"web", page:web, title:i18n("Web search"), icon:"globe-symbolic", hint:i18n("Find answers online")},
+        {id:"library", page:offlineLibrary, title:i18n("Offline library"), icon:"documentation-symbolic", hint:i18n("Read reference sites offline")},
+        {id:"photos", page:photoSearch, title:i18n("Photo search"), icon:"camera-photo-symbolic", hint:i18n("Find photos by what, who, when or where")},
+        {id:"pictures", page:pictureMaking, title:i18n("Image generation"), icon:"draw-brush-symbolic", hint:i18n("Make pictures from a description")},
+        {id:"office", page:officeApps, title:i18n("Office apps"), icon:"document-new-symbolic", hint:i18n("Make documents, spreadsheets and presentations")},
+        {id:"pim", page:calendarMail, title:i18n("Calendar & mail"), icon:"view-calendar", hint:i18n("Your own calendar, contacts and mail servers")},
+        {id:"home", page:homeAssistant, title:i18n("Home Assistant"), icon:"go-home", hint:i18n("Lights, heating and sensors in your home")}
     ]
     readonly property string title: feature < 0 ? i18n("What would you like to set up?") : features[feature].title
     function loadOptions() {
@@ -114,8 +121,14 @@ QQC2.Control {
         store.report("", false);
         savePending = false;
         justConfigured = false;
+        if (index >= 0 && !storageComplete && features[index].id !== "storage") {
+            requestedFeature = index;
+            feature = features.findIndex(item => item.id === "storage");
+            return;
+        }
+        requestedFeature = -1;
         feature = index;
-        if (index === 0 || index === 1) loadOptions();
+        if (needsOptions) loadOptions();
     }
     // A feature turned off on its step: the list no longer counts it as set up.
     function markOff(id) {
@@ -138,7 +151,7 @@ QQC2.Control {
         store.report(head + " " + hint, false);
     }
     function back() {
-        if (feature < 0) returned();
+        if (feature === -1) returned();
         else if (body.item?.goBack && body.item.goBack()) return;
         else openFeature(-1);
     }
@@ -200,20 +213,20 @@ QQC2.Control {
             ColumnLayout {
                 width: scroll.availableWidth
                 spacing: Kirigami.Units.largeSpacing
-                DaemonSettings { id: store; Layout.fillWidth: true; client: wizard.session }
+                DaemonSettings { id: store; Layout.fillWidth: true; client: wizard.session; onReadyChanged: if (ready) wizard.openStep() }
                 QQC2.Label {
-                    visible: (wizard.feature === 0 || wizard.feature === 1) && wizard.refreshing && !wizard.options
+                    visible: wizard.needsOptions && wizard.refreshing && !wizard.options
                     text: i18n("Checking this computer’s memory, processor and disk space…")
                 }
                 Loader {
                     id: body
                     Layout.fillWidth: true
                     active: store.ready
-                    sourceComponent: [hub, chat, voice, speech, files, web, offlineLibrary, photoSearch, pictureMaking, officeApps, calendarMail, homeAssistant][wizard.feature + 1]
+                    sourceComponent: wizard.features[wizard.feature]?.page || hub
                     onLoaded: scroll.contentItem.contentY = 0
                 }
                 ThemedControls.Button {
-                    visible: (wizard.feature === 0 || wizard.feature === 1) && !wizard.options && !wizard.refreshing
+                    visible: wizard.needsOptions && !wizard.options && !wizard.refreshing
                     text: i18n("Retry recommendations")
                     onClicked: wizard.loadOptions()
                 }
@@ -227,7 +240,7 @@ QQC2.Control {
                 objectName: "firstRunBack"
                 icon.name: "go-previous"
                 text: i18n("Back")
-                enabled: !body.item?.setupBusy && !wizard.finishing
+                enabled: !body.item?.setupBusy && !wizard.finishing && !wizard.savePending
                 onClicked: wizard.back()
             }
             Item { Layout.fillWidth: true }
@@ -256,12 +269,99 @@ QQC2.Control {
                 nativeLook: wizard.nativeLook
                 primary: true
                 objectName: "finishFirstRunSetup"
-                visible: wizard.feature < 0
-                enabled: !wizard.finishing && !body.item?.setupBusy
+                visible: wizard.feature === -1
+                enabled: wizard.storageComplete && !wizard.finishing && !body.item?.setupBusy
                     && (wizard.session.ui.first_run_skipped === true || Object.values(wizard.configured).some(Boolean))
                 text: i18n("Finish setup")
                 icon.name: "dialog-ok"
                 onClicked: wizard.finish()
+            }
+        }
+    }
+    Component {
+        id: storagePage
+        ColumnLayout {
+            id: locations
+            readonly property var choices: [
+                {id:"models", title:i18n("Local chat downloads")},
+                {id:"archives", title:i18n("Offline library archives")},
+                {id:"pictures", page:pictureMaking, title:i18n("Image generation downloads")},
+                {id:"generated", title:i18n("Generated pictures and editing sessions")},
+                {id:"history", title:i18n("Conversation history")},
+                {id:"voices", title:i18n("Read-aloud voices")},
+                {id:"speech", page:speech, title:i18n("Dictation and wake-word files")},
+                {id:"search", title:i18n("Document search files and index")},
+                {id:"photo_index", title:i18n("Photo index and place names")},
+                {id:"photo_service", title:i18n("Immich photo library and database")},
+                {id:"calendar", title:i18n("Calendars and contacts")},
+                {id:"home", page:homeAssistant, title:i18n("Home Assistant data")},
+                {id:"web", page:web, title:i18n("Web search service")},
+                {id:"software", title:i18n("Feature runtimes, Python and installation cache")},
+                {id:"accounting", title:i18n("AI usage and spending history")},
+                {id:"backups", title:i18n("Setup backups")},
+                {id:"settings", title:i18n("Private settings and credentials")},
+                {id:"session", title:i18n("Temporary session files")}
+            ]
+            property var folder: null
+            readonly property bool setupBusy: !!folder?.moving || !!folder?.changing
+            readonly property bool canSave: !!folder?.info && !setupBusy && !folder.pending
+                && !locationRows.itemAt(0)?.item?.checkingDrives
+            function saveStep() {
+                if (wizard.storageComplete) {
+                    wizard.openFeature(-1);
+                    return "saved";
+                }
+                wizard.session.request("POST", "/ui", {changes:{storage_setup_complete:true}}, data => {
+                    wizard.session.ui = data.ui;
+                    store.settings = Object.assign({}, store.settings, {ui:data.ui});
+                    wizard.openFeature(wizard.requestedFeature);
+                }, data => {
+                    wizard.savePending = false;
+                    store.report(data.error || i18n("Could not save storage setup. Try again."), true);
+                });
+                return "waiting";
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: i18n("Choose where to save each type of file. You can keep the recommended defaults or use different drives.")
+            }
+            AssistantComboBox {
+                id: locationPicker
+                objectName: "storageCategory"
+                Layout.fillWidth: true
+                Accessible.name: i18n("Storage location to change")
+                accent: wizard.wizardAccent
+                nativeLook: wizard.nativeLook
+                enabled: !locations.setupBusy && !locations.folder?.pending
+                model: locations.choices.map(item => item.title)
+                currentIndex: 0
+                onCurrentIndexChanged: locations.folder = locationRows.itemAt(currentIndex)?.item ?? null
+            }
+            Repeater {
+                id: locationRows
+                model: locations.choices
+                Loader {
+                    required property var modelData
+                    required property int index
+                    id: locationRow
+                    onLoaded: if (index === locationPicker.currentIndex) locations.folder = item
+                    active: index === 0 || index === locationPicker.currentIndex
+                    visible: index === locationPicker.currentIndex
+                    Layout.fillWidth: true
+                    sourceComponent: DownloadFolder {
+                        kind: locationRow.modelData.id
+                        recommendSsd: kind === "models"
+                        page: store
+                        accent: wizard.wizardAccent
+                        nativeLook: wizard.nativeLook
+                    }
+                }
+            }
+            ThemedControls.Button {
+                visible: !locations.folder?.info && !!locations.folder?.failure
+                text: i18n("Retry")
+                onClicked: locations.folder.refresh()
             }
         }
     }
@@ -279,11 +379,16 @@ QQC2.Control {
                     required property var modelData
                     objectName: "setupChoice-" + modelData.id
                     Layout.fillHeight: true
+                    enabled: modelData.id === "storage" || wizard.storageComplete
                     accent: wizard.wizardAccent
                     nativeLook: wizard.nativeLook
                     text: modelData.title
-                    hint: wizard.configured[modelData.id] ? i18n("Set up") : modelData.hint
-                    symbol: wizard.configured[modelData.id] ? "dialog-ok" : modelData.icon
+                    hint: modelData.id === "chat" && Object.keys(store.settings?.models || {}).length
+                        ? Object.entries(store.settings.models).map(([name, entry]) => entry.model || name).join(" · ")
+                        : wizard.configured[modelData.id] ? i18n("Set up") : modelData.hint
+                    symbol: !enabled ? "object-locked"
+                        : (modelData.id === "storage" ? wizard.storageComplete : wizard.configured[modelData.id])
+                            ? "dialog-ok" : modelData.icon
                     onClicked: wizard.openFeature(index)
                 }
             }

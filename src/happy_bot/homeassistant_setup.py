@@ -62,9 +62,14 @@ def folder() -> Path:
     return feature_runtime.folder().parent / "homeassistant"
 
 
+def _state_file():
+    from .feature_locations import file_path
+    return file_path("home", folder().parent / "homeassistant-state.json")
+
+
 def state() -> dict[str, Any]:
     try:
-        saved = json.loads((folder().parent / "homeassistant-state.json").read_text(encoding="utf-8"))
+        saved = json.loads(_state_file().read_text(encoding="utf-8"))
         return saved if isinstance(saved, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -72,7 +77,7 @@ def state() -> dict[str, Any]:
 
 def _save_state(value: dict[str, Any]) -> None:
     folder().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_private_file(folder().parent / "homeassistant-state.json", json.dumps(value))
+    write_private_file(_state_file(), json.dumps(value))
 
 
 def is_set_up() -> bool:
@@ -334,7 +339,8 @@ def remove(unit_dir: Path, delete_data: bool = False) -> None:
                 subprocess.run([engine, "run", "--rm", "-v", f"{folder()}:/config:Z", "--entrypoint", "sh",
                                 f"{IMAGE}@{current['version']}", "-c", "rm -rf /config/* /config/.[!.]*"],
                                capture_output=True, timeout=300)
-            shutil.rmtree(folder(), ignore_errors=True)
+            from .feature_locations import remove_service_data
+            remove_service_data("home", folder())
         if delete_data and engine and current.get("version"):
             subprocess.run([engine, "image", "rm", f"{IMAGE}@{current['version']}", f"{IMAGE}:stable"],
                            capture_output=True, timeout=120)  # 2 GB back; kept while the home is kept

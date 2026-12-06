@@ -61,7 +61,7 @@ ColumnLayout {
     // Services list every model they have, including ones that cannot chat (speech, transcription,
     // pictures, embeddings); those are left out of "Another model".
     readonly property var chatModels: {
-        const notChat = /(tts|transcri|whisper|embed|image|dall-e|audio|realtime|moderation|speech|diariz|vision-preview|search-preview|computer-use|codex-mini)/i;
+        const notChat = /(tts|transcri|whisper|embed|image|dall-e|audio|realtime|moderation|speech|diariz|vision-preview|search-preview|computer-use)/i;
         const suggested = selected ? selected.models.map(item => item.id) : [];
         return offered.filter(id => !notChat.test(id) && suggested.indexOf(id) === -1).sort();
     }
@@ -82,6 +82,7 @@ ColumnLayout {
         chooser.offered = [];
         chooser.error = "";
         chooser.otherModel = false;
+        otherField.text = "";
         chooser.search = "";
         keyField.text = "";
         const preset = chooser.presets.find(item => item.id === id);
