@@ -13,7 +13,9 @@ current settings.
   Markdown comments carry stable IDs and structured task details.
 
 Adding records ``file_appended`` (or ``file_created``) in ``undo_journal``;
-completing a to-do copies the file aside first and records
+``find_notes`` reads only the notes file; when it finds nothing it says
+so and points to a file search, since the user may keep notes elsewhere.
+Completing a to-do copies the file aside first and records
 ``file_replaced``, so every change can be undone. All writes are ``change``.
 """
 
@@ -30,6 +32,8 @@ from .. import tool_storage
 from .registry import RISK_CHANGE, RISK_DANGER, RISK_READ, Tool, ToolFailure, object_schema
 
 MAX_TEXT = 2000
+# find_notes reads only the notes file above; a miss must not read as "the user has no such notes".
+ELSEWHERE = " This is only Happy Bot's notes file; notes kept in other files are found with a file search."
 
 
 def _file(read_settings: Callable[[], dict[str, Any]], key: str, default_name: str) -> Path:
@@ -84,10 +88,10 @@ def note_tools(read_settings: Callable[[], dict[str, Any]]) -> list[Tool]:
     def find_notes(arguments: dict[str, Any]) -> str:
         path = notes_path()
         if not path.exists():
-            return f"There are no notes yet ({path})."
+            return f"There are no notes yet ({path}).{ELSEWHERE}"
         wanted = str(arguments.get("contains") or "").lower()
         lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip() and wanted in line.lower()]
-        return "\n".join(lines[-60:]) or f"No note mentions '{wanted}'."
+        return "\n".join(lines[-60:]) or f"No note mentions '{wanted}'.{ELSEWHERE}"
 
     def list_todos(arguments: dict[str, Any]) -> str:
         items = [item for item in store.list() if arguments.get("include_done") or not item["done"]]

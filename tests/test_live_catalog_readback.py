@@ -29,6 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 from happy_bot.tools.registry import RISK_READ, ToolFailure, ToolRegistry
+from happy_bot.tools.notes import ELSEWHERE as NOTES_ELSEWHERE
 from live_assistant.catalog import cases, expectations
 from live_assistant.profiles import World
 from live_assistant.profiles_arguments import tidy
@@ -97,7 +98,7 @@ class ReadbackTests(unittest.TestCase):
         self.assertIn("Hall key in blue pottery jar", everything)
         self.assertIn("Locker key is blue", everything)
         self.assertEqual(w.verify("Saved the note."), [])
-        self.assertEqual(w.call("find_notes", {"contains": "passport"}), "No note mentions 'passport'.")
+        self.assertEqual(w.call("find_notes", {"contains": "passport"}), "No note mentions 'passport'." + NOTES_ELSEWHERE)
 
     def test_remembered_facts_follow_remember_and_forget(self):
         w = world("observe.memory-remove")

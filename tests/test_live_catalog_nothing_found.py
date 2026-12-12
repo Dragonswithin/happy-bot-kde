@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
+from happy_bot.tools.notes import ELSEWHERE as NOTES_ELSEWHERE
 from live_assistant.catalog import cases
 from live_assistant.production_text import said_by
 from live_assistant.profiles import World
@@ -170,13 +171,13 @@ class NothingFoundTests(unittest.TestCase):
                     "No unread messages matched the search. " + SCOPE)
         self.answer("search_project", {"text": "zincregatta", "folder": "/fixture/project"},
                     "No matching text in /fixture/project." + FILE_HINT)
-        self.answer("find_notes", {"contains": "ZINC"}, "No note mentions 'zinc'.")
+        self.answer("find_notes", {"contains": "ZINC"}, "No note mentions 'zinc'." + NOTES_ELSEWHERE)
         self.answer("list_todos", {"title": " Zinc "}, "No task has the exact title 'Zinc'.")
         self.answer("list_directory", {"path": "/tmp/home/Desktop"}, "/tmp/home/Desktop (0 entries)")
         self.said_by("tools.pim_tools", "nothing in the calendar.", "days must be a whole number from 1 to ", unmatched,
                      "No unread messages matched the search.", SCOPE)
         self.said_by("tools.project_search", "No matching text in ", FILE_HINT)
-        self.said_by("tools.notes", "No note mentions '", "No task has the exact title ")
+        self.said_by("tools.notes", "No note mentions '", NOTES_ELSEWHERE, "No task has the exact title ")
         self.said_by("tools.observe", " entries)")
 
     def test_tool_given_no_words_refuses_as_production_does(self):

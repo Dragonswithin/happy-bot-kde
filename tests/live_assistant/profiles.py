@@ -42,6 +42,7 @@ from happy_bot.tools.calculate import calculate
 from happy_bot.tools.catalog import build_registry
 from happy_bot.tools.defaults import _KINDS, _mime_types
 from happy_bot.tools.observe import window_listing
+from happy_bot.tools.notes import ELSEWHERE as NOTES_ELSEWHERE
 from happy_bot.tools.panels import _describe as describe_panel
 from happy_bot.tools.pim_tools import MAX_DAYS
 from . import profiles_browser as browser
@@ -397,7 +398,7 @@ class World:
                              for ident, (app, title, body, reply) in PHONE_NOTIFICATIONS.items())
         if n == "find_notes":
             found = select(self.notes, a.get("contains"))
-            return "\n".join(line for _, line in found) or f"No note mentions '{a.get('contains', '').lower()}'."
+            return "\n".join(line for _, line in found) or f"No note mentions '{a.get('contains', '').lower()}'.{NOTES_ELSEWHERE}"
         if n == "flatpak_permissions":
             app = a["app"].strip()
             require(app in FLATPAK_APPS, f"error: {app} is not installed. Installed Flatpak applications: "
