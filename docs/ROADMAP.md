@@ -1384,8 +1384,18 @@ replaces the Python daemon, CLI and tools and the QML/Plasma interface.
 
 The rewrite architecture covers:
 
-- The interface toolkit, which must run on every target, with the panel
-  widget kept on KDE Plasma and a tray icon and global shortcut elsewhere.
+- The Linux rewrite supports native Wayland only. Prioritize Plasma and
+  GNOME, use Sway to catch KDE assumptions, and check COSMIC and Hyprland
+  separately. Share one search window. Test the panel or launcher, global
+  shortcuts and window control on each desktop, with a direct app launch
+  when an integration is unavailable. See `docs/WAYLAND.md` in ken/happy-bot.
+- In the rewrite's search field, Enter opens the selected match, initially
+  the first result. A miss offers Ask. Only an explicit Ask can send text
+  to a model. This supersedes the original plain-Enter scenario for the port.
+- Preserve [CPU notification behavior](USAGE.md#cpu-temperature-alerts) when
+  porting hardware monitoring. Keep channel limits, control and die values,
+  sustained advisories and custom settings distinct. Use synthetic sensors
+  to test heavy load and real alarm flags independently.
 - Floating shortcut recovery (KDE fix, 2026-12-12). In Stage 5 of the Rust
   port, keep the shortcut independent of any hidden host window. After a
   display disconnects, restore one clickable shortcut on a usable display
