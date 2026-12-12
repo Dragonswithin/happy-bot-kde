@@ -35,5 +35,9 @@ KCM.SimpleKCM {
             visible: store.ready
             page: store
         }
+        SkynetSection {
+            visible: store.ready
+            page: store
+        }
     }
 }

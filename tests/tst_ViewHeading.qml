@@ -114,6 +114,8 @@ Item {
             view.fieldAtBottom = false;
             session.stopFinding();
             session.selectionFix.stop();
+            session.busy = false;  // a test that failed mid-reply must not leave the next one busy
+            session.skynetMode = false;
             session.resetTranscript();
             view.startOnNextOpen = false;
             view.historyOpen = false;
@@ -141,6 +143,23 @@ Item {
                 if (found) return found;
             }
             return null;
+        }
+
+        function test_title_is_whole_unless_the_row_is_short() {
+            // The layout gives whole pixels; a title a fraction of a pixel short elided ("Ho…" for Home).
+            tryCompare(heading, "text", "Home");
+            waitForRendering(view);
+            verify(!heading.truncated, "Home shows whole");
+            try {
+                session.appendEntry("user", "Check volume");
+                session.busy = true;
+                tryCompare(findChild(view, "chatActivityButton"), "visible", true);
+                tryCompare(heading, "text", "Chat with Happy Bot");
+                waitForRendering(view);
+                verify(!heading.truncated, "the chat title shows whole beside the activity button when there is room");
+            } finally {
+                session.busy = false;
+            }
         }
 
         function test_chat_activity_details() {
@@ -786,6 +805,57 @@ Item {
             compare(heading.text, "Home");
             verify(!view.sidebarVisible);
             tryCompare(view, "width", compactWidth);
+        }
+
+        function test_activityCoversTheTitleNotTheWindowButtons() {
+            session.appendEntry("user", "Plan the trip");
+            session.conversationId = "long";
+            session.history = [{ id: "long", title: "A very long conversation title about planning the summer ferry trip to the islands and back again", updated: 0 }];
+            const ids = ["newChat", "windowPin", "assistantClose"];
+            tryCompare(findChild(view, "newChat"), "visible", true);
+            waitForRendering(view);
+            const place = name => findChild(view, name).mapToItem(view, 0, 0).x;
+            const before = ids.map(place);
+            const title = heading.width;
+            session.busy = true;
+            session.applyEvent({type:"start", conversation_id:"long", model:"Local"});
+            const activity = findChild(view, "chatActivityButton");
+            tryCompare(activity, "visible", true);
+            waitForRendering(view);
+            compare(ids.map(place), before, "the window buttons stay where they were");
+            for (const name of ids) {
+                const item = findChild(view, name);
+                verify(item.mapToItem(view, 0, 0).x + item.width <= view.width, name + " stays inside the window");
+            }
+            verify(heading.width < title, "the title gives way to the activity button");
+            compare(activity.width, activity.implicitWidth);
+            session.busy = false;
+            tryCompare(activity, "visible", false);
+        }
+
+        function test_skynetBannerWarnsWithoutMovingTheWindowButtons() {
+            const banner = findChild(view, "skynetBanner");
+            verify(!banner.visible);
+            waitForRendering(view);
+            const close = findChild(view, "assistantClose");
+            const before = close.mapToItem(view, 0, 0);
+            const headingHeight = view.naturalHeight;
+            session.skynetMode = true;
+            tryCompare(banner, "visible", true);
+            waitForRendering(view);
+            verify(banner.mapToItem(view, 0, 0).y >= before.y + close.height, "the warning sits under the title row");
+            verify(banner.mapToItem(view, 0, 0).x + banner.width <= view.width, "and inside the window");
+            compare(close.mapToItem(view, 0, 0).x, before.x);
+            verify(view.naturalHeight > headingHeight, "the window makes room for it");
+            view.useRobotMascot = false;  // Native, with the warning showing
+            waitForRendering(view);
+            verify(banner.visible);
+            mouseClick(findChild(view, "windowPin"));
+            verify(view.windowPinned, "the title row's buttons still work beside the warning");
+            mouseClick(findChild(view, "windowPin"));
+            view.useRobotMascot = true;
+            session.skynetMode = false;
+            tryCompare(banner, "visible", false);
         }
 
         function test_chatTitles() {

@@ -523,10 +523,24 @@ AssistantSurface {
         // here, Back at the bottom (`bottomRow`) and the typing field at the bottom (`composer`), as the pages'
         // own content already has at the sides (the maintainer, 2026-11-30).
         implicitHeight: titleActions.implicitHeight + view.inset
+                        + (skynetBanner.visible ? skynetBanner.implicitHeight + Kirigami.Units.smallSpacing : 0)
+
+        // The warning that every action runs without asking, on every page while Skynet mode is on.
+        SkynetBanner {
+            id: skynetBanner
+            visible: view.session.skynetMode
+            anchors.left: titleActions.left
+            anchors.right: titleActions.right
+            anchors.top: titleActions.bottom
+            anchors.topMargin: Kirigami.Units.smallSpacing
+        }
 
         RowLayout {
             id: titleActions
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: implicitHeight
             anchors.leftMargin: view.inset + view.sidebarShownWidth  // right of the open conversation list
             anchors.rightMargin: view.inset
             anchors.topMargin: view.inset
@@ -575,7 +589,15 @@ AssistantSurface {
                 objectName: "viewHeading"
                 // Half the main content's width, not the window's: with the conversation list open the window is
                 // wider, and a title that took half of it pushed the row's buttons out of the window.
-                Layout.maximumWidth: view.mainWidth * 0.5
+                // The title is what gives way when the row is short, for example while the activity button shows
+                // during a reply: it shrinks and elides, and the buttons on the right never move (the maintainer,
+                // 2026-12-06). It never grows past its text, so the activity button stays beside it.
+                // Rounded up: the layout gives whole pixels, and a width a fraction short of the text elided it
+                // ("Ho…" for Home) with the row half empty.
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: Math.ceil(implicitWidth)
+                Layout.maximumWidth: Math.min(Math.ceil(implicitWidth), view.mainWidth * 0.5)
                 elide: Text.ElideRight
                 text: viewHeadingRow.heading.text
                 textFormat: Text.PlainText
@@ -592,6 +614,7 @@ AssistantSurface {
                 checkable: true
                 text: view.session.statusText
                 Accessible.name: i18n("Activity details: %1", text)
+                // A fixed width, so only the title gives way to it (`viewHeading`).
                 Layout.minimumWidth: Look.touchTarget
                 Layout.maximumWidth: Kirigami.Units.gridUnit * 8
                 Layout.preferredHeight: Look.touchTarget

@@ -325,6 +325,7 @@ Item {
     property var searchSetup: null  // file and web role availability from the last health check
     property bool libraryReady: false  // the offline library is set up (from /health)
     property bool photosReady: false  // photo search (Immich or Happy Bot's own) is set up (from /health)
+    property bool skynetMode: false  // every action runs without asking (`skynet_mode`, from /health): SkynetBanner.qml
     property var photoHits: []  // Find a file's photos (`/photos/search`), their own group after the files
     // The offline library page shown instead of the matches (LibraryReader.qml `article`), or none.
     readonly property LibraryReader reader: LibraryReader { client: session }
@@ -463,6 +464,7 @@ Item {
             session.voiceEnabled = !!(data.voice && data.voice.enabled);
             session.libraryReady = data.library === true;
             session.photosReady = data.photos === true;
+            session.skynetMode = data.skynet === true;
             if (session.chatModel && !session.models.some(item => item.name === session.chatModel)) {
                 session.chatModel = "";
             }
