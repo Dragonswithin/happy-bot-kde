@@ -175,6 +175,30 @@ class WindowTargetTests(unittest.TestCase):
         with self.assertRaises(_atspi.WindowUnavailable):
             _atspi._find_window(atspi, 42, "Transfer", True)
 
+    def test_lookup_waits_for_a_window_to_register_just_after_the_flag_is_turned_on(self):
+        from happy_bot import _atspi
+        app, desktop, atspi, window = mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()
+        app.get_process_id.return_value = 42
+        app.get_child_count.return_value = 1
+        app.get_child_at_index.return_value = window
+        window.get_name.return_value = "Save report"
+        desktop.get_child_at_index.return_value = app
+        desktop.get_child_count.side_effect = [0, 0, 1]
+        atspi.get_desktop.return_value = desktop
+        with mock.patch.object(_atspi, "_enabled_at", _atspi.time.monotonic()), \
+                mock.patch.object(_atspi, "_REGISTER_POLL_SECONDS", 0):
+            self.assertIs(_atspi._find_window(atspi, 42, "Save report")[1], window)
+        self.assertEqual(desktop.clear_cache.call_count, 2)
+        desktop.get_child_count.side_effect = None
+        desktop.get_child_count.return_value = 0
+        with mock.patch.object(_atspi, "REGISTER_WAIT_SECONDS", 0.05), \
+                mock.patch.object(_atspi, "_enabled_at", _atspi.time.monotonic()), \
+                mock.patch.object(_atspi, "_REGISTER_POLL_SECONDS", 0.01):
+            with self.assertRaisesRegex(_atspi.WindowUnavailable, "does not publish"):
+                _atspi._find_window(atspi, 42, "Save report")
+        with self.assertRaises(_atspi.WindowUnavailable):  # long after the flag was turned on: no wait
+            _atspi._find_window(atspi, 42, "Save report")
+
     def test_control_refs_must_belong_to_the_selected_window_of_the_process(self):
         snapshot = Snapshot(42, "Other", "Editor", [element("e1", "entry", "Label")], False, "b")
         args = {"window": "a", "element": "e1"}

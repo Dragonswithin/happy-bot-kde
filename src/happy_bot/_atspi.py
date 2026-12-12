@@ -9,8 +9,11 @@ assistant "click Save" without seeing the screen.
 
 Applications only publish their tree while the session's accessibility flag
 is on, so ``ensure_enabled`` sets ``org.a11y.Status.IsEnabled`` on first use.
-Running applications react at once; no restart is needed. The flag stays on
-for the session.
+Running applications need no restart, but they register their windows with
+the accessibility bus a moment after the flag changes, so for
+``REGISTER_WAIT_SECONDS`` after turning it on ``_find_window`` keeps looking
+for a window it cannot see yet instead of reporting that the application
+publishes nothing. The flag stays on for the session.
 
 Reading a web page inside a browser window is _atspi_web.py, built on these helpers.
 
@@ -36,6 +39,7 @@ import math
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -44,6 +48,10 @@ MAX_DEPTH = 40
 MAX_CHILDREN = 400
 VALUE_CHARS = 80
 ACTION_TIMEOUT_MS = 2500
+# After the flag is turned on, how long a process with no registered window
+# is given to register one before it is reported as not publishing its interface.
+REGISTER_WAIT_SECONDS = 3.0
+_REGISTER_POLL_SECONDS = 0.2
 INTERACTIVE_ROLES = {
     "push button", "button", "toggle button", "check box", "radio button", "menu item", "check menu item",
     "radio menu item", "menu", "combo box", "entry", "text", "password text", "spin button", "slider", "page tab",
@@ -55,6 +63,7 @@ TEXT_ROLES = READABLE_ROLES | {"entry", "text", "document text", "paragraph", "t
 _LOCK = threading.RLock()
 _atspi: Any = None
 _bus_guid: str | None = None
+_enabled_at = float("-inf")  # time.monotonic() when this process turned the flag on
 
 
 
@@ -140,7 +149,7 @@ def _load() -> Any:
 
 def ensure_enabled() -> None:
     """Turn on the session's accessibility flag so applications publish their interfaces."""
-    global _bus_guid
+    global _bus_guid, _enabled_at
     try:
         import gi
         gi.require_version("Gio", "2.0")
@@ -184,6 +193,7 @@ def ensure_enabled() -> None:
         GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))),
         None, Gio.DBusCallFlags.NONE, 3000, None)
     _bus_guid = guid
+    _enabled_at = time.monotonic()
 
 
 def _clean(text: str | None) -> str:
@@ -271,7 +281,7 @@ def _label_of(atspi: Any, node: Any) -> str:
         return ""
 
 
-def _find_window(atspi: Any, pid: int, title: str, require_title=False) -> tuple[Any, Any]:
+def _windows_of(atspi: Any, pid: int) -> list[tuple[Any, Any]]:
     desktop = atspi.get_desktop(0)
     candidates = []
     for index in range(desktop.get_child_count()):
@@ -284,6 +294,31 @@ def _find_window(atspi: Any, pid: int, title: str, require_title=False) -> tuple
                         candidates.append((application, window))
         except Exception:  # noqa: BLE001 - an application may vanish mid-walk
             continue
+    return candidates
+
+
+def _await_registration(atspi: Any) -> None:
+    """Let registrations announced since the last look reach the desktop's list of applications."""
+    time.sleep(_REGISTER_POLL_SECONDS)
+    try:
+        from gi.repository import GLib
+
+        context = GLib.MainContext.default()
+        while context.pending():
+            context.iteration(False)
+    except Exception:  # noqa: BLE001 - without GLib the cache refresh below still applies
+        pass
+    try:
+        atspi.get_desktop(0).clear_cache()
+    except Exception:  # noqa: BLE001 - an older library has no cache to clear
+        pass
+
+
+def _find_window(atspi: Any, pid: int, title: str, require_title=False) -> tuple[Any, Any]:
+    candidates = _windows_of(atspi, pid)
+    while not candidates and time.monotonic() - _enabled_at < REGISTER_WAIT_SECONDS:
+        _await_registration(atspi)
+        candidates = _windows_of(atspi, pid)
     if not candidates:
         raise WindowUnavailable(
             "this application does not publish its interface for assistive tools, so it cannot be operated this way")

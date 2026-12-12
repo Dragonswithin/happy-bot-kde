@@ -75,6 +75,8 @@ def take_screenshot(arguments: dict[str, Any]) -> str:
     flags = {"screen": "-f", "window": "-a", "region": "-r"}
     if area not in flags:
         raise ToolFailure("'area' must be screen, window or region")
+    if not shutil.which("spectacle"):  # before the folder, so a failed call leaves nothing behind
+        raise ToolFailure("the 'spectacle' command is not installed")
     target = _screenshot_folder() / f"Screenshot_{datetime.datetime.now():%Y%m%d_%H%M%S}.png"
     run_checked(["spectacle", "-b", "-n", flags[area], "-o", str(target)], timeout=120)
     if not target.exists():

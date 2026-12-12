@@ -4,7 +4,9 @@ All of them act through ``kwin_bridge`` by running a small script inside
 KWin, which is the only interface KWin offers for this on Wayland. Every tool
 has risk ``change``: the effect is visible and reversible. Closing a window
 asks the application to close, so an application with unsaved work shows its
-own prompt.
+own prompt; ``close_window`` then waits briefly (blocking the tool call for up
+to ``CLOSE_WAIT_SECONDS``) and reports whether the window actually went,
+listing any other window the application is showing if it did not.
 
 Windows are addressed by the ``window`` argument: an id from
 ``list_windows``, text matched case-insensitively against the application
@@ -24,6 +26,7 @@ is recorded in ``undo_journal`` so the change can be undone
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from .. import kwin_bridge, undo_journal
@@ -212,9 +215,41 @@ def focus_window(arguments: dict[str, Any]) -> str:
     return "Focused: " + _describe(result["window"])
 
 
+# How long close_window waits for the window to go before reporting it still open.
+CLOSE_WAIT_SECONDS = 3.0
+_CLOSE_POLL_SECONDS = 0.2
+_STILL_OPEN_JS = """
+var id = %s;
+return workspace.windowList().some(function (w) { return !w.deleted && String(w.internalId) === id; });
+"""
+
+
+def _window_still_open(window_id: str) -> bool:
+    """Whether KWin still lists the window; an unreachable KWin counts as still open (not verified)."""
+    try:
+        return bool(kwin_bridge.shared().run(_STILL_OPEN_JS % json.dumps(window_id)))
+    except (kwin_bridge.KWinUnavailable, kwin_bridge.KWinScriptError):
+        return True
+
+
 def close_window(arguments: dict[str, Any]) -> str:
+    """Ask the window to close, then wait up to ``CLOSE_WAIT_SECONDS`` and report whether it went.
+
+    Applications take a moment to close, and one with unsaved work stays open
+    behind its own prompt, so the reply says which happened instead of
+    assuming the close succeeded.
+    """
     result = _run(arguments, "var info = describe(w); w.closeWindow(); return { window: info };")
-    return "Asked to close: " + _describe(result["window"])
+    window = result["window"]
+    deadline = time.monotonic() + CLOSE_WAIT_SECONDS
+    while _window_still_open(window["id"]):
+        if time.monotonic() >= deadline:
+            prompts = [_describe(other) for other in windows_of_process(window["pid"]) if other["id"] != window["id"]]
+            shown = ("\nIt is showing:\n" + "\n".join(prompts)) if prompts else ""
+            return ("Still open after asking it to close; the application may be asking about unsaved work: "
+                    + _describe(window) + shown)
+        time.sleep(_CLOSE_POLL_SECONDS)
+    return "Closed: " + _describe(window)
 
 
 def arrange_window(arguments: dict[str, Any]) -> str:
@@ -260,7 +295,8 @@ def window_tools() -> list[Tool]:
 
     return [
         tool("focus_window", "Bring a window to the front and give it keyboard focus.", {}, focus_window, "Focus"),
-        tool("close_window", "Ask a window to close, as if its close button were clicked.", {}, close_window, "Close"),
+        tool("close_window", "Ask a window to close, as if its close button were clicked, and report whether it closed "
+             "or is still open (for example asking about unsaved work).", {}, close_window, "Close"),
         tool("arrange_window", "Place a window on its current or another display. Pass the requested display connector in screen "
              "and position in layout in the same call. Supports halves, quarters, maximize, center and restore. "
              "For fullscreen use set_window_state. For side-by-side windows, call once per window.",
