@@ -265,6 +265,7 @@ write_text_file {"path":"/fixture/Out/status.txt","content":"Dispatched","overwr
 edit_text_file {"path":"/fixture/project/brief.txt","old_text":"North staircase","new_text":"South staircase"}
 move_path {"source":"/fixture/Inbox/draft.md","destination":"/fixture/Inbox/final.md"}
 move_path {"source":"/fixture/Inbox/draft.md","destination":"/fixture/Out/draft.md"}
+rename_paths {"renames":[{"source":"/fixture/Inbox/draft.md","destination":"/fixture/Inbox/final.md"},{"source":"/fixture/Inbox/obsolete.txt","destination":"/fixture/Inbox/old.txt"}]}
 copy_path {"source":"/fixture/Inbox/draft.md","destination":"/fixture/Out/backup.md"}
 list_trash {}
 create_archive {"paths":["/fixture/Inbox/draft.md","/fixture/Inbox/obsolete.txt"],"archive":"/fixture/Out/brief.zip"}

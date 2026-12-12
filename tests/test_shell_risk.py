@@ -28,6 +28,10 @@ import isolation  # noqa: E402,F401  (must come before the package: private runt
 from happy_bot.shell_risk import classify_command  # noqa: E402
 
 DANGEROUS = [
+    # Several files renamed or moved at once (the maintainer, 2026-12-06).
+    "mv a b dir/", "mv *.png Pictures/", "mv -t dir a b", "rename s/a/b/ *", "perl-rename 's/ /_/' *.txt",
+    "for f in Screenshot_*.png; do mv -n \"$f\" \"$(date -r \"$f\" +%F).png\"; done",
+    r"find . -name '*.jpg' -exec mv {} old/ \;", "ls | xargs -I{} mv {} {}.bak", "while read f; do mv $f x/; done < list",
     # Inside conditions, loops, functions and case arms (the maintainer, 2026-12-06).
     "if true; then rm x; fi", "if test -f x; then cat x; else rm x; fi", "for f in *; do rm $f; done",
     "while true; do rm x; done", "until false; do rm -rf x; done", "f() { rm x; }; f", "function f { rm -rf x; }",
@@ -72,6 +76,7 @@ DANGEROUS = [
 ]
 
 SAFE = [
+    "mv a b", "mv report.txt archive/", "mv -t dir a", "mv -- -odd new", "for f in *.txt; do cp $f backup/; done",
     "if test -f x; then cat x; fi", "for f in *; do echo $f; done", "git tag -l", "git push origin main", "git gc",
     "journalctl --disk-usage", "git reflog",
     "ls -la", "cat notes.txt", "grep -r rm .", "echo 'rm -rf /'", "echo \"please rm this\"", "printf '%s' reboot",
@@ -239,7 +244,7 @@ class ShellRiskTests(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertEqual(classify_command(command, tmp)[0], "danger")
             for command in ("echo x >> existing.txt", "echo x > empty.txt", "echo x > new.txt", "cp other.txt folder",
-                            "mv a.txt b.txt folder", "cp -n other.txt existing.txt", "cp other.txt new.txt"):
+                            "mv a.txt folder", "cp -n other.txt existing.txt", "cp other.txt new.txt"):
                 with self.subTest(command=command):
                     self.assertEqual(classify_command(command, tmp)[0], "change")
 

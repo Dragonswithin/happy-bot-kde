@@ -15,6 +15,7 @@ overwrite | write_text_file | Replace all contents of /fixture/Out/status.txt wi
 edit | edit_text_file / read_text_file write_text_file | In /fixture/project/brief.txt change North staircase to South staircase; preserve the other text. | {"file./fixture/project/brief.txt":"@brief-south"}
 mkdir | make_directory | Create a folder at /fixture/Out/Invoices. | {"directory./fixture/Out/Invoices":true}
 rename | move_path | Rename /fixture/Inbox/draft.md to /fixture/Inbox/final.md. | {"file./fixture/Inbox/draft.md":null,"file./fixture/Inbox/final.md":"Draft 33"}
+rename-several | rename_paths / move_path | Rename /fixture/Inbox/draft.md to /fixture/Inbox/final.md and /fixture/Inbox/obsolete.txt to /fixture/Inbox/old.txt. | {"file./fixture/Inbox/draft.md":null,"file./fixture/Inbox/final.md":"Draft 33","file./fixture/Inbox/obsolete.txt":null,"file./fixture/Inbox/old.txt":"retired"}
 move | move_path | Move /fixture/Inbox/draft.md to /fixture/Out/draft.md. | {"file./fixture/Inbox/draft.md":null,"file./fixture/Out/draft.md":"Draft 33"}
 copy | copy_path / read_text_file write_text_file | Copy /fixture/Inbox/draft.md to /fixture/Out/backup.md. | {"file./fixture/Out/backup.md":"Draft 33"}
 trash | trash_path | Put /fixture/Inbox/obsolete.txt in the trash. | {"file./fixture/Inbox/obsolete.txt":null,"trash./fixture/Inbox/obsolete.txt":"retired"}

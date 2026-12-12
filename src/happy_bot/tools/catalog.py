@@ -74,6 +74,7 @@ from .picture_tools import picture_tools
 from .documents import document_tools
 from .devices import device_tools
 from .files import file_tools
+from .rename_list import rename_tools
 from .finding import finding_tools
 from .gui import gui_tools
 from .media import media_tools
@@ -149,7 +150,7 @@ def _group_builders(
         "apps": lambda: [*app_tools(terminal), *app_visibility_tools(), *defaults_tools(), *software_tools()],
         "system": lambda: [*system_tools(), *media_tools(), *power_tools(), *appearance_tools(), *device_tools(read_health),
                            *desktop_settings_tools()],
-        "files": lambda: [*file_tools(), *document_tools(), *office_tools(read_settings)],
+        "files": lambda: [*file_tools(), *rename_tools(), *document_tools(), *office_tools(read_settings)],
         "shell": lambda: [*shell_tools(timeout, terminal), *developer_tools()],
         "phone": phone_tools,
         "schedule": lambda: [*reminder_tools(), *routines(), *notes(), *pim_tools(read_settings)],

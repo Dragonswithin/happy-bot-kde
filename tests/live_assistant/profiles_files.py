@@ -44,7 +44,7 @@ OFFICE_FILES = {"create_document": ("document", "text folder", ".docx"),
                 "create_presentation": ("presentation", "", ".pptx")}
 PERMISSION_NAMES = {"private": "600", "shared": "644", "executable": "755", "read-only": "444"}
 HOME_TRASH = "/tmp/home/.local/share/Trash"
-CHANGES = frozenset({"write_text_file", "edit_text_file", "make_directory", "move_path", "copy_path", "trash_path",
+CHANGES = frozenset({"write_text_file", "edit_text_file", "make_directory", "move_path", "rename_paths", "copy_path", "trash_path",
                      "restore_from_trash", "create_archive", "extract_archive", "convert_file", "edit_images",
                      "pdf_pages", "set_permissions", *OFFICE_FILES})
 
@@ -176,6 +176,36 @@ def change(world, name, a):
         put("directory." + a["path"], True)
         world.folders.add(a["path"])
         return f"Created folder {a['path']}."
+    if name == "rename_paths":
+        # Production (tools/rename_list.py) checks the whole list before the first move, then moves each.
+        pairs = []
+        for item in a["renames"]:
+            source, landing = text_file(world, item["source"]), item["destination"]
+            if world.is_directory(landing):
+                landing = f"{landing.rstrip('/')}/{PurePosixPath(item['source']).name}"
+            pairs.append((item["source"], source, landing))
+        sources = {path for path, _, _ in pairs}
+        if len(sources) != len(pairs):
+            raise ValueError("a file is listed twice. Give each file once.")
+        landings = [landing for _, _, landing in pairs]
+        for path, _, landing in pairs:
+            if landing == path:
+                raise ValueError(f"{path} already has that name. Leave it out of the list.")
+            if landings.count(landing) > 1:
+                raise ValueError(f"two files would both become {landing}. Give each a different name.")
+            if landing in sources:
+                raise ValueError(f"{landing} is also renamed in this list. Rename in two steps, through a temporary name.")
+            if world.exists(landing):
+                raise ValueError(f"{landing} already exists. Choose a name that is not taken.")
+            if in_trash(landing):
+                raise ValueError(TRASH_BY_MOVE.format(path=landing))
+            if administrators(landing):
+                raise ValueError(f"could not move {path}: Permission denied")
+        for path, source, landing in pairs:
+            put("file." + landing, state[source])
+            put(source, None)
+        listing = "\n".join(f"{PurePosixPath(path).name} → {PurePosixPath(landing).name}" for path, _, landing in pairs)
+        return f"Renamed {len(pairs)} files:\n{listing}"
     if name in ("move_path", "copy_path"):
         source, landing = text_file(world, a["source"]), a["destination"]
         if world.is_directory(landing):

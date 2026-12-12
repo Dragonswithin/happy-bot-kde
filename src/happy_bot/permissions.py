@@ -13,6 +13,12 @@ Policies (``approval_policy`` setting):
 - ``changes``: ``change`` and ``danger`` calls ask.
 - ``everything``: every call asks, including reads.
 
+Several files renamed or moved in one request ask first (the maintainer, 2026-12-06): ``rename_paths``
+classifies a list as ``danger`` itself, and ``repeated_move`` makes the second and later ``move_path`` calls
+of a turn ``danger``, for a model that moves files one at a time. The agent loop applies it right after
+``ToolRegistry.assess``, counting the moves that already succeeded in the turn, so the chat's tool row shows
+the same risk the gate decides on.
+
 A user may answer "allow for this session" for a non-danger tool, after which
 that tool no longer asks until the daemon restarts. ``danger`` calls can only
 be allowed once, each time.
@@ -49,11 +55,23 @@ from typing import Any, Callable
 from .tools.registry import RISK_CHANGE, RISK_DANGER, RISK_READ
 
 POLICIES = ("danger", "changes", "everything")
+# Tools that move or rename one path per call. From the second such call in one request the call asks, as a
+# list given to ``rename_paths`` does: renaming or moving several files previews and asks first (the
+# maintainer, 2026-12-06).
+ONE_AT_A_TIME_MOVES = frozenset({"move_path"})
 DEFAULT_POLICY = "danger"
 APPROVAL_TIMEOUT_SECONDS = 300.0
 AUDIT_MAX_BYTES = 1_000_000
 AUDIT_ARGUMENT_CHARS = 2000
 _audit_lock = threading.Lock()
+
+
+def repeated_move(tool: str, risk: str, reason: str, earlier_moves: int) -> tuple[str, str]:
+    """A call's risk and reason once ``earlier_moves`` single moves (``ONE_AT_A_TIME_MOVES``) already succeeded
+    in this request: from the second one on, a move asks, as a ``rename_paths`` list does."""
+    if tool in ONE_AT_A_TIME_MOVES and earlier_moves and risk != RISK_DANGER:
+        return RISK_DANGER, f"would be move number {earlier_moves + 1} in this request; rename_paths shows the whole list first"
+    return risk, reason
 
 
 def needs_approval(policy: str, risk: str) -> bool:

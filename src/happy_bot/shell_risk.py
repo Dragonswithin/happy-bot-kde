@@ -3,7 +3,10 @@
 The assistant may run arbitrary shell commands, and the user's rule
 (docs/ROADMAP.md, Permission Gate; the maintainer confirmed it on 2026-11-29)
 is that a command needs approval only when it deletes something or makes an
-OS-level change that could crash the system or stop it booting. This module is
+OS-level change that could crash the system or stop it booting, and (the
+maintainer, 2026-12-06) when it renames or moves several files at once
+(``_moves_several``: ``mv`` with several sources or a wildcard, ``mv`` in a
+loop or run by ``find -exec`` or ``xargs``, and ``RENAMING_PROGRAMS``). This module is
 the single place that rule is turned into patterns, so it can be tested and
 tightened in one spot.
 
@@ -119,6 +122,11 @@ _PIPE_TO_SHELL = re.compile(r"\b(?:curl|wget)\b[^|;&\n]*\|\s*" + _SHELLS_PATTERN
 _SHELL_FROM_DOWNLOAD = re.compile(
     r"\b(?:bash|sh|zsh|dash|ksh|fish|source|\.)\s+(?:-\S+\s+)*[\"']?(?:<\(|\$\()\s*(?:curl|wget)\b")
 _URL_HOST = re.compile(r"https?://([^/\s\"']+)")
+# Programs whose job is renaming several files (the maintainer, 2026-12-06: renaming or moving several files
+# previews and asks first; ``_moves_several``).
+RENAMING_PROGRAMS = {"rename", "perl-rename", "file-rename", "prename", "mmv", "vidir", "qmv"}
+_LOOP = re.compile(r"(?:^|[;&|(\n])\s*(?:for|while|until|select)\s")
+_GLOB = re.compile(r"[*?\[]")
 _SEPARATORS = re.compile(r"(\|\||&&|;|\||&|\n)")
 _SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
 _SUBSTITUTED = "\x1a"  # stands where a command substitution was taken out of a line (``_apart``)
@@ -266,7 +274,12 @@ def _classify_simple(command: str, cwd: str, depth: int, line: str = "") -> str:
 
     if program in PRIVILEGE_PROGRAMS:
         return f"runs with administrator rights ({program})"
+    several = _moves_several(program, arguments, bool(_LOOP.search(line or command)))
+    if several:
+        return several
     if program in SHELLS or program in ("eval", "xargs", "parallel"):
+        if program in ("xargs", "parallel") and _moves_several(_first_program(arguments), [], True):
+            return "moves or renames each file it is given"
         if "-c" in arguments and arguments.index("-c") + 1 < len(arguments):
             inner = arguments[arguments.index("-c") + 1]
         elif program in ("eval", "xargs", "parallel"):
@@ -332,6 +345,8 @@ def _classify_simple(command: str, cwd: str, depth: int, line: str = "") -> str:
         for flag in ("-exec", "-execdir", "-ok", "-okdir"):
             if flag in arguments:
                 inner = " ".join(arguments[arguments.index(flag) + 1:]).split(" ;")[0].replace("{}", "x").rstrip("+ ")
+                if _moves_several(_first_program(inner.split()), [], True):
+                    return "moves or renames every file it finds"
                 return _classify_line(inner, cwd, depth + 1) if depth < 4 else ""
         return ""
     if program == "git":
@@ -392,6 +407,37 @@ def _classify_simple(command: str, cwd: str, depth: int, line: str = "") -> str:
         return ""
     if program == "kill" and "1" in arguments:
         return "signals the init process"
+    return ""
+
+
+def _first_program(words: list[str]) -> str:
+    """The program a command list starts with, past options (``xargs -0 mv`` gives ``mv``)."""
+    return next((os.path.basename(word) for word in words if not word.startswith("-")), "")
+
+
+def _moves_several(program: str, arguments: list[str], repeated: bool) -> str:
+    """A reason when this renames or moves several files at once: a renaming program, ``mv`` with several
+    sources or a wildcard, or ``mv`` run repeatedly (in a loop, by ``find -exec`` or ``xargs``)."""
+    if program in RENAMING_PROGRAMS:
+        return f"renames several files at once ({program})"
+    if program != "mv":
+        return ""
+    if repeated:
+        return "moves or renames files in a loop"
+    operands, options_done, target, skip = [], False, False, False
+    for argument in arguments:
+        if skip:  # the folder after -t
+            skip = False
+        elif not options_done and argument == "--":
+            options_done = True
+        elif not options_done and argument.startswith("-"):
+            skip = argument in ("-t", "--target-directory")
+            target = target or skip or argument.startswith(("--target-directory=", "-t"))
+        else:
+            operands.append(argument)
+    sources = operands if target else operands[:-1]
+    if len(sources) > 1 or (len(sources) == 1 and not target and len(operands) > 1 and _GLOB.search(sources[0])):
+        return f"moves or renames {'several files' if len(sources) > 1 else 'every file matching ' + sources[0]} at once"
     return ""
 
 
