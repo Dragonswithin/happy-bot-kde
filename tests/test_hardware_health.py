@@ -51,27 +51,143 @@ class HardwareHealthTests(unittest.TestCase):
             self.assertEqual(rows["fan1"]["unit"], "RPM")
 
     def test_starting_limits_notes_and_device_precedence(self):
-        sensor = health._row("cpu", "k10temp", "Tctl", 92, "°C")
-        sensor["friendly"], sensor["starting_limits"] = health.sensor_profile("k10temp", "Tctl", "°C")
+        sensor = health._row("ssd", "nvme", "Composite", 76, "°C")
+        sensor["friendly"], sensor["starting_limits"] = health.sensor_profile("nvme", "Composite", "°C")
         from happy_bot.ui_settings import validate_ui
-        rules = validate_ui({"sensor_rules":{"cpu":{"mode":"recommended", "note":"Workstation CPU"}}})["sensor_rules"]
+        rules = validate_ui({"sensor_rules":{"ssd":{"mode":"recommended", "note":"Workstation drive"}}})["sensor_rules"]
         result = health.adjusted(sensor, rules)
         self.assertTrue(result["suggested"])
-        self.assertEqual((result["high"], result["critical"], result["alarm"]), (90, 100, "High temperature"))
-        self.assertIn("Workstation CPU", result["display_name"])
-        own = health.adjusted(sensor, {"cpu":{"mode":"custom", "high":95}})
+        self.assertEqual((result["high"], result["critical"], result["alarm"]), (75, 85, "High temperature"))
+        self.assertIn("Workstation drive", result["display_name"])
+        own = health.adjusted(sensor, {"ssd":{"mode":"custom", "high":95}})
         self.assertEqual((own["high"], own["critical"], own["alarm"]), (95, None, ""))
         device = health.adjusted(dict(sensor, high=98), rules)
         self.assertEqual((device["suggested"], device["high"], device["critical"]), (False, 98, None))
         self.assertEqual(health.sensor_profile("unknown", "temp1", "°C"), ("", None))
 
-    def test_cpu_limits_and_framework_board_sensors(self):
-        sensor = health._row("test", "k10temp", "Tctl", 89, "°C")
-        _, sensor["starting_limits"] = health.sensor_profile("k10temp", "Tctl", "°C")
-        for value, alarm in [(89, ""), (90, "High temperature"), (100, "Critical temperature")]:
-            self.assertEqual(health.adjusted(dict(sensor, value=value), {})["alarm"], alarm)
+    def test_cpu_channels_do_not_inherit_generic_limits(self):
+        for driver, label in [("k10temp", "Tctl"), ("k10temp", "Tdie"), ("k10temp", "Tccd1"),
+                              ("coretemp", "Package id 0"), ("zenpower", "Tctl")]:
+            self.assertIsNone(health.sensor_profile(driver, label, "°C")[1])
         self.assertIn("QTH2", health.sensor_profile("cros_ec", "mainboard_ambient@4d", "°C", framework_desktop=True)[0])
         self.assertNotIn("QTH2", health.sensor_profile("cros_ec", "mainboard_ambient@4d", "°C")[0])
+
+    def cpu_fixture(self, name):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        chip = root / "class/hwmon/hwmon0"
+        chip.mkdir(parents=True)
+        (chip / "name").write_text("k10temp")
+        (root / "cpuinfo").write_text(f"model name : {name}\n" * 2)
+        for n, label in enumerate(("Tctl", "Tdie", "Tccd1"), 1):
+            (chip / f"temp{n}_label").write_text(label)
+            (chip / f"temp{n}_input").write_text("95000")
+        return chip, lambda: {row["label"]: row for row in health.sensors(root, root)}
+
+    def test_cooling_control_load_stays_visible_and_hardware_and_user_alarms_still_work(self):
+        from happy_bot.tools.devices import monitored_temperatures
+        chip, read = self.cpu_fixture("AMD Ryzen AI Max+ 395 w/ Radeon 8060S")
+        rules = {}
+        monitor = health.HealthMonitor(lambda: {"sensor_rules": rules})
+        with patch.object(health, "notify", return_value=True) as notify:
+            for t in (89, 90, 92, 99, 101, 89, 92):
+                (chip / "temp1_input").write_text(str(t * 1000))
+                monitor.observe(list(read().values()), [])
+            notify.assert_not_called()
+            control = next(r for r in monitor.latest["sensors"] if r["label"] == "Tctl")
+            self.assertEqual((control["value"], control["high"], control["critical"]), (92, None, None))
+            self.assertFalse(control["suggested"])
+            self.assertIn("cooling control value", monitored_temperatures(monitor.latest))
+            self.assertNotIn("advisory_high", read()["Tccd1"])
+            rules[control["id"]] = {"mode": "custom", "high": 90, "note": "My processor"}
+            monitor.observe([read()["Tctl"]], [])
+            notify.assert_called_once()
+            self.assertIn("My processor", notify.call_args.args[1])
+            rules[control["id"]] = {"mode": "ignore"}
+            monitor.observe([read()["Tctl"]], [])
+            self.assertIsNone(monitor.latest["sensors"][0]["value"])
+            rules.clear()
+            (chip / "temp1_crit").write_text("91000")
+            monitor.observe([read()["Tctl"]], [])
+            self.assertIn("Critical temperature", notify.call_args.args[1])
+            (chip / "temp1_crit_alarm").write_text("1")
+            monitor.observe([read()["Tctl"]], [])
+            self.assertIn("Hardware alarm", notify.call_args.args[1])
+            (chip / "temp1_fault").write_text("1")
+            monitor.observe([read()["Tctl"]], [])
+            self.assertIn("Sensor fault", notify.call_args.args[1])
+            self.assertEqual(notify.call_count, 4)
+
+    def test_amd_advisory_needs_a_matched_die_and_sustained_readings(self):
+        from happy_bot.tools.devices import monitored_temperatures
+        for name in ("AMD Ryzen AI Max+ 395 w/ Radeon 8060S", "AMD RYZEN AI MAX 385"):
+            chip, read = self.cpu_fixture(name)
+            die = read()["Tdie"]
+            self.assertEqual(die["advisory_high"], 100)
+            for channel in ("Tctl", "Tccd1"):
+                self.assertNotIn("advisory_high", read()[channel])
+            rules = {}
+            monitor = health.HealthMonitor(lambda: {"sensor_rules": rules})
+
+            def sample(now, temp):
+                with patch.object(health.time, "monotonic", return_value=now):
+                    monitor.observe([dict(die, value=temp)], [])
+
+            with patch.object(health, "notify", return_value=True) as notify:
+                for t in range(0, 121, 10):
+                    sample(t, 100)
+                sample(130, 101)
+                sample(140, 99)
+                for t in range(150, 210, 10):
+                    sample(t, 101)
+                notify.assert_not_called()
+                sample(210, 101)
+                sample(220, 102)
+                notify.assert_called_once()
+                self.assertEqual(notify.call_args.args[::2], ("CPU temperature advisory", "normal"))
+                self.assertIn("Tjmax 100 °C", notify.call_args.args[1])
+                self.assertIn("one minute above 100°C", monitored_temperatures(monitor.latest))
+                rules[die["id"]] = {"mode": "custom", "high": 105}
+                for t in range(230, 310, 10):
+                    sample(t, 101)
+                notify.assert_called_once()
+            (chip / "temp2_max").write_text("97000")
+            self.assertNotIn("advisory_high", read()["Tdie"])
+
+    def test_amd_advisory_respects_notifications_and_never_delays_device_alarms(self):
+        chip, read = self.cpu_fixture("AMD Ryzen AI Max 385 with Radeon 8050S Graphics")
+        (chip / "temp2_input").write_text("101000")
+        prefs = {"notify_temperature": False}
+        monitor = health.HealthMonitor(lambda: prefs)
+        with patch.object(health, "notify", return_value=True) as notify:
+            for t in range(0, 80, 10):
+                with patch.object(health.time, "monotonic", return_value=t):
+                    monitor.observe([read()["Tdie"]], [])
+            prefs["notify_temperature"] = True
+            monitor.observe([read()["Tdie"]], [])
+            notify.assert_not_called()
+            (chip / "temp2_alarm").write_text("1")
+            monitor.observe([read()["Tdie"]], [])
+            self.assertIn("Hardware alarm", notify.call_args.args[1])
+            self.assertEqual(notify.call_args.args[2], "critical")
+            (chip / "temp2_alarm").unlink()
+            (chip / "temp2_crit").write_text("100000")
+            self.assertNotIn("advisory_high", read()["Tdie"])
+            monitor.observe([read()["Tdie"]], [])
+            self.assertIn("Critical temperature", notify.call_args.args[1])
+            self.assertEqual(notify.call_count, 2)
+
+    def test_unknown_cpu_never_borrows_a_model_limit(self):
+        for model in ("", "AMD Ryzen AI Max+ 3950", "AMD Ryzen AI Max 395", "Other", "AMD Ryzen AI Max+ 495"):
+            _, read = self.cpu_fixture(model)
+            self.assertNotIn("advisory_high", read()["Tdie"])
+        chip, read = self.cpu_fixture("AMD Ryzen AI Max 385")
+        cpuinfo = chip.parents[2] / "cpuinfo"
+        cpuinfo.write_text(cpuinfo.read_text() + "model name : Other\n")
+        self.assertNotIn("advisory_high", read()["Tdie"])
+        cpuinfo.unlink()
+        self.assertNotIn("advisory_high", read()["Tdie"])
 
     def test_990_pro_sustained_advisory_and_immediate_limits(self):
         rules = {}

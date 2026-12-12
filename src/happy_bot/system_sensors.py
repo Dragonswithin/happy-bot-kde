@@ -15,7 +15,8 @@ baseline exists):
   The sensor is discovered once (``find_cpu_temperature``), looked for again every
   ``REDISCOVER_SECONDS`` while none works: hwmon channels of CPU drivers (``CPU_DRIVERS``) or
   labelled as the CPU (Tctl, Tdie, "Package id", cpu...), preferring one that carries its own
-  ``_max`` (else ``_crit``) threshold; then thermal zones whose type names the CPU, with their
+  ``_max`` (else ``_crit``) threshold. Prefer Tdie to Tctl among equal candidates. Then try
+  thermal zones whose type names the CPU, with their
   "hot", else "passive", else "critical" trip point. A reading is never paired with another
   sensor's threshold: a CPU sensor without one gives ``high_c`` None.
 - ``cpu_percent``: busy share of all cores between two ``/proc/stat`` samples (idle and iowait
@@ -77,7 +78,7 @@ class TemperatureSource:
 
 def find_cpu_temperature(sys_root: Path = Path("/sys")) -> TemperatureSource | None:
     """The CPU temperature sensor to use (see the module docstring), or None when there is none."""
-    found: list[tuple[int, TemperatureSource]] = []
+    found: list[tuple[tuple[int, bool], TemperatureSource]] = []
     hwmon = sys_root / "class" / "hwmon"
     for device in sorted(hwmon.glob("hwmon*"), key=lambda path: int(re.sub(r"\D", "", path.name) or 0)):
         driver = _read(device / "name") or ""
@@ -90,7 +91,8 @@ def find_cpu_temperature(sys_root: Path = Path("/sys")) -> TemperatureSource | N
             threshold = next((device / f"{prefix}_{kind}" for kind in ("max", "crit")
                               if (device / f"{prefix}_{kind}").exists()), None)
             rank = (0 if threshold else 2) + (0 if by_driver else 1)
-            found.append((rank, TemperatureSource(reading, threshold, f"{driver} {label}".strip())))
+            source = TemperatureSource(reading, threshold, f"{driver} {label}".strip())
+            found.append(((rank, label.casefold() != "tdie"), source))
     for zone in sorted((sys_root / "class" / "thermal").glob("thermal_zone*")):
         kind = _read(zone / "type") or ""
         if not _CPU_ZONE.match(kind):
@@ -98,7 +100,7 @@ def find_cpu_temperature(sys_root: Path = Path("/sys")) -> TemperatureSource | N
         trips = {(_read(trip) or ""): trip.with_name(trip.name.replace("_type", "_temp"))
                  for trip in zone.glob("trip_point_*_type")}
         threshold = next((trips[name] for name in _TRIP_ORDER if name in trips), None)
-        found.append((4 if threshold else 5, TemperatureSource(zone / "temp", threshold, kind)))
+        found.append(((4 if threshold else 5, True), TemperatureSource(zone / "temp", threshold, kind)))
     return min(found, key=lambda item: item[0])[1] if found else None
 
 

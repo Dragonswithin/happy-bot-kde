@@ -135,6 +135,19 @@ class ReadingTests(unittest.TestCase):
         readings = SystemReadings(self.machine.proc, sys_root)
         self.assertEqual((readings.snapshot()["cpu_c"], readings.snapshot()["high_c"]), (59.0, None))
 
+    def test_cpu_prefers_direct_die_measurement_among_equally_ranked_channels(self) -> None:
+        root = self.root / "amd"
+        chip = root / "class/hwmon/hwmon0"
+        chip.mkdir(parents=True)
+        for key, value in {"name": "k10temp", "temp1_input": "94000", "temp1_label": "Tctl",
+                           "temp2_input": "84000", "temp2_label": "Tdie"}.items():
+            (chip / key).write_text(value)
+        readings = SystemReadings(self.machine.proc, root).snapshot()
+        self.assertEqual((readings["cpu_c"], readings["high_c"]), (84, None))
+        (chip / "temp1_max").write_text("98000")
+        found = system_sensors.find_cpu_temperature(root)
+        self.assertEqual((found.reading.name, found.threshold.name), ("temp1_input", "temp1_max"))
+
     def test_thermal_zone_fallback_and_no_sensor(self) -> None:
         empty = self.root / "empty"
         self.assertIsNone(system_sensors.find_cpu_temperature(empty))

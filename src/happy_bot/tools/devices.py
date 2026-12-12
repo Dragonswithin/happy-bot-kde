@@ -244,6 +244,10 @@ def monitored_temperatures(health: dict[str, Any]) -> str:
                 details.append(f"{title} threshold {limit:g}°C")
         if sensor["high"] is None:
             details.append("no warning threshold configured")
+        if sensor["mode"] == "recommended" and sensor.get("advisory_high") is not None:
+            details.append(f'advisory after one minute above {sensor["advisory_high"]:g}°C')
+        if sensor.get("label", "").casefold() == "tctl":
+            details.append("cooling control value, do not compare directly with die Tjmax")
         rows.append(f"{label}: {', '.join(details)}")
     return "\n".join(rows) or "No temperature sensors were found."
 

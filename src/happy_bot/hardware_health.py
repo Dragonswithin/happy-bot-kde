@@ -45,8 +45,11 @@ def _row(key, device, label, value, unit, low=None, high=None, critical=None, al
 
 def sensor_profile(driver, label, unit, *, framework_desktop=False):
     """Readable channel names and advisory alert levels when firmware supplies neither upper limit."""
-    if driver in ("coretemp", "k10temp") and unit == "°C":
-        return ("CPU cooling control" if label == "Tctl" else "CPU temperature", (90, 100))
+    if driver in ("coretemp", "k10temp", "zenpower") and unit == "°C":
+        # Tctl may include a cooling offset. Never assign a generic CPU limit
+        # to it, a chiplet, or an unidentified processor.
+        names = {"tctl": "CPU cooling control", "tdie": "CPU die temperature"}
+        return names.get(label.casefold(), "CPU temperature"), None
     if driver == "amdgpu":
         names = {"edge": "GPU edge temperature", "junction": "GPU hot spot", "mem": "GPU memory temperature",
                  "vddgfx": "Graphics core voltage", "vddnb": "Northbridge voltage", "PPT": "Chip power",
@@ -86,7 +89,25 @@ def composite_advisory(row, model):
         row["starting_limits"] = None
 
 
-def sensors(root=Path("/sys")):
+def _amd_die_advisory(row, cpuinfo):
+    """Use AMD's published Tjmax only for a known die reading without upper limits."""
+    if row["high"] is not None or row["critical"] is not None:
+        return
+    # The model number matters. Never infer this from the chassis or processor family.
+    names = {line.partition(":")[2].strip() for line in (_read(cpuinfo) or "").splitlines()
+             if line.partition(":")[0].strip() == "model name"}
+    if len(names) != 1:
+        return
+    match = re.fullmatch(r"AMD Ryzen AI Max(\+ 395| 385)(?: (?:w/|with) Radeon .+)?", names.pop(), re.I)
+    if match:
+        # AMD product specifications linked in docs/USAGE.md. This is an
+        # operating limit, not a critical trip point reported by the chip.
+        row["advisory_high"] = 100
+        row["cpu_model"] = "AMD Ryzen AI Max" + match[1]
+        row["friendly"] += f' ({row["cpu_model"]}, Tjmax {row["advisory_high"]} °C)'
+
+
+def sensors(root=Path("/sys"), proc_root=Path("/proc")):
     rows = []
     dmi = root / "class/dmi/id"
     framework_desktop = (_read(dmi / "sys_vendor") == "Framework"
@@ -124,6 +145,8 @@ def sensors(root=Path("/sys")):
                 key = "temperature:nvme:" + serial
             row = _row(key, name, label, value, unit, **limits, alarm=alarm)
             row["friendly"], row["starting_limits"] = sensor_profile(driver, label, unit, framework_desktop=framework_desktop)
+            if driver in ("k10temp", "zenpower") and label.casefold() == "tdie" and unit == "°C":
+                _amd_die_advisory(row, proc_root / "cpuinfo")
             if driver == "nvme" and label == "Composite" and unit == "°C":
                 composite_advisory(row, model)
             if unit != "°C":
@@ -363,7 +386,9 @@ class HealthMonitor:
                         row["alarm"] = f'Above {row["advisory_high"]} °C for one minute'
             if row["alarm"] and enabled:
                 value = f' ({row["value"]:g} {row["unit"]})' if row["value"] is not None else ""
-                title = "SSD temperature advisory" if advisory else "Temperature alert" if temperature else "Sensor alert"
+                title = "Temperature alert" if temperature else "Sensor alert"
+                if advisory:
+                    title = "CPU temperature advisory" if row.get("cpu_model") else "SSD temperature advisory"
                 active[row["id"]] = (row["alarm"], title,
                                      f'{row["device"]} · {row["display_name"]}: {row["alarm"]}{value}',
                                      "normal" if advisory else "critical")
