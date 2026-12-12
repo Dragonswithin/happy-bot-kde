@@ -78,6 +78,8 @@ def message_to_json(message: Message) -> dict[str, Any]:
         data["images"] = list(message.images)
     if message.mail_parts:
         data["mail_parts"] = list(message.mail_parts)
+    if message.sent:
+        data["sent"] = message.sent
     for call, saved in zip(message.tool_calls, data.get("tool_calls") or []):
         if call.echo:
             saved["echo"] = call.echo
@@ -99,7 +101,12 @@ def message_from_json(data: dict[str, Any]) -> Message:
     return Message(str(data["role"]), str(data.get("text") or ""), calls, str(data.get("tool_call_id") or ""),
                    str(data.get("echo") or ""), str(data.get("context") or ""), data.get("private") is True,
                    tuple(str(path) for path in data.get("images") or [] if isinstance(path, str)),
-                   tuple(tuple(part) for part in parts))
+                   tuple(tuple(part) for part in parts), _sent(data.get("sent")))
+
+
+def _sent(value: Any) -> float:
+    """A saved ``Message.sent``: a positive number of Unix seconds, else 0 (unknown)."""
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0.0
 
 
 class ConversationArchive:

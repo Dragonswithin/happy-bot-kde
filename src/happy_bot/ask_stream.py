@@ -277,7 +277,7 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
         # Help attachments selected per request never become replayable conversation history.
         turn_image = shot if "include_screenshot" in body else None
         stored_images = (shot,) if shot and turn_image is None else ()
-        conversation.history.append(Message("user", message, context=note, images=stored_images))
+        conversation.history.append(Message("user", message, context=note, images=stored_images, sent=datetime.now().timestamp()))
         vision = bool(help_image) or any(item.kind == "image" for item in files)
         chain = _ordered_chain(settings, chain, conversation.history, registry, files, vision=vision)
         chat = conversation if "files" not in agent["disabled_tool_groups"] else None
@@ -572,18 +572,31 @@ def _prepare_model_input(history, model, agent, turn_image=None, walkthrough=Fal
     return prepared
 
 
+def _request_time_line(moment: datetime) -> str:
+    return f"[Local date and time of this request: {moment.strftime('%A, %d %B %Y, %H:%M %Z')}]"
+
+
 def _with_request_time(messages: list[Message], now: datetime, previous_model: str = "") -> list[Message]:
-    """Keep the changing clock after the reusable instructions and tool schemas."""
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if message.role == "user":
-            timestamp = now.strftime("%A, %d %B %Y, %H:%M %Z")
-            annotated = replace(message, text=f"{message.text}\n\n[Local date and time of this request: {timestamp}]")
-            if previous_model:
-                annotated = replace(annotated, text=annotated.text + "\n[Previous answer model ID: "
-                                    + json.dumps(previous_model, ensure_ascii=False) + "]")
-            return [*messages[:index], annotated, *messages[index + 1:]]
-    return messages
+    """Stamp each user message with the local date and time it was sent.
+
+    A message's own ``sent`` time is used, so its text is the same on every later request and the engine's
+    prompt cache survives; the latest user message falls back to ``now`` when it has none, and an older one
+    without a time (a chat saved before times were recorded) is left unstamped. The stamps go here, after the
+    reusable instructions and tool schemas. ``agent_loop.system_prompt`` quotes this line's wording and tells
+    the model the latest one is the current date, so the two must change together
+    (``tests/test_agent_settings.py``).
+    """
+    latest = next((index for index in range(len(messages) - 1, -1, -1) if messages[index].role == "user"), None)
+    stamped = []
+    for index, message in enumerate(messages):
+        if message.role == "user" and (message.sent or index == latest):
+            moment = datetime.fromtimestamp(message.sent).astimezone(now.tzinfo) if message.sent else now
+            message = replace(message, text=f"{message.text}\n\n{_request_time_line(moment)}")
+            if index == latest and previous_model:
+                message = replace(message, text=message.text + "\n[Previous answer model ID: "
+                                  + json.dumps(previous_model, ensure_ascii=False) + "]")
+        stamped.append(message)
+    return stamped
 
 
 def preview_context(server, conversation_id: str, chosen: str) -> dict:

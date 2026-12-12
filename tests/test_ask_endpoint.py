@@ -1004,10 +1004,15 @@ class AskEndpointTests(unittest.TestCase):
             self.assertIn("ask the user to attach it again", sent["messages"][0]["content"])
             self.assertNotIn("where each appears", sent["messages"][0]["content"])
             visible.append({"role": "user", "content": question})
-            supplied = sent["messages"][-1]
-            text, marker, _ = supplied["content"].partition("\n\n[Local date and time of this request: ")
-            self.assertTrue(marker)
-            self.assertEqual([*sent["messages"][1:-1], {**supplied, "content": text}], visible)
+            # Every user message carries the time it was sent; the rest of each message is unchanged.
+            unstamped = []
+            for message in sent["messages"][1:]:
+                if message["role"] == "user":
+                    text, marker, _ = message["content"].partition("\n\n[Local date and time of this request: ")
+                    self.assertTrue(marker)
+                    message = {**message, "content": text}
+                unstamped.append(message)
+            self.assertEqual(unstamped, visible)
             visible.append({"role": "assistant", "content": answer})
 
         self.assertEqual(len(self.model.requests), 3)

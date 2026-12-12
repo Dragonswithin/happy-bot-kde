@@ -21,6 +21,11 @@ what a tool read inside one of their applications. Both are kept with the
 history but reach a model only through ``app_context.for_model``, which
 decides per model what it may see; providers never read them.
 
+``sent`` on a user message is when the user sent it (Unix seconds, 0 when
+unknown, as in chats saved before it was recorded). ``ask_stream`` stamps each
+user message with its own local date and time from it before a request, so
+the model can tell when each part of a long or resumed chat was said.
+
 ``images`` on a user message are absolute paths of PNG pictures sent with
 it (a screenshot of the user's application). A provider sends each one that
 still exists as an image part (``providers.base.image_data_url``); the files
@@ -64,6 +69,7 @@ class Message:
     # Exact spans of a MIME envelope and complete attachment excerpts in this tool result. Account-bound
     # digests verify that the text still matches after history privacy filtering.
     mail_parts: tuple[tuple[int, int, str], ...] = ()
+    sent: float = 0.0  # Unix seconds when the user sent this message; 0 = unknown
 
 
 @dataclass(frozen=True)
