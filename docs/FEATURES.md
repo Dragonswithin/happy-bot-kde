@@ -692,10 +692,21 @@ Automation and help:
   the least CPU, in the engine's unit; "Tune for this computer" in the engine's settings measures again.
   (engine_tuning.py; on the maintainer's computer ROCm with 4 of 32 threads used 57% less CPU than the
   default 16, and Vulkan answered as fast with 1 thread and under a third of one core)
+- ● Drafting tuned to the computer (2026-12-07): for a model that drafts its replies (multi-token
+  prediction), tuning also times each drafting length from off to 4 tokens ahead on reply-like prompts and
+  saves the fastest on the model; after the engine updates to a new version it measures the drafting again
+  on its own, without restarting the engine. (draft_tuning.py; on the maintainer's computer qwen4 35B-A3B
+  wrote 70 tokens a second drafting 2 ahead against 55 with the package's 4)
 - ✓ OpenAI-compatible provider with tools and streaming, loopback discovery,
   extra headers, models added by id when a service cannot list them.
 - ● OpenAI's Responses API, which OpenAI's newest models need for tools; the
   OpenAI preset uses it. (not yet tried with a real key)
+- ● Anthropic's Messages API (`anthropic`), which the Claude preset uses: Anthropic's OpenAI-compatible
+  address has no prompt caching, so every request paid full price for the ~22,000 tokens of tools and
+  instructions. The tools, the instructions and the conversation are cached (three breakpoints), and the
+  spending record prices cache reads and writes apart (`cache_read_price`, `cache_write_price`).
+  Thinking blocks go back unchanged, bound with `drop_block`, so Happy Bot's edits to earlier turns drop
+  that thinking instead of failing. (providers/anthropic_messages.py, 2026-12-07)
 - ● Online services by name: Claude, OpenAI, Google Gemini, Grok, Qwen,
   Muse, Mistral, DeepSeek, Kimi, Groq and OpenRouter, each with its key page,
   short directions and suggested models; every model added is tested and

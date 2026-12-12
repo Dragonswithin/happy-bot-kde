@@ -10,6 +10,13 @@
   or coding.
 - No model, vendor or endpoint is assumed in code. Local services are offered
   as suggestions; the user chooses.
+- Rust, on Linux and Windows (the maintainer, 2026-12-07): the whole project
+  is to be written in Rust and run on Linux (any mainstream distribution) and
+  Windows. macOS and other Apple platforms are not supported targets. The
+  current Python and QML implementation is the one to be replaced. The rewrite
+  is scheduled 2026-12-08, in progress in ken/happy-bot. See
+  `docs/ROADMAP.md` ("Rust rewrite for Linux and Windows"). Maintain the
+  current code here and develop the Rust implementation in ken/happy-bot.
 - This repo is a standalone KDE Plasma assistant surface, not a machine-setup
   repo for any one computer.
 - Keep the UI/backend bridge reusable. New code should avoid hard-coded

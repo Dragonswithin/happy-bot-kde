@@ -276,6 +276,20 @@ Every tool call is classified before it runs:
     bootloader, kernel, initramfs, partitions and filesystems, `/boot`,
     `/etc/fstab`, system units and drivers, system package changes, raw
     device writes, anything run as root.
+  - **Several files renamed or moved at once** (the maintainer, 2026-12-06, so
+    "Rename the screenshots on my desktop by date" previews, asks, then does
+    it): `rename_paths` with two or more items (the card lists the old and new
+    names), the second and later `move_path` calls of one request, and a shell
+    `mv` with several sources or a wildcard, inside a loop, run by `find -exec`
+    or `xargs`, or a renaming program such as `rename`.
+
+Skynet mode (the maintainer, 2026-12-06; like Claude Code's bypass-permissions
+mode): a switch on the Advanced page, behind a confirmation, under which every
+call in the user's own chats runs without asking and no approval card appears
+(`skynet_mode`, `permissions.effective_policy`). The chosen policy is kept for
+when it is off, every call is still written to the action log, the chat window
+shows a warning with the mode's emblem on every page, and programs borrowing
+Happy Bot's tools keep the chosen policy.
 
 Default policy: `read` and `change` run without asking and are shown in the
 transcript as they happen. `danger` asks first: the applet shows exactly what
@@ -1361,6 +1375,33 @@ settings so the comparison can be repeated. Use the results to review the
 wizard default for this hardware. Repeat on other hardware before extending
 the recommendation to it.
 
+**Rust rewrite for Linux and Windows — scheduled 2026-12-08, in progress in ken/happy-bot.** The maintainer
+decided on 2026-12-07 that Happy Bot should never have been built in Python:
+the whole project is to be written in Rust and run on Linux, other
+distributions first, then Windows. macOS and other Apple platforms are not
+targets. It
+replaces the Python daemon, CLI and tools and the QML/Plasma interface.
+
+The rewrite architecture covers:
+
+- The interface toolkit, which must run on every target, with the panel
+  widget kept on KDE Plasma and a tray icon and global shortcut elsewhere.
+- Floating shortcut recovery (KDE fix, 2026-12-12). In Stage 5 of the Rust
+  port, keep the shortcut independent of any hidden host window. After a
+  display disconnects, restore one clickable shortcut on a usable display
+  without restarting the app. Test both docked and free placement after
+  repeated reconnects. See `tests/tst_FloatingDock.qml` and the Rust
+  project's `docs/ARCHITECTURE.md`.
+- One platform layer for everything that differs between systems today:
+  window control (KWin, AT-SPI), desktop settings, notifications, the
+  clipboard, file search (Baloo), package management (pacman, apt, dnf,
+  zypper, Flatpak, winget), background services (systemd user units) and
+  phone links (KDE Connect).
+- Keeping what the user has already: settings, saved conversations, the
+  document index and the downloaded models move over without a new setup.
+- Feature parity with the Python build, checked against the acceptance
+  scenarios above and the live assistant matrix (`docs/ASSISTANT-TESTS.md`).
+
 ## Phase Findings
 
 **Phase 0 (passed 2026-11-22).**
@@ -2076,6 +2117,13 @@ Findings:
   unchanged through `echo`, which OpenAI requires with the tool results that
   follow. The OpenAI preset uses it; everything else stays on chat
   completions. Tested against recorded-style events; not yet with a real key.
+- Prompt caching for Claude (the maintainer, 2026-12-07): Anthropic's OpenAI-compatible layer does not
+  support caching, so each request re-read the whole prefix at the input price. A third kind,
+  `anthropic` (`providers/anthropic_messages.py`), speaks the Messages API with the standard library:
+  cache breakpoints on the last tool and the system text plus automatic caching for the conversation,
+  adaptive thinking with `prefix_mismatch_behavior: "drop_block"` (Happy Bot edits some earlier turns),
+  the reply's blocks replayed verbatim through `echo` while they match the message, and the cache
+  counts carried in `TurnEnd` to spend.py. The Claude preset uses it.
 - Floating button and hotkey, at the maintainer's request:
   `FloatingButton.qml` is a LayerShellQt surface on the top layer (above
   windows, below full screen, never focused), so the application in use
@@ -2611,6 +2659,10 @@ drag placement, and closing and reopening unpinned were checked on both.
 
 ## Decisions
 
+- Happy Bot is to be written in Rust and run on Linux and Windows; Apple
+  platforms are not targets (the maintainer, 2026-12-07). The current Python
+  and QML build is maintained here. The Rust rewrite for Linux and Windows
+  is scheduled 2026-12-08, in progress in ken/happy-bot.
 - Approval is required only for `danger`: deletion, or OS-level changes that
   could crash the system or stop it booting. Everything else runs unprompted.
 - Happy Bot operates accessible controls in other applications (Phase 5).
