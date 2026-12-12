@@ -19,16 +19,17 @@ as ``voice.piper_speaker`` and given to Piper as ``--speaker`` (``_piper``). Eac
 speaker of a pack, can be heard first: ``Reader.start_sample`` plays the official sample from the
 Piper samples site (``SAMPLES``, at most ``MAX_SAMPLE_BYTES``) without downloading the voice.
 
-``Reader`` speaks one reply or sample at a time on a worker thread and stops it on request; audio is
-played with PipeWire's ``pw-play``, PulseAudio's ``paplay`` or ALSA's ``aplay`` (libsndfile, which
-also reads the samples' MP3).
+``Reader`` speaks one reply or sample at a time on a worker thread and stops it on request. A reply is
+spoken as ``spoken_text.speakable`` rewrites it, so Markdown marks and web addresses are not read out.
+Audio is played with PipeWire's ``pw-play``, PulseAudio's ``paplay`` or ALSA's ``aplay`` (libsndfile,
+which also reads the samples' MP3).
 """
 
 import hashlib
 import json
 import os
 import re
-from . import feature_runtime
+from . import feature_runtime, spoken_text
 from .network import urlopen
 from pathlib import Path
 import shutil
@@ -316,6 +317,7 @@ class Reader:
     def start(self, text, settings):
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Choose a reply to read.")
+        text = spoken_text.speakable(text) or text.strip()
         return self._begin(lambda stop: _piper(text, settings, stop, self.runtime) if settings["speech_engine"] == "piper"
                            else _dispatch(text, settings, stop))
 
