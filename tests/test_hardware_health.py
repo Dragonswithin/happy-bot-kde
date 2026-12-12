@@ -52,8 +52,7 @@ class HardwareHealthTests(unittest.TestCase):
 
     def test_starting_limits_notes_and_device_precedence(self):
         sensor = health._row("cpu", "k10temp", "Tctl", 92, "°C")
-        with patch.object(health.system_monitor, "cpu_model", return_value="Other CPU"):
-            sensor["friendly"], sensor["starting_limits"] = health.sensor_profile("k10temp", "Tctl", "°C")
+        sensor["friendly"], sensor["starting_limits"] = health.sensor_profile("k10temp", "Tctl", "°C")
         from happy_bot.ui_settings import validate_ui
         rules = validate_ui({"sensor_rules":{"cpu":{"mode":"recommended", "note":"Workstation CPU"}}})["sensor_rules"]
         result = health.adjusted(sensor, rules)
@@ -66,12 +65,11 @@ class HardwareHealthTests(unittest.TestCase):
         self.assertEqual((device["suggested"], device["high"], device["critical"]), (False, 98, None))
         self.assertEqual(health.sensor_profile("unknown", "temp1", "°C"), ("", None))
 
-    def test_max_395_gaming_and_framework_board_sensors(self):
-        with patch.object(health.system_monitor, "cpu_model", return_value="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"):
-            sensor = health._row("test", "k10temp", "Tctl", 96, "°C")
-            _, sensor["starting_limits"] = health.sensor_profile("k10temp", "Tctl", "°C")
-            for value, alarm in [(96, ""), (98, "High temperature"), (100, "Critical temperature")]:
-                self.assertEqual(health.adjusted(dict(sensor, value=value), {})["alarm"], alarm)
+    def test_cpu_limits_and_framework_board_sensors(self):
+        sensor = health._row("test", "k10temp", "Tctl", 89, "°C")
+        _, sensor["starting_limits"] = health.sensor_profile("k10temp", "Tctl", "°C")
+        for value, alarm in [(89, ""), (90, "High temperature"), (100, "Critical temperature")]:
+            self.assertEqual(health.adjusted(dict(sensor, value=value), {})["alarm"], alarm)
         self.assertIn("QTH2", health.sensor_profile("cros_ec", "mainboard_ambient@4d", "°C", framework_desktop=True)[0])
         self.assertNotIn("QTH2", health.sensor_profile("cros_ec", "mainboard_ambient@4d", "°C")[0])
 

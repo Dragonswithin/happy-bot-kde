@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import smart_access, system_monitor
+from . import smart_access
 from .system_sensors import _read
 
 UDISKS = "org.freedesktop.UDisks2"
@@ -45,10 +45,6 @@ def _row(key, device, label, value, unit, low=None, high=None, critical=None, al
 
 def sensor_profile(driver, label, unit, *, framework_desktop=False):
     """Readable channel names and advisory alert levels when firmware supplies neither upper limit."""
-    if driver == "k10temp" and label == "Tctl" and unit == "°C":
-        # AMD specifies 100 °C Tjmax for the Ryzen AI Max+ 395. Warn 2 °C before it.
-        if re.search(r"\bRyzen AI Max\+ 395\b", system_monitor.cpu_model(), re.I):
-            return "CPU cooling control", (98, 100)
     if driver in ("coretemp", "k10temp") and unit == "°C":
         return ("CPU cooling control" if label == "Tctl" else "CPU temperature", (90, 100))
     if driver == "amdgpu":
