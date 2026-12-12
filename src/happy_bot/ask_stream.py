@@ -50,7 +50,8 @@ Event stream, in addition to the agent loop's events (see ``agent_loop``):
   restart it by itself.
 
 Every tool is offered. A ``PermissionGate`` built from the
-``approval_policy`` setting and the server's ``ApprovalBroker`` decides, per
+``approval_policy`` setting (``permissions.effective_policy``: none at all while
+``skynet_mode`` is on) and the server's ``ApprovalBroker`` decides, per
 call, whether it runs at once or waits for the user; its approval events
 travel in this same stream and the answer arrives through ``POST /approve``.
 
@@ -124,7 +125,7 @@ from .agent_loop import RepeatedCalls, run_turn, system_prompt
 from .conversation import Message, trim_history
 from .context_meter import estimate, history_window
 from .desktop_context import run_command
-from .permissions import PermissionGate
+from .permissions import PermissionGate, effective_policy
 from .network import is_local_address, urlopen, is_private_model
 from .model_routing import chat_router, ranked_names
 from .tool_storage import hide_json, hide_values, secret_values
@@ -308,7 +309,7 @@ def stream_ask(server: "AssistantServer", body: dict[str, Any], send: Callable[[
             "warnings": warnings,
         })
         gate = PermissionGate(
-            settings.get("approval_policy", "danger"), server.approvals, emit, conversation.cancel, server.runtime_dir)
+            effective_policy(settings), server.approvals, emit, conversation.cancel, server.runtime_dir)
         for reason in skipped:
             emit({"type": "notice", "message": f"Skipped {reason}."})
         first = chain[0][1]

@@ -81,6 +81,12 @@ Schema (version 1)::
                                               #   "danger"     only deletion and OS-level changes
                                               #   "changes"    anything that changes state
                                               #   "everything" every call, including reads
+      "skynet_mode": false,                   # default false; true runs every tool call in the user's
+                                              #   own chats without asking, whatever approval_policy
+                                              #   says (no approval cards; the maintainer, 2026-12-06).
+                                              #   approval_policy is kept for when it is turned off.
+                                              #   Programs borrowing tools (tool_server_routes) still
+                                              #   follow approval_policy.
       "agent": {                              # how a request is carried out; every key optional
         "instructions": "...",                # default SUGGESTED_INSTRUCTIONS; the user's own standing
                                               #   instructions, added to the model's instructions for new
@@ -291,7 +297,7 @@ def default_agent() -> dict[str, Any]:
 def default_settings() -> dict[str, Any]:
     return {
         "version": SETTINGS_VERSION, "tool_servers": {}, "roles": {}, "models": {}, "active_model": "", "auto_rank_models": True,
-        "approval_policy": "danger", "folders": {}, "history_days": DEFAULT_HISTORY_DAYS, "agent": default_agent(),
+        "approval_policy": "danger", "skynet_mode": False, "folders": {}, "history_days": DEFAULT_HISTORY_DAYS, "agent": default_agent(),
         "routines": {}, "layouts": {}, "personal": {"notes_file": "", "todo_file": ""},
         "ui": validate_ui({}), "voice": validate_voice({}), "library": validate_library({}),
         "storage": dict(download_storage.DEFAULTS),
@@ -550,7 +556,7 @@ def validate_settings(raw: Any) -> dict[str, Any]:
     """Return a normalised copy of ``raw`` with defaults filled in, or raise ``SettingsError``."""
     _require(isinstance(raw, dict), "settings must be an object")
     _reject_unknown(set(raw) - {"version", "tool_servers", "roles", "models", "model_order", "active_model", "auto_rank_models",
-                                "approval_policy", "folders",
+                                "approval_policy", "skynet_mode", "folders",
                                 "history_days", "agent", "routines", "layouts", "personal", "ui", "voice",
                                 "wikipedia", "library", "semantic_search", "storage", "photos",
                                 "pictures", "office", "pim", "home"}, "")
@@ -589,6 +595,8 @@ def validate_settings(raw: Any) -> dict[str, Any]:
                                  "'history_days' must be a whole number of days from 0 to 3650")
     policy = raw.get("approval_policy", "danger")
     _require(policy in APPROVAL_POLICIES, f"'approval_policy' must be one of {', '.join(APPROVAL_POLICIES)}")
+    skynet = raw.get("skynet_mode", False)
+    _require(isinstance(skynet, bool), "'skynet_mode' must be true or false")
     return {
         "version": SETTINGS_VERSION,
         "tool_servers": servers,
@@ -598,6 +606,7 @@ def validate_settings(raw: Any) -> dict[str, Any]:
         "auto_rank_models": automatic,
         "active_model": order[0] if order else "",
         "approval_policy": policy,
+        "skynet_mode": skynet,
         "folders": {name: os.path.expanduser(path) for name, path in folders.items()},
         "history_days": history_days,
         "agent": _validate_agent(raw_agent),

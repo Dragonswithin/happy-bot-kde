@@ -17,8 +17,9 @@ Endpoints here:
 
 - ``GET /health``: daemon status, which parts of setup are complete, the
   user's AIs in order (name and whether online) for the popup's per-chat
-  picker, the shared look-and-feel settings (``ui``), and whether the offline
-  library is set up (``library``).
+  picker, the shared look-and-feel settings (``ui``), whether the offline
+  library is set up (``library``), and whether Skynet mode is on (``skynet``),
+  which the chat window shows as a warning.
 - ``POST /ui``: change some of those shared settings (``ui_settings``); the
   panel widget and the app both read them, so they stay the same.
 - ``GET /context``: desktop context capture (``desktop_context``).
@@ -160,6 +161,7 @@ def health(server: "AssistantServer", query: dict[str, list[str]], body: dict[st
                         "listening": server.voice.active}
     library = server.settings.get("library") or {}
     payload["library"] = bool(library.get("books") and settings["tool_servers"].get(library.get("server"), {}).get("enabled"))
+    payload["skynet"] = server.settings.get("skynet_mode") is True  # every action runs without asking (chat warning)
     payload["photos"] = bool((server.settings.get("photos") or {}).get("enabled"))  # photo search is set up (Immich or the own index)
     payload["settings_error"] = server.settings_error
     return 200, payload

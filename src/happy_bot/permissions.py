@@ -12,6 +12,10 @@ Policies (``approval_policy`` setting):
 - ``danger`` (default): only ``danger`` calls ask.
 - ``changes``: ``change`` and ``danger`` calls ask.
 - ``everything``: every call asks, including reads.
+- ``skynet`` (``SKYNET``): nothing asks and no approval card is shown. It is not one of the user's
+  ``approval_policy`` choices but what ``effective_policy`` gives while the ``skynet_mode`` setting is on
+  (the maintainer, 2026-12-06: like Claude Code's bypass-permissions mode). Every call is still written to
+  the action log.
 
 Several files renamed or moved in one request ask first (the maintainer, 2026-12-06): ``rename_paths``
 classifies a list as ``danger`` itself, and ``repeated_move`` makes the second and later ``move_path`` calls
@@ -55,6 +59,7 @@ from typing import Any, Callable
 from .tools.registry import RISK_CHANGE, RISK_DANGER, RISK_READ
 
 POLICIES = ("danger", "changes", "everything")
+SKYNET = "skynet"
 # Tools that move or rename one path per call. From the second such call in one request the call asks, as a
 # list given to ``rename_paths`` does: renaming or moving several files previews and asks first (the
 # maintainer, 2026-12-06).
@@ -74,7 +79,14 @@ def repeated_move(tool: str, risk: str, reason: str, earlier_moves: int) -> tupl
     return risk, reason
 
 
+def effective_policy(settings: dict[str, Any]) -> str:
+    """The policy a turn in the user's own chat runs under: ``SKYNET`` while ``skynet_mode`` is on."""
+    return SKYNET if settings.get("skynet_mode") is True else settings.get("approval_policy", DEFAULT_POLICY)
+
+
 def needs_approval(policy: str, risk: str) -> bool:
+    if policy == SKYNET:
+        return False
     if risk == RISK_DANGER:
         return True
     if risk == RISK_CHANGE:
@@ -175,7 +187,7 @@ class PermissionGate:
         runtime_dir: Path | None = None,
         timeout: float = APPROVAL_TIMEOUT_SECONDS,
     ) -> None:
-        self.policy = policy if policy in POLICIES else DEFAULT_POLICY
+        self.policy = policy if policy in (*POLICIES, SKYNET) else DEFAULT_POLICY
         self.broker = broker
         self.emit = emit
         self.cancel = cancel
