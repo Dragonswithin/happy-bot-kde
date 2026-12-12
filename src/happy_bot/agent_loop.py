@@ -28,7 +28,10 @@ Progress is reported through ``emit`` as JSON-serialisable events, in order:
 - then exactly one of ``{"type": "done", "stop": "answered"|"cancelled"|"step_limit"|"no_answer",
   "actions": [...]}`` or ``{"type": "error", "message": ...}``. A tool marked
   ``ends_turn`` that ran (``ask_user``, ``suggest_next``: buttons for the user)
-  ends the turn as "answered" once the calls of that model reply are done.
+  ends the turn as "answered" once the calls of that model reply are done. One that
+  follows an answer (``Tool.follows_answer``: ``suggest_next``) does so only once
+  the model has written text in this turn; before that, its result asks the model
+  for the answer and the turn goes on (once per turn, so it cannot loop).
 
 ``usage`` adds up the tokens the service reported over the turn's model
 requests (``{"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "requests"}``,
@@ -304,11 +307,15 @@ def run_turn(
     retried_empty = False
     summary_only = False
     recovery_hint = ""
+    answered = False  # the model has written visible text in this turn
+    asked_for_answer = False
+
     def finish(stop: str, **details) -> None:
         emit({"type": "done", "stop": stop, "actions": actions, "usage": usage, **details})
 
     def dispatch(calls: list[ToolCall]) -> bool:
         """Dispatch and record the calls. True means the turn ended here."""
+        nonlocal asked_for_answer
         handed_back = False
         denied_tool = denied_summary = ""
         warned = repeats.key if repeats.count >= 3 else None
@@ -385,6 +392,11 @@ def run_turn(
             if ok and call.name == "read_mail" and tool and tool.source == "builtin" and risk == RISK_READ:
                 parts = mail_fields.receipt_spans(text, getattr(call.arguments, "mail_evidence", None),
                                                   getattr(call.arguments, "mail_envelope", ""))
+            ends = bool(ok and tool and tool.ends_turn)
+            if ends and tool.follows_answer and not answered and not asked_for_answer:
+                asked_for_answer, ends = True, False
+                text += ("\nThe user has the buttons but no answer yet. Write your answer to their request now; "
+                         "do not call " + call.name + " again.")
             private = bool(tool and tool.private)
             history.append(Message("tool", text, tool_call_id=call.id, private=private, mail_parts=parts))
             event = {"type": "tool_result", "id": call.id, "name": call.name, "ok": ok, "text": text[:EVENT_RESULT_CHARS]}
@@ -396,7 +408,7 @@ def run_turn(
             if card:
                 event["card"] = card
             emit(event)
-            handed_back = handed_back or bool(ok and tool and tool.ends_turn)
+            handed_back = handed_back or ends
         if denied_tool:
             if cancel.is_set():
                 finish("cancelled")
@@ -494,6 +506,7 @@ def run_turn(
             finish("no_answer")
             return
         history.append(Message("assistant", text, tuple(calls), echo=echo))
+        answered = answered or bool(text.strip())
         if not calls:
             finish("answered")
             return

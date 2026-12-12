@@ -2,7 +2,8 @@
 
 The tools are called directly and their text read back into the card the popup draws; then a
 scripted provider (``test_provider_and_agent_loop.ScriptedProvider``) asks a question with
-buttons, and the agent loop must stop there instead of asking the model again. Nothing is sent
+buttons, and the agent loop must stop there instead of asking the model again; suggestions made
+before any answer get one request for the answer first. Nothing is sent
 to a real model.
 """
 
@@ -85,6 +86,34 @@ class EndsTurnTests(unittest.TestCase):
         self.assertEqual(result["card"]["choices"], ["Java", "Bedrock"])
         self.assertEqual([message.role for message in history][-2:], ["assistant", "tool"])  # a valid history
 
+
+    def test_suggestions_without_an_answer_ask_once_for_the_answer(self) -> None:
+        provider = ScriptedProvider(
+            [call("c1", "suggest_next", suggestions=["Open garden-plans.md"])],
+            [TextDelta("It is in Documents/Notes/garden-plans.md.")],
+            [TextDelta("never asked")])
+        events: list[dict] = []
+        history = [Message("system", "test"), Message("user", "find the fence note")]
+        run_turn(provider, history, ToolRegistry(choices.choice_tools()), events.append, threading.Event())
+        self.assertEqual(len(provider.seen), 2)
+        self.assertIn("no answer yet", history[3].text)
+        self.assertEqual(choices.choices_card(history[3].text)["choices"], ["Open garden-plans.md"])
+        self.assertEqual(history[-1].text, "It is in Documents/Notes/garden-plans.md.")
+        self.assertEqual(events[-1]["stop"], "answered")
+
+        # With an answer already written, the suggestions end the turn; and the reminder comes only once.
+        cases = (
+            ([[TextDelta("Found it. "), call("c1", "suggest_next", suggestions=["Open it"])]], 1),
+            ([[call("c1", "suggest_next", suggestions=["Open it"])],
+              [call("c2", "suggest_next", suggestions=["Open the file"])]], 2),
+        )
+        for turns, asked in cases:
+            provider = ScriptedProvider(*turns, [TextDelta("never asked")])
+            events = []
+            run_turn(provider, [Message("system", "test"), Message("user", "x")],
+                     ToolRegistry(choices.choice_tools()), events.append, threading.Event())
+            self.assertEqual(len(provider.seen), asked)
+            self.assertEqual(events[-1]["stop"], "answered")
 
 if __name__ == "__main__":
     unittest.main()

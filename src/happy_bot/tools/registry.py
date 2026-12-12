@@ -138,6 +138,9 @@ class Tool:
     # Hands the turn back to the user once it has run (tools/choices.py: buttons the user answers),
     # so the agent loop stops instead of asking the model again.
     ends_turn: bool = False
+    # An ends_turn tool offered after an answer (suggest_next): it hands the turn back only once the model
+    # has written an answer in this turn; otherwise the agent loop asks for the answer first.
+    follows_answer: bool = False
     requires_separate_call: bool = False
     allow_repeated_calls: bool = False
 

@@ -59,9 +59,16 @@ def public_event(event, *, service_results=False):
     return public
 
 
+# Tools offered after an answer (happy_bot.tools.choices ``suggest_next``): the model writes its answer and then
+# calls one in the same message, so the answer comes before its result.
+FOLLOW_UP_TOOLS = {"suggest_next"}
+
+
 def final_answer(events):
-    """Text from the last assistant message after the final tool result, excluding tool output and thinking."""
-    last_tool = max((i for i, event in enumerate(events) if event["type"] == "tool_result"), default=-1)
+    """Text from the last assistant message after the final tool result, excluding tool output and thinking.
+    A follow-up's result (``FOLLOW_UP_TOOLS``) does not end the answer: the text before it is the answer."""
+    last_tool = max((i for i, event in enumerate(events)
+                     if event["type"] == "tool_result" and event.get("name") not in FOLLOW_UP_TOOLS), default=-1)
     return "".join(event["text"] for event in events[last_tool + 1:] if event["type"] == "text_delta").strip()
 
 

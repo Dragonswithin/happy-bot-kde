@@ -10,7 +10,9 @@ let the model put buttons under the conversation, drawn by the popup as a card (
 
 A click sends that button's text as the user's next message; the user can always type something
 else instead. Both tools end the turn (``Tool.ends_turn``): the agent loop stops after them, so
-the model waits for the user rather than guessing an answer. Their result text, which the model
+the model waits for the user rather than guessing an answer. ``suggest_next`` comes after an answer
+(``Tool.follows_answer``): called before the model has written one, the loop asks it once to write
+the answer instead of leaving the user with buttons alone. Their result text, which the model
 reads, says what was shown; ``choices_card`` reads that same text back into the card, so a saved
 conversation shows its buttons again. Each button text is one line of at most
 ``MAX_CHOICE_CHARS`` characters without ``|``, the separator in that text.
@@ -114,9 +116,9 @@ def choice_tools() -> list[Tool]:
              RISK_READ, ask_user, summarize=lambda a: "Ask you a question", card=choices_card, ends_turn=True),
         Tool("suggest_next", "Show 1-3 clickable next steps when the user asks for suggestions or after answering (for example \"Install "
              "it\", \"Open it\"), each a short request in the user's words. Only when there is a clear next step. "
-             "Ends your turn.",
+             "Write your answer first; this ends your turn.",
              object_schema({"suggestions": {**texts, "description": "1 to 3 short requests, a few words each"}},
                            ["suggestions"]),
              RISK_READ, suggest_next, summarize=lambda a: "Suggest what to do next", card=choices_card,
-             ends_turn=True),
+             ends_turn=True, follows_answer=True),
     ]
