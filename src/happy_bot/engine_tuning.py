@@ -1,4 +1,5 @@
-"""Tuning Happy Bot's local chat engine to this computer: its GPU backend and how many CPU threads it uses.
+"""Tuning Happy Bot's local chat engine to this computer: its GPU backend, how many CPU threads it uses and,
+for a model that drafts its replies, how far ahead it drafts (draft_tuning.py).
 
 Measured on the maintainer's computer on 2026-11-30 (a 32-thread Ryzen AI Max+ 395, its Radeon 8060S
 running all of a 27B model): llama.cpp's default of half the processor's threads (16) kept about seven
@@ -19,8 +20,18 @@ there (``/api/ps``); otherwise it is skipped. ``choose`` keeps, of the combinati
 typical request (``REFERENCE_READ`` tokens read, ``REFERENCE_WRITE`` written) is within ``TOLERANCE`` of the
 fastest (runs differ by a few percent on their own), the one using the least CPU. It is written into the
 engine's unit (``LLAMA_ARG_THREADS`` and the backend's settings), the engine restarts with it and is warmed
-again (engine_warmup.py), and the measurements are kept in ``tuning.json`` beside the engine (``record``)
-for the settings page to show. A computer with too few threads and one backend is left alone.
+again (engine_warmup.py). Then, on the engine as tuned, draft_tuning.py ``tune`` measures each drafting
+length of a model that drafts and saves the fastest on the model. The measurements and the engine's version
+(``/api/version``) are kept in ``tuning.json`` beside the engine (``record``) for the settings page to show,
+also when the drafting part was stopped. A computer with too few threads and one backend keeps its engine
+settings; only the drafting is measured there.
+
+``retune_after_update`` (called hourly from local_chat.py ``update_loop``) starts a drafting-only run
+(``TuneJob.start(server, draft_only=True)``) when the engine answering is a different version from the one
+last tuned, because a new llama.cpp can change the best length. It does not touch the backend or the
+threads: those need the engine restarted, which Happy Bot never does on its own (the maintainer's choice,
+2026-12-06, local_chat.py); "Tune for this computer" measures everything again. It waits until Happy Bot
+is idle, and a chat stops it like any other run.
 
 It runs as the last step of setting up a downloaded model (local_chat.py ``StarterJob``) and when the user
 asks ("Tune for this computer" in the engine's settings, ``POST /models/local-engine/tune``). The model
@@ -45,7 +56,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.request import Request
 
-from . import local_chat
+from . import draft_tuning, local_chat
 from .network import urlopen
 from .runtime_paths import write_private_file
 
@@ -157,16 +168,31 @@ def measure(endpoint: str, model: str, threads: int, location: Path, check: Call
 
 
 def record(settings: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """The last tuning (``{"model", "backend", "threads", "cpu_threads", "results", "skipped", "at"}``), or None."""
+    """The last tuning (``{"model", "backend", "threads", "cpu_threads", "results", "skipped", "at",
+    "engine_version"}``, and ``"draft"``, draft_tuning.py ``tune``'s result, for a model that drafts), or None."""
     try:
         return json.loads((local_chat.root(settings) / RECORD_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
 
+def engine_version(endpoint: str) -> str:
+    """The version of the engine answering at ``endpoint`` (``/api/version``), or "" when it does not say."""
+    with urlopen(endpoint + "/api/version", timeout=10) as response:
+        return str(json.load(response).get("version") or "")
+
+
 def summary(found: dict[str, Any]) -> str:
-    """One sentence on a tuning, for the user: what it chose, against the untuned engine (the build's own
-    backend with the most threads)."""
+    """What a tuning chose, for the user: the engine's settings (when they were measured) and the drafting."""
+    parts = [_engine_summary(found)] if found.get("results") else []
+    if found.get("draft"):
+        parts.append(draft_tuning.summary(found["draft"]))
+    return " ".join(parts) or "This computer has too few CPU threads to tune."
+
+
+def _engine_summary(found: dict[str, Any]) -> str:
+    """One sentence on the engine's settings, against the untuned engine (the build's own backend with the
+    most threads)."""
     backend = found.get("backend", "")
     chosen = next((item for item in found["results"]
                    if item["threads"] == found["threads"] and item.get("backend", "") == backend), None)
@@ -196,14 +222,15 @@ class TuneJob:
         with self.lock:
             return self.active
 
-    def start(self, server: "AssistantServer") -> dict[str, Any]:
-        """Start measuring in the background; raises ``Stopped`` when it cannot start."""
+    def start(self, server: "AssistantServer", draft_only: bool = False) -> dict[str, Any]:
+        """Start measuring in the background (only the drafting with ``draft_only``); raises ``Stopped`` when
+        it cannot start."""
         with self.lock:
             if self.active:
                 raise Stopped("The engine is being tuned already.")
             self._begin()
-            self.worker = threading.Thread(target=copy_context().run, args=(self._execute, server), daemon=True,
-                                           name="engine-tuning")
+            self.worker = threading.Thread(target=copy_context().run, args=(self._execute, server, draft_only),
+                                           daemon=True, name="engine-tuning")
             self.worker.start()
             return dict(self.state)
 
@@ -224,9 +251,9 @@ class TuneJob:
             self._begin()
         return self._execute(server)
 
-    def _execute(self, server: "AssistantServer") -> dict[str, Any] | None:
+    def _execute(self, server: "AssistantServer", draft_only: bool = False) -> dict[str, Any] | None:
         try:
-            found = self._measure_and_apply(server)
+            found = self._measure_and_apply(server, draft_only)
         except (Stopped, OSError, ValueError, KeyError, local_chat.SetupError) as error:
             message = str(error) if isinstance(error, (Stopped, local_chat.SetupError)) else (
                 f"The engine could not be measured: {error}")
@@ -239,7 +266,7 @@ class TuneJob:
                        completed=0, total=0)
         return found
 
-    def _measure_and_apply(self, server: "AssistantServer") -> dict[str, Any] | None:
+    def _measure_and_apply(self, server: "AssistantServer", draft_only: bool = False) -> dict[str, Any] | None:
         endpoint = local_chat.endpoint(server.unit_dir)
         if not endpoint:
             raise Stopped("Happy Bot's local chat engine is not set up.")
@@ -252,8 +279,6 @@ class TuneJob:
         cpu_threads = os.cpu_count() or 1
         counts = candidates(cpu_threads)
         backends = local_chat.backends(server.unit_dir)
-        if len(counts) < 2 and len(backends) < 2:
-            return None
 
         def check() -> None:
             if server.state.status != "idle":
@@ -261,6 +286,33 @@ class TuneJob:
 
         location = local_chat.root(server.settings)
         previous = local_chat.engine_settings(server.unit_dir)
+        earlier = record(server.settings) or {}
+        if draft_only or (len(counts) < 2 and len(backends) < 2):
+            # The engine's settings stay; the last measurement of them is kept with the new drafting.
+            kept = earlier if earlier.get("model") == name else {}
+            found = {"model": name, "backend": previous["backend"], "threads": previous["threads"],
+                     "cpu_threads": cpu_threads, "results": kept.get("results", []), "skipped": kept.get("skipped", [])}
+        else:
+            found = self._measure_engine(server, endpoint, model, name, location, previous, counts, backends, check)
+            found["cpu_threads"] = cpu_threads
+        found.update(at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), engine_version=engine_version(endpoint))
+        try:
+            found["draft"] = draft_tuning.tune(endpoint, model, check, lambda text: self._progress(message=text))
+        finally:
+            # Kept also when the drafting was stopped: the engine's own settings were already applied.
+            write_private_file(location / RECORD_FILE, json.dumps(found, indent=2))
+            warmup = getattr(server, "engine_warmup", None)
+            if warmup is not None:
+                warmup.last = ""  # loads the model as tuned and reads the instructions ahead of a chat
+                warmup.request()
+        if not found["results"] and not found["draft"]:
+            return None
+        return found
+
+    def _measure_engine(self, server: "AssistantServer", endpoint: str, model: str, name: str, location: Path,
+                        previous: dict[str, Any], counts: list[int], backends: list[str],
+                        check: Callable[[], None]) -> dict[str, Any]:
+        """Measure every backend and thread count, then restart the engine with the best (``choose``)."""
         results, skipped, total, step = [], [], len(backends) * len(counts), 0
         try:
             for backend in backends:
@@ -285,14 +337,8 @@ class TuneJob:
         except BaseException:
             self._restore(server, endpoint, previous)
             raise
-        found = {"model": name, "backend": chosen["backend"], "threads": chosen["threads"], "cpu_threads": cpu_threads,
-                 "results": results, "skipped": skipped, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-        write_private_file(location / RECORD_FILE, json.dumps(found, indent=2))
-        warmup = getattr(server, "engine_warmup", None)
-        if warmup is not None:
-            warmup.last = ""  # loads the model with the chosen threads and reads the instructions ahead of a chat
-            warmup.request()
-        return found
+        return {"model": name, "backend": chosen["backend"], "threads": chosen["threads"], "results": results,
+                "skipped": skipped}
 
     def _switch(self, server: "AssistantServer", endpoint: str, backend: str) -> None:
         """Run the engine on ``backend`` (restarting it when that changes); its other settings stay."""
@@ -314,6 +360,30 @@ class TuneJob:
                 local_chat.answering(endpoint, 60)
         except (OSError, local_chat.SetupError):
             pass
+
+
+def retune_after_update(server: "AssistantServer") -> bool:
+    """Start a drafting-only tuning when the engine answering is not the version last tuned; True if started.
+
+    Only after a tuning that recorded its engine version, while Happy Bot is idle and nothing is tuning."""
+    found = record(server.settings)
+    endpoint = local_chat.endpoint(server.unit_dir)
+    if not found or not found.get("engine_version") or not endpoint:
+        return False
+    tuning = getattr(server, "engine_tuning", None)
+    if tuning is None or server.state.status != "idle" or tuning.running():
+        return False
+    try:
+        version = engine_version(endpoint)
+    except (OSError, ValueError):
+        return False  # the engine is not running; it is checked again later
+    if not version or version == found["engine_version"]:
+        return False
+    try:
+        tuning.start(server, draft_only=True)
+    except Stopped:
+        return False
+    return True
 
 
 Reply = tuple[int, dict[str, Any]]

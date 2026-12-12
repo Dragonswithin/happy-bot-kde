@@ -1,7 +1,9 @@
 """Tests for src/happy_bot/engine_tuning.py: which backends and thread counts are compared, which one is kept,
 what is said, and the job's run against a stand-in engine (no model is loaded and no service is restarted:
 the measurement, the engine's unit and its restarts are replaced). The figures in ``MEASURED`` are the ones
-measured on the maintainer's computer on 2026-11-30."""
+measured on the maintainer's computer on 2026-11-30. The drafting part (draft_tuning.py) is replaced by
+``self.draft``; its own tests are in test_draft_tuning.py. Also the hourly check that measures the drafting
+again after the engine changed version (``retune_after_update``)."""
 
 from __future__ import annotations
 
@@ -97,6 +99,8 @@ class JobTests(unittest.TestCase):
         self.engine = {"context": 65536, "keep_alive": "1h", "memory_saver": True, "threads": 0, "backend": ""}
         self.measured: list[tuple[str, int]] = []
         self.vulkan_on_gpu = True
+        self.draft = mock.Mock(return_value=None)  # draft_tuning.tune: the model does not draft
+        self.version = "0.40.21"
 
         def fake_measure(endpoint, model, threads, location, check, backend=""):
             check()
@@ -116,7 +120,10 @@ class JobTests(unittest.TestCase):
                    mock.patch.object(local_chat, "engine_settings", side_effect=lambda unit_dir: dict(self.engine)),
                    mock.patch.object(local_chat, "pause", return_value=True),
                    mock.patch.object(local_chat, "write_engine", side_effect=write_engine),
-                   mock.patch.object(local_chat, "answering", return_value=True)]
+                   mock.patch.object(local_chat, "answering", return_value=True),
+                   mock.patch.object(engine_tuning.draft_tuning, "tune",
+                                     side_effect=lambda *args, **kwargs: self.draft(*args, **kwargs)),
+                   mock.patch.object(engine_tuning, "engine_version", side_effect=lambda endpoint: self.version)]
         for patcher in patches:
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -178,6 +185,51 @@ class JobTests(unittest.TestCase):
         status, reply = engine_tuning.tune_status(self.server, {}, {})
         self.assertEqual((status, reply["tuning"]["backend"]), (200, "vulkan"))
         self.assertIn("96% less CPU", reply["summary"])
+
+    def test_the_drafting_is_measured_on_the_tuned_engine_and_kept_with_it(self) -> None:
+        draft = {"length": 2, "previous": 4, "results": [{"length": 4, "write_per_second": 55.0},
+                                                         {"length": 2, "write_per_second": 70.0}]}
+        self.draft.side_effect = lambda *args, **kwargs: (self.measured.append(("draft", 0)), draft)[1]
+        found = self.server.engine_tuning.run(self.server)
+        self.assertEqual(self.measured[-1], ("draft", 0))  # after every backend and thread count
+        self.assertEqual(self.draft.call_args.args[:2], ("http://127.0.0.1:5000", "qwen:27b"))
+        self.assertEqual((found["draft"]["length"], found["engine_version"]), (2, "0.40.21"))
+        self.assertEqual(engine_tuning.record({})["draft"]["length"], 2)
+        self.assertIn("It drafts 2 tokens ahead (70 tokens a second), 27% faster than the model's own setting of 4.",
+                      self.server.engine_tuning.status()["message"])
+
+    def test_a_chat_during_the_drafting_keeps_the_engines_new_settings(self) -> None:
+        def busy(*args, **kwargs):
+            raise engine_tuning.Stopped("Tuning stopped because Happy Bot was asked something.")
+
+        self.draft.side_effect = busy
+        self.assertIsNone(self.server.engine_tuning.run(self.server))
+        self.assertEqual((self.engine["backend"], self.engine["threads"]), ("vulkan", 1))  # not put back
+        kept = engine_tuning.record({})
+        self.assertEqual((kept["threads"], "draft" in kept), (1, False))
+        self.assertIn("was asked something", self.server.engine_tuning.status()["message"])
+
+    def test_after_an_engine_update_only_the_drafting_is_measured_again(self) -> None:
+        self.assertFalse(engine_tuning.retune_after_update(self.server), "never tuned: nothing to redo")
+        self.server.engine_tuning.run(self.server)
+        self.measured.clear()
+        self.draft.reset_mock()
+        self.assertFalse(engine_tuning.retune_after_update(self.server), "same engine")
+        self.version = "0.41.0"
+        self.server.state.status = "thinking"
+        self.assertFalse(engine_tuning.retune_after_update(self.server), "waits until Happy Bot is idle")
+        self.server.state.status = "idle"
+        self.engine["context"] = 1234
+        self.draft.return_value = {"length": 1, "previous": 2, "results": [{"length": 1, "write_per_second": 60.0}]}
+        self.assertTrue(engine_tuning.retune_after_update(self.server))
+        self.server.engine_tuning.worker.join(10)
+        self.assertEqual(self.measured, [])  # no backend or thread count: those would restart the engine
+        self.draft.assert_called_once()
+        again = engine_tuning.record({})
+        self.assertEqual((again["engine_version"], again["draft"]["length"], again["threads"]), ("0.41.0", 1, 1))
+        self.assertEqual(len(again["results"]), 10, "the engine's last measurement is kept")
+        self.assertEqual(self.engine["context"], 1234, "the engine's settings were not written")
+        self.assertFalse(engine_tuning.retune_after_update(self.server), "done for this version")
 
 
 if __name__ == "__main__":

@@ -24,7 +24,9 @@ restarts it on its own (the maintainer's choice, 2026-12-06): a restart ends any
 giving, so the user decides when. ``serves`` tells whether a configured model runs on this engine, the only
 one Happy Bot may restart.
 
-``update_loop`` (a daemon thread, once a day) keeps Happy Bot's own engine on the reviewed release:
+``update_loop`` (a daemon thread) keeps Happy Bot's own engine on the reviewed release once a day
+(``UPDATE_SECONDS``), and every ``RETUNE_CHECK_SECONDS`` asks engine_tuning.py ``retune_after_update`` to
+measure the drafting again once the engine runs a new version:
 ``stage_engine_update`` downloads and verifies ``VERSION`` when the unit still starts an older engine
 Happy Bot installed, then points the unit at it for the engine's next start, so a chat in progress is not
 interrupted. It does nothing under Local only, for a unit Happy Bot did not write, or while setup runs.
@@ -53,6 +55,8 @@ from .network import urlopen
 from .runtime_paths import DAEMON_UNIT, write_private_file
 
 VERSION = "0.40.21"
+UPDATE_SECONDS = 24 * 3600
+RETUNE_CHECK_SECONDS = 3600  # a staged engine runs from its next start, whenever that is
 # Sizes and SHA-256 digests published on the pinned Ollama GitHub release.
 PACKAGES = {
     "amd64": (1678084821, "cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d972602064d7b"),
@@ -197,14 +201,24 @@ def stage_engine_update(server, closing):
 
 
 def update_loop(server, closing):
+    staged = float("-inf")
     while not closing.is_set():
+        if time.monotonic() - staged >= UPDATE_SECONDS:
+            staged = time.monotonic()
+            try:
+                message = stage_engine_update(server, closing)
+                if message:
+                    print(message, flush=True)
+            except (OSError, SetupError) as error:
+                print(f"Local chat engine update: {error}", flush=True)
+        from .engine_tuning import retune_after_update  # it imports this module
+
         try:
-            message = stage_engine_update(server, closing)
-            if message:
-                print(message, flush=True)
-        except (OSError, SetupError) as error:
-            print(f"Local chat engine update: {error}", flush=True)
-        if closing.wait(24 * 3600):
+            if retune_after_update(server):
+                print("The local chat engine changed version; measuring its drafting again.", flush=True)
+        except (OSError, ValueError, KeyError) as error:
+            print(f"Local chat engine tuning: {error}", flush=True)
+        if closing.wait(RETUNE_CHECK_SECONDS):
             return
 
 
