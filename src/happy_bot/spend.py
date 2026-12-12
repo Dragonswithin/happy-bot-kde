@@ -2,7 +2,9 @@
 
 A model entry may carry prices (``input_price`` and ``output_price``, in the
 user's currency per million tokens, settings.py; both default to 0 = free,
-as for a local model). After every request ``record`` adds the tokens the
+as for a local model), and for a service with a prompt cache what reading from
+and writing to it cost (``cache_read_price``, ``cache_write_price``; default the
+input price). After every request ``record`` adds the tokens the
 service reported (``TurnEnd`` in ``conversation.py``) and their cost to the
 ledger, ``$XDG_DATA_HOME/happy-bot/spend.json`` (0600), kept as one
 entry per month and model so it survives restarts but stays small.
@@ -58,19 +60,31 @@ def _load(path: Path) -> dict[str, Any]:
         return {}
 
 
-def cost(model: dict[str, Any], input_tokens: int, output_tokens: int) -> float:
-    return (input_tokens * float(model.get("input_price", 0)) + output_tokens * float(model.get("output_price", 0))) / 1e6
+def cost(model: dict[str, Any], input_tokens: int, output_tokens: int, cache_read: int = 0, cache_write: int = 0) -> float:
+    """What a request cost. ``cache_read`` and ``cache_write`` are the parts of ``input_tokens`` the service read
+    from or wrote to its prompt cache, priced at the model's ``cache_read_price`` and ``cache_write_price``
+    (settings.py); a model without them prices them as ordinary input."""
+    price_in = float(model.get("input_price", 0))
+    uncached = max(0, input_tokens - cache_read - cache_write)
+    return (uncached * price_in + cache_read * float(model.get("cache_read_price", price_in))
+            + cache_write * float(model.get("cache_write_price", price_in))
+            + output_tokens * float(model.get("output_price", 0))) / 1e6
 
 
-def record(name: str, model: dict[str, Any], input_tokens: int, output_tokens: int, path: Path | None = None) -> float:
-    """Add one request's tokens and cost; returns the cost."""
+def record(name: str, model: dict[str, Any], input_tokens: int, output_tokens: int, path: Path | None = None,
+           cache_read: int = 0, cache_write: int = 0) -> float:
+    """Add one request's tokens and cost; returns the cost. The cache counts are parts of ``input_tokens``
+    (``cost``) and are kept in the ledger too, so the month shows how much the cache served."""
     target = path or ledger_path()
-    spent = cost(model, input_tokens, output_tokens)
+    spent = cost(model, input_tokens, output_tokens, cache_read, cache_write)
     with _lock:
         data = _load(target)
         entry = data.setdefault(_month(), {}).setdefault(name, {"input_tokens": 0, "output_tokens": 0, "cost": 0.0})
         entry["input_tokens"] += input_tokens
         entry["output_tokens"] += output_tokens
+        if cache_read or cache_write:
+            entry["cache_read_tokens"] = int(entry.get("cache_read_tokens", 0)) + cache_read
+            entry["cache_write_tokens"] = int(entry.get("cache_write_tokens", 0)) + cache_write
         entry["cost"] = round(entry["cost"] + spent, 6)
         months = sorted(data)[-24:]
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

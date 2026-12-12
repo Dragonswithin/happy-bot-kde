@@ -31,7 +31,8 @@ Progress is reported through ``emit`` as JSON-serialisable events, in order:
   ends the turn as "answered" once the calls of that model reply are done.
 
 ``usage`` adds up the tokens the service reported over the turn's model
-requests (``{"input_tokens", "output_tokens", "requests"}``), for the
+requests (``{"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "requests"}``,
+the cache counts being parts of ``input_tokens``), for the
 spending record (``spend``) and the popup.
 
 ``actions`` is the turn's record of every call that was not a pure read:
@@ -298,7 +299,7 @@ def run_turn(
         succeeded = set()  # shared across models that handle this turn
     repeats = repeated_calls if repeated_calls is not None else RepeatedCalls()
     actions: list[dict[str, str]] = []
-    usage = {"input_tokens": 0, "output_tokens": 0, "requests": 0}
+    usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "requests": 0}
     retried_empty = False
     summary_only = False
     recovery_hint = ""
@@ -454,6 +455,8 @@ def run_turn(
                     usage["requests"] += 1
                     usage["input_tokens"] += event.input_tokens
                     usage["output_tokens"] += event.output_tokens
+                    usage["cache_read_tokens"] += event.cache_read_tokens
+                    usage["cache_write_tokens"] += event.cache_write_tokens
                     if meter is not None and event.input_tokens > 0:
                         emit({"type": "context_usage", **meter, "used": event.input_tokens, "estimated": False})
                     echo = event.echo
@@ -510,6 +513,8 @@ def run_turn(
                     usage["requests"] += 1
                     usage["input_tokens"] += event.input_tokens
                     usage["output_tokens"] += event.output_tokens
+                    usage["cache_read_tokens"] += event.cache_read_tokens
+                    usage["cache_write_tokens"] += event.cache_write_tokens
         except ProviderError:
             pass  # The turn ends as a step limit either way; the report could not be had.
         if cancel.is_set():

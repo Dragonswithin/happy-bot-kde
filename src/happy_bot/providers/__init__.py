@@ -10,12 +10,14 @@ from __future__ import annotations
 from typing import Any
 
 from .base import ModelProvider, ProviderError
+from .anthropic_messages import AnthropicMessagesProvider
 from .openai_compatible import OpenAICompatibleProvider
 from .openai_responses import OpenAIResponsesProvider
 
 # openai_compatible: /chat/completions, which most services speak. openai_responses: OpenAI's
-# /responses, which its newest models need for tools (the OpenAI preset uses it).
-PROVIDER_KINDS = ("openai_compatible", "openai_responses")
+# /responses, which its newest models need for tools (the OpenAI preset uses it). anthropic: Anthropic's
+# /messages, which has prompt caching (the Claude preset uses it).
+PROVIDER_KINDS = ("openai_compatible", "openai_responses", "anthropic")
 
 __all__ = ["ModelProvider", "ProviderError", "PROVIDER_KINDS", "create_provider"]
 
@@ -25,7 +27,8 @@ def create_provider(model: dict[str, Any], no_thinking: bool = False) -> ModelPr
     (``thinking``, ``max_reply_tokens``).
 
     ``no_thinking`` asks a reasoning model on this computer or the user's own server to answer without
-    hidden thinking, for short tasks (``OpenAICompatibleProvider``); the Responses provider ignores it.
+    hidden thinking, for short tasks (``OpenAICompatibleProvider``); the Responses and Anthropic providers
+    ignore it (current Claude models cannot stop thinking).
     """
     from ..network import is_private_model
 
@@ -37,7 +40,11 @@ def create_provider(model: dict[str, Any], no_thinking: bool = False) -> ModelPr
                                         api_key=model.get("api_key", ""), headers=model.get("headers") or {},
                                         thinking=thinking, max_reply_tokens=reply, private=is_private_model(model),
                                         thinking_off=no_thinking)
-    if kind in PROVIDER_KINDS:
+    if kind == "anthropic":
+        return AnthropicMessagesProvider(base_url=model["base_url"], model=model["model"],
+                                         api_key=model.get("api_key", ""), headers=model.get("headers") or {},
+                                         thinking=thinking, max_reply_tokens=reply)
+    if kind == "openai_responses":
         return OpenAIResponsesProvider(base_url=model["base_url"], model=model["model"],
                                        api_key=model.get("api_key", ""), headers=model.get("headers") or {},
                                        thinking=thinking, max_reply_tokens=reply)

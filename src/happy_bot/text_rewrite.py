@@ -178,18 +178,19 @@ def rewrite(settings: dict[str, Any], text: str, style: str, instruction: str = 
     for name, model in models:
         try:
             provider = create_provider(model, no_thinking=True)  # a short task: thinking only costs time
-            reply, used_in, used_out, stop = "", 0, 0, ""
+            reply, used_in, used_out, stop, cached = "", 0, 0, "", (0, 0)
             for event in provider.stream(messages, [], threading.Event()):
                 if isinstance(event, TextDelta):
                     reply += event.text
                 elif isinstance(event, TurnEnd):
                     used_in, used_out = event.input_tokens, event.output_tokens
+                    cached = (event.cache_read_tokens, event.cache_write_tokens)
                     stop = event.stop_reason
         except ProviderError as error:
             problems.append(f"{name}: {error}")
             continue
-        spend.record(name, model, used_in, used_out)
-        if stop in {"length", "max_output_tokens", "cancelled", "content_filter"}:
+        spend.record(name, model, used_in, used_out, cache_read=cached[0], cache_write=cached[1])
+        if stop in {"length", "max_output_tokens", "max_tokens", "cancelled", "content_filter"}:
             problems.append(f"{name}: the answer was incomplete")
             continue
         result = clean(reply, text if replaces else "")

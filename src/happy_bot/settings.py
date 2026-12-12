@@ -33,15 +33,20 @@ Schema (version 1)::
       "models": {
         "<name>": {
           "provider": "openai_compatible",    # required; or "openai_responses" (OpenAI's newer API, which its
-                                              #   newest models need for tools; the OpenAI preset sets it)
-          "base_url": "http://host:port/v1",  # required; the API root above /chat/completions
+                                              #   newest models need for tools; the OpenAI preset sets it),
+                                              #   or "anthropic" (Anthropic's Messages API, with prompt
+                                              #   caching; the Claude preset sets it)
+          "base_url": "http://host:port/v1",  # required; the API root above /chat/completions (/messages)
           "model": "<model id>",              # required; as the service names it
-          "api_key": "",                      # default ""; sent as a bearer token when set
+          "api_key": "",                      # default ""; sent as a bearer token (x-api-key for anthropic)
           "headers": {"Name": "value"},       # default {}; extra request headers some services need
           "context_window": 32768,            # 0 when unknown; tokens, used to trim long conversations
           "vision": false,                    # default false; whether the model accepts images
           "input_price": 0,                   # default 0; cost per million input tokens, in the user's
           "output_price": 0,                  #   currency, for spending totals and the limit (spend.py)
+          "cache_read_price": 0,              # optional; cost per million input tokens read from the
+          "cache_write_price": 0,             #   service's prompt cache / written to it; when absent
+                                              #   they cost the input price (e.g. Claude Opus 5.5: 0.2, 5)
           "monthly_cap": 0,                   # default 0 = no limit; once this model has cost this much this
                                               #   month, requests skip it and go to the next model in the order
           "chat_router": false,               # preferred first model while automatic model selection is on
@@ -230,7 +235,7 @@ from .runtime_paths import APP_DIR_NAME, write_private_file
 from .tools.shell import DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, SUPPORTED_TERMINALS
 
 SETTINGS_VERSION = 2
-PROVIDER_KINDS = ("openai_compatible", "openai_responses")  # see providers/__init__.py
+PROVIDER_KINDS = ("openai_compatible", "openai_responses", "anthropic")  # see providers/__init__.py
 DEFAULT_CONTEXT_WINDOW = 0
 APPROVAL_POLICIES = ("danger", "changes", "everything")
 FOLDER_NAMES = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
@@ -433,9 +438,9 @@ def _validate_model(name: str, raw: Any) -> dict[str, Any]:
     _require(bool(_NAME_PATTERN.match(name)), f"{where}: names use letters, digits, '_', '.' or '-' (max 64)")
     _require(isinstance(raw, dict), f"{where} must be an object")
     _reject_unknown(set(raw) - {"provider", "base_url", "model", "api_key", "headers", "context_window", "vision",
-                                "input_price", "output_price", "monthly_cap", "hand_over_long", "routing_profile", "free_to_use",
+                                "input_price", "output_price", "cache_read_price", "cache_write_price", "monthly_cap", "hand_over_long", "routing_profile", "free_to_use",
                                 "own_server", "thinking", "max_reply_tokens", "chat_router", "routing_hint"}, f"{where}: ")
-    for price in ("input_price", "output_price"):
+    for price in ("input_price", "output_price", "cache_read_price", "cache_write_price"):
         value = raw.get(price, 0)
         _require(isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 10000,
                  f"{where}: '{price}' must be a number from 0 (per million tokens)")
@@ -503,6 +508,7 @@ def _validate_model(name: str, raw: Any) -> dict[str, Any]:
         "vision": raw.get("vision", False),
         "input_price": raw.get("input_price", 0),
         "output_price": raw.get("output_price", 0),
+        **{price: raw[price] for price in ("cache_read_price", "cache_write_price") if price in raw},
         "monthly_cap": cap,
         "routing_profile": profile,
         "free_to_use": raw.get("free_to_use", False),

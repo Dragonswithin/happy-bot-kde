@@ -693,7 +693,9 @@ def _attempt(provider, name: str, model: dict[str, Any], conversation, registry,
         if event["type"] == "done":
             usage = event.get("usage") or {}
             event = {**event, "model": name, "model_id": model.get("model", name),
-                     "cost": spend.record(name, model, usage.get("input_tokens", 0), usage.get("output_tokens", 0))}
+                     "cost": spend.record(name, model, usage.get("input_tokens", 0), usage.get("output_tokens", 0),
+                                          cache_read=usage.get("cache_read_tokens", 0),
+                                          cache_write=usage.get("cache_write_tokens", 0))}
             if selected and event["stop"] == "answered" and not conversation.cancel.is_set():
                 held.append({**event, "type": "delegate", "target": selected[0]})
                 return

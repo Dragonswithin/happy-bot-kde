@@ -98,12 +98,16 @@ class ToolCallReady:
 
 @dataclass(frozen=True)
 class TurnEnd:
-    """End of one model response. ``stop_reason`` is the provider's own word for why."""
+    """End of one model response. ``stop_reason`` is the provider's own word for why. ``input_tokens`` is the
+    whole prompt; ``cache_read_tokens`` and ``cache_write_tokens`` are the parts of it the service read from
+    or wrote to its prompt cache (providers/anthropic_messages.py), priced apart by spend.py."""
 
     stop_reason: str = ""
     input_tokens: int = 0
     output_tokens: int = 0
     echo: str = ""  # the reply's ``Message.echo``
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
 
 ProviderEvent = TextDelta | ThinkingDelta | ToolCallReady | TurnEnd

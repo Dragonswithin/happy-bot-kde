@@ -206,7 +206,7 @@ def recovered_correctly(events, attempts, backup, correct, decoy):
     if not events or not any(
         a.get("model") == UNAVAILABLE
         and a.get("status") == 503
-        and a.get("endpoint", "").endswith(("/chat/completions", "/responses"))
+        and a.get("endpoint", "").endswith(("/chat/completions", "/responses", "/messages"))
         for a in attempts
     ):
         return False

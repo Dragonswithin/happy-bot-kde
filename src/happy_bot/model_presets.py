@@ -1,12 +1,13 @@
 """Online AI services the setup wizard's Chat step offers by name, with directions for getting a key.
 
 Each preset is what a person needs to go from "I use Claude" to a working model without knowing an
-API address: the service's OpenAI-compatible address (``base_url``, used through
-``providers.openai_compatible``, or OpenAI's own Responses API when ``provider`` says
-``openai_responses``), the page where keys are made (``key_url``), two or three plain
+API address: the service's API address (``base_url``, used through ``providers.openai_compatible`` unless
+``provider`` names another: OpenAI's own Responses API, ``openai_responses``, or Anthropic's Messages
+API, ``anthropic``, which has prompt caching), the page where keys are made (``key_url``), two or three plain
 steps (``key_steps``), where the user's words go (``privacy``), and suggested models (``models``,
 each ``{"id", "label"}``, best start first, with prices per million tokens when the service
-publishes them, copied into the model entry for the spending cap). ``context_window`` is used when
+publishes them, copied into the model entry for the spending cap, and for a service with a prompt cache
+what reading from and writing to it cost). ``context_window`` is used when
 the service does not report one. ``model_setup.use`` fills a model entry from the preset; the
 settings page lists them through ``GET /models/presets`` (``listing``).
 
@@ -33,15 +34,20 @@ PRESETS: tuple[dict[str, Any], ...] = (
         "description": "Anthropic's Claude models, strong at careful reasoning, writing and using tools.",
         "privacy": "Whatever Happy Bot reads for a request is sent to Anthropic.",
         "base_url": "https://api.anthropic.com/v1",
+        "provider": "anthropic",  # the Messages API: prompt caching, which its OpenAI-compatible address lacks
         "key_url": "https://platform.claude.com/settings/keys",
         "key_steps": "Sign in to the Claude Console and choose Create key. Pick a workspace for it (Default is "
                      "fine), then copy the key: it is shown only once. A Claude.ai subscription is separate: the "
                      "Console bills API use on its own.",
         "context_window": 1_000_000,
         "models": [
-            {"id": "claude-opus-5-5", "label": "best for most things", "input_price": 4, "output_price": 20},
-            {"id": "claude-sonnet-5-5", "label": "faster", "input_price": 2, "output_price": 10},
-            {"id": "claude-haiku-5-5", "label": "fastest, cheapest"},
+            # Cache reads and 5-minute cache writes, from Anthropic's prompt caching page (2026-12-07).
+            {"id": "claude-opus-5-5", "label": "best for most things", "input_price": 4, "output_price": 20,
+             "cache_read_price": 0.2, "cache_write_price": 5},
+            {"id": "claude-sonnet-5-5", "label": "faster", "input_price": 2, "output_price": 10,
+             "cache_read_price": 0.1, "cache_write_price": 2.5},
+            {"id": "claude-haiku-5-5", "label": "fastest, cheapest", "input_price": 0.1, "output_price": 0.5,
+             "cache_read_price": 0.01, "cache_write_price": 0.125},
         ],
     },
     {

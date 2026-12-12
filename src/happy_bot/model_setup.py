@@ -90,7 +90,8 @@ def _entry(body: dict[str, Any], local_only: bool = False) -> tuple[str, dict[st
         entry["vision"] = True
     if preset:
         prices = model_presets.suggested(preset["id"], model_id)
-        entry.update({key: prices[key] for key in ("input_price", "output_price") if key in prices})
+        entry.update({key: prices[key] for key in ("input_price", "output_price", "cache_read_price", "cache_write_price")
+                      if key in prices})
     # "claude-opus-5-5", not "claude-claude-opus-5-5": the service's name only when the id lacks it.
     base = f"{preset['id']}-{model_id}" if preset and not model_id.lower().startswith(preset["id"]) else model_id
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", base).strip("-")[:56] or "model", entry

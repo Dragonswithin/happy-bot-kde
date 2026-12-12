@@ -143,7 +143,7 @@ class RewriteTests(unittest.TestCase):
                 mock.patch.object(text_rewrite.spend, "record") as recorded:
             result = text_rewrite.rewrite(order, "there fixed", "fix")
         self.assertEqual(result, {"text": "Their fixed.", "model": "local", "replaces": True})
-        recorded.assert_called_once_with("local", order["models"]["local"], 10, 5)
+        recorded.assert_called_once_with("local", order["models"]["local"], 10, 5, cache_read=0, cache_write=0)
         messages, tools = working.seen[0]
         self.assertEqual(tools, [])
         self.assertIn("Correct the spelling", messages[1].text)
