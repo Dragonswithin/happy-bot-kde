@@ -10,6 +10,8 @@ guest lane's own, judged here by the package database alone.
 
 Every problem a check returns is one fixed sentence.
 """
+import time
+
 from . import gate_verdict as verdict
 from .gate_scenario import Scenario, calls, png, say
 
@@ -77,9 +79,20 @@ def _desktop_added(before, after, facts):
 
 
 def _seed_windows(desk, rng, mode):
-    desk.user("setsid -f systemsettings >/dev/null 2>&1; setsid -f konsole >/dev/null 2>&1; "
-              "for n in $(seq 1 60); do pgrep -x systemsettings >/dev/null && pgrep -x konsole >/dev/null && break; sleep 0.25; done; sleep 4")
-    return {}
+    """Open System Settings and Konsole and return once KWin shows both windows at a size and place that held
+    for a second: an application still starting can restore its saved geometry over a request that came first."""
+    desk.user("setsid -f systemsettings >/dev/null 2>&1; setsid -f konsole >/dev/null 2>&1")
+    previous = None
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        state = desk.probe()
+        shown = [verdict.windows(state, cls) for cls in ("systemsettings", "konsole")]
+        places = [[(w["x"], w["y"], w["width"], w["height"]) for w in found] for found in shown]
+        if all(len(found) == 1 for found in shown) and places == previous:
+            return {}
+        previous = places
+        time.sleep(1)
+    raise RuntimeError("System Settings and Konsole did not both settle on screen within 60 seconds")
 
 
 def _konsole_open(before, after, facts):

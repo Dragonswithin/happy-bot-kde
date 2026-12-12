@@ -120,7 +120,47 @@ def selection(model):
             for name in names}, automatic
 
 
-def _inference_body(body, model):
+# The API path each provider kind posts to, below the model's address (happy_bot/providers).
+ENDINGS = {"openai_compatible": "/chat/completions", "openai_responses": "/responses", "anthropic": "/messages"}
+_ANTHROPIC_VERSION = "2026-10-21"  # providers/anthropic_messages.py API_VERSION and BETA
+_ANTHROPIC_BETAS = {"thinking-binding-controls-2026-08-01"}
+_ANTHROPIC_BLOCKS = {"text", "image", "tool_use", "tool_result", "thinking", "redacted_thinking"}
+
+
+def ending(provider):
+    return ENDINGS.get(provider, "/chat/completions")
+
+
+def _anthropic_body(body, model):
+    """An Anthropic Messages request (providers/anthropic_messages.py): only inference fields and blocks."""
+    fields = {"model", "max_tokens", "stream", "messages", "system", "tools", "cache_control", "thinking", "output_config"}
+    if not isinstance(body, dict) or set(body) - fields or body.get("model") != model or body.get("stream") is not True:
+        return False
+    tools = body.get("tools", [])
+    if not isinstance(tools, list) or any(not isinstance(tool, dict) or "type" in tool or set(tool) - {
+            "name", "description", "input_schema", "cache_control"} for tool in tools):
+        return False  # client tools only: a typed tool would be a server tool (web search, code execution)
+    system = body.get("system", [])
+    if not isinstance(system, list) or any(not isinstance(part, dict) or part.get("type") != "text" for part in system):
+        return False
+    if not isinstance(body.get("messages"), list):
+        return False
+    for message in body["messages"]:
+        if not isinstance(message, dict) or message.get("role") not in ("user", "assistant") \
+                or not isinstance(message.get("content"), list):
+            return False
+        for block in message["content"]:
+            if not isinstance(block, dict) or block.get("type") not in _ANTHROPIC_BLOCKS:
+                return False
+            source = block.get("source")
+            if block["type"] == "image" and not (isinstance(source, dict) and source.get("type") == "base64"):
+                return False  # no URLs: the host would fetch them
+    return True
+
+
+def _inference_body(body, model, provider="openai_compatible"):
+    if provider == "anthropic":
+        return _anthropic_body(body, model)
     fields = {"model", "messages", "input", "stream", "store", "instructions", "stream_options",
               "chat_template_kwargs", "reasoning", "reasoning_effort", "max_tokens", "max_output_tokens", "tools"}
     if not isinstance(body, dict) or set(body) - fields or body.get("model") != model or body.get("stream") is not True:
@@ -184,7 +224,9 @@ class ModelOffers:
 
 
 class _Relay(BaseHTTPRequestHandler):
-    """The guest may stream chat completions for selected models. All other routes are closed."""
+    """The guest may stream inference requests for selected models, in the shape of the model's provider kind
+    (``_inference_body``; an Anthropic model's key goes as ``x-api-key`` with the guest's ``anthropic-version``
+    and ``anthropic-beta`` passed on when they are the provider's own). All other routes are closed."""
     def log_message(self, *_):
         pass
 
@@ -202,7 +244,8 @@ class _Relay(BaseHTTPRequestHandler):
             body = json.loads(payload)
         except (ValueError, UnicodeError, RecursionError):
             body = None
-        if not _inference_body(body, entry["model"]):
+        provider = entry.get("provider", "openai_compatible")
+        if not _inference_body(body, entry["model"], provider):
             self.send_error(403)
             return
         if hasattr(self.server, "offers"):
@@ -211,10 +254,19 @@ class _Relay(BaseHTTPRequestHandler):
             self.send_error(503, "configured local model is unavailable")
             return
         headers = {**entry.get("headers", {}), "Content-Type": "application/json"}
-        if entry.get("api_key"):
+        if provider == "anthropic":
+            version, beta = self.headers.get("anthropic-version"), self.headers.get("anthropic-beta")
+            if version != _ANTHROPIC_VERSION or (beta and beta not in _ANTHROPIC_BETAS):
+                self.send_error(403)
+                return
+            headers["anthropic-version"] = version
+            if beta:
+                headers["anthropic-beta"] = beta
+            if entry.get("api_key"):
+                headers["x-api-key"] = entry["api_key"]
+        elif entry.get("api_key"):
             headers["Authorization"] = "Bearer " + entry["api_key"]
-        ending = "/responses" if entry["provider"] == "openai_responses" else "/chat/completions"
-        url = entry["base_url"].rstrip("/") + ending
+        url = entry["base_url"].rstrip("/") + ending(provider)
         req = Request(url, data=payload, headers=headers)
         try:
             reply = urlopen(req, timeout=DEADLINE)
@@ -347,7 +399,7 @@ def _run_selected(case, variant, model, seed, selected, automatic, steps=None):
             raw[name].pop("_test_unavailable", None)
             if raw[name].get("routing_profile", {}).get("identity"):
                 raw[name]["routing_profile"] = {**raw[name]["routing_profile"], "identity": [entry["provider"], proxy, entry["model"]]}
-            endpoint = "/responses" if entry["provider"] == "openai_responses" else "/chat/completions"
+            endpoint = ending(entry["provider"])
             relay.routes[proxy + endpoint] = entry
             relay.aliases[proxy + endpoint] = name
         threading.Thread(target=relay.serve_forever, daemon=True).start()

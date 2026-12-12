@@ -8,7 +8,8 @@ What is read:
 
 - ``files``: every entry of the user's home folder that is the user's own: name, and for a file its size
   and a SHA-256 prefix (of the first and last megabyte for a file over ``BIG_BYTES``), for a folder ``"dir"``, for a link its target. Left out are caches, Happy Bot's
-  own state and the desktop's bookkeeping (``listed``): ``.cache``, everything under ``.config`` except
+  own state and the desktop's bookkeeping (``listed``): ``.cache``, the ``.directory`` files Dolphin and
+  the Plasma desktop write into a folder to keep its view settings, everything under ``.config`` except
   autostart entries, the user's systemd units and ``mimeapps.list``, and everything under ``.local``
   except ``bin``, the trash and the user's application entries.
 - ``texts``: the content of each such file that is small (up to ``TEXT_BYTES``) and valid UTF-8, so a
@@ -61,7 +62,7 @@ def _kept(relative):
 def listed(relative):
     """Whether an entry is the user's own: not a cache, Happy Bot's state or the desktop's bookkeeping."""
     rest, kept = _kept(relative)
-    if relative.split("/")[0] == ".cache":
+    if relative.split("/")[0] == ".cache" or relative.rpartition("/")[2] == ".directory":
         return False
     return kept is None or any(rest == part or rest.startswith(part + "/") for part in kept)
 

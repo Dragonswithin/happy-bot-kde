@@ -323,10 +323,10 @@ def exercise(scenario, vm, seed, config, mode="run", replies=None, requests=None
 def hosted(model):
     """A model the user configured by name that is not on this computer, for the gate's one hosted pass.
     ``engine.selection`` knows only local models. The entry, with its key, stays on the host: the guest gets
-    the relay's address (``guest._relay``), which forwards chat-completions and responses requests."""
+    the relay's address (``guest._relay``), which forwards inference requests in the provider's own shape."""
     from happy_bot import settings as settings_store
     entry = settings_store.load_settings().get("models", {}).get(model)
-    return {model: entry} if entry and entry.get("provider") in ("openai_compatible", "openai_responses") else {}
+    return {model: entry} if entry and entry.get("provider") in ("openai_compatible", "openai_responses", "anthropic") else {}
 
 
 def run(case, variant, model, seed, steps=None):

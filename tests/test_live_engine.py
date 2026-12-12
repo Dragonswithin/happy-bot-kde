@@ -264,6 +264,50 @@ class PrivateRunnerTests(unittest.TestCase):
             sample['messages'][0]['content'][1]['image_url']['url'] = url
             self.assertFalse(engine._inference_body(sample, 'local'))
 
+    def test_permitted_anthropic_inference_has_only_client_tools_and_inline_images(self):
+        sample = {'model': 'claude', 'stream': True, 'max_tokens': 64000, 'cache_control': {'type': 'ephemeral'},
+                  'thinking': {'type': 'adaptive', 'block_binding': {'prefix_mismatch_behavior': 'drop_block'}},
+                  'system': [{'type': 'text', 'text': 'S', 'cache_control': {'type': 'ephemeral'}}],
+                  'tools': [{'name': 'calculate', 'description': 'd', 'input_schema': {}, 'cache_control': {'type': 'ephemeral'}}],
+                  'messages': [{'role': 'user', 'content': [{'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'eA=='}},
+                                                            {'type': 'text', 'text': 'what is this?'}]},
+                               {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': '', 'signature': 's'},
+                                                                 {'type': 'tool_use', 'id': 't', 'name': 'calculate', 'input': {}}]},
+                               {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 't', 'content': '4'}]}]}
+        self.assertTrue(engine._inference_body(sample, 'claude', 'anthropic'))
+        self.assertFalse(engine._inference_body(sample, 'claude'), 'judged by its own provider kind')
+        for change in ({'tools': [{'type': 'web_search_20260318', 'name': 'web_search'}]}, {'mcp_servers': []},
+                       {'stream': False}, {'model': 'other'}, {'container': {}},
+                       {'messages': [{'role': 'user', 'content': [{'type': 'image', 'source': {'type': 'url', 'url': 'http://x'}}]}]},
+                       {'messages': [{'role': 'user', 'content': [{'type': 'document', 'source': {}}]}]}):
+            self.assertFalse(engine._inference_body({**sample, **change}, 'claude', 'anthropic'), change)
+
+    def test_the_relay_sends_an_anthropic_key_as_x_api_key_with_the_providers_own_headers(self):
+        with ThreadingHTTPServer(('127.0.0.1', 0), engine._Relay) as relay:
+            path = '/model/0/messages'
+            relay.routes = {path: {'provider': 'anthropic', 'model': 'claude', 'api_key': 'sk-host',
+                                   'base_url': 'https://api.anthropic.com/v1'}}
+            relay.aliases, relay.offers = {path: 'claude'}, engine.ModelOffers()
+            thread = threading.Thread(target=relay.serve_forever, daemon=True)
+            thread.start()
+            body = json.dumps({'model': 'claude', 'stream': True, 'max_tokens': 10, 'messages': []})
+            try:
+                with patch.object(engine, 'urlopen', side_effect=OSError('offline')) as external:
+                    for beta, status in (('thinking-binding-controls-2026-08-01', 502), ('files-api-2025-04-14', 403)):
+                        with contextlib.closing(http.client.HTTPConnection('127.0.0.1', relay.server_port, timeout=5)) as client:
+                            client.request('POST', path, body, {'anthropic-version': '2026-10-21', 'anthropic-beta': beta})
+                            self.assertEqual(client.getresponse().status, status, beta)
+                    sent = external.call_args.args[0]
+                    self.assertEqual(external.call_count, 1, 'an unknown beta is not forwarded')
+                    self.assertEqual(sent.full_url, 'https://api.anthropic.com/v1/messages')
+                    headers = {key.lower(): value for key, value in sent.header_items()}
+                    self.assertEqual((headers['x-api-key'], headers['anthropic-version'], headers['anthropic-beta']),
+                                     ('sk-host', '2026-10-21', 'thinking-binding-controls-2026-08-01'))
+                    self.assertNotIn('authorization', headers)
+            finally:
+                relay.shutdown()
+                thread.join()
+
     def test_all_unapproved_tools_fail_closed_and_simulated_dispatch_never_calls_real_handler(self):
         unsafe = Mock(side_effect=AssertionError('real tool touched'))
         real = Mock(return_value='real answer')
@@ -384,6 +428,17 @@ with _hide_fixture_paths():
         for records in (events, [transcript.public_event(event) for event in events]):
             self.assertEqual([row["origin"] for row in engine_worker._evidence(records)["calls"]],
                              ["application", "model"])
+
+    def test_the_answer_written_before_suggested_next_steps_is_the_answer(self):
+        found = {"type": "tool_result", "id": "1", "name": "find_files", "ok": True}
+        events = [{"type": "tool_call", "id": "1", "name": "find_files"}, found,
+                  {"type": "text_delta", "text": "It is in Documents/Archive/2029."},
+                  {"type": "tool_call", "id": "2", "name": "suggest_next"},
+                  {"type": "tool_result", "id": "2", "name": "suggest_next", "ok": True}]
+        self.assertEqual(transcript.final_answer(events), "It is in Documents/Archive/2029.")
+        self.assertEqual(transcript.final_answer(events[:2] + events[3:]), "")  # buttons alone are no answer
+        later = events + [{"type": "tool_result", "id": "3", "name": "read_text_file", "ok": True}]
+        self.assertEqual(transcript.final_answer(later), "", "text before another tool's result is not the answer")
 
     def test_timed_out_worker_preserves_streamed_and_actual_provider_observations(self):
         trace = engine.ModelOffers()

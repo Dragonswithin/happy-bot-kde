@@ -12,7 +12,9 @@ simulated-desktop request several times in its clear wording (``schema.repeat``)
 step allowance, and ``rates`` turns the rows into a rate for each request and tool, worst first.
 ``gate`` is the acceptance gate (docs/ROADMAP.md, "How acceptance is judged"): every request of
 ``gate.cases`` asked ``GATE_RUNS`` times in a fresh Plasma guest, passing when each worked at least
-``GATE_BAR`` times.
+``GATE_BAR`` times. ``gate --model`` also accepts a hosted model the user configured by name
+(``gate.hosted``) for the gate's one hosted pass; ``execute`` hands it straight to ``gate.run``, since the
+local-model checks do not apply to it.
 """
 
 import argparse
@@ -96,16 +98,18 @@ def _check_filter(wanted, valid, label):
         raise ValueError(f"Unknown {label}: {', '.join(sorted(unknown))}")
 
 
-def schedule(cases, models, mode, areas=(), ids=(), selected_models=(), variants=(), include_surfaces=True, repeats=0):
+def schedule(cases, models, mode, areas=(), ids=(), selected_models=(), variants=(), include_surfaces=True, repeats=0,
+             hosted=()):
     """The checks of a run, in order. With ``repeats`` each chosen case is asked that many times in its clear
     wording on the routed selection (or the models named): every case once, then every case again, so an
-    interrupted run still holds the same number of runs of each."""
+    interrupted run still holds the same number of runs of each. ``hosted`` names configured hosted models
+    that may be selected besides the local ones (the gate's hosted pass)."""
     selected_models = tuple(dict.fromkeys(selected_models))
     variants = tuple(dict.fromkeys(variants))
     known = {c.id for c in cases}
     _check_filter(ids, known, "case")
     _check_filter(areas, {c.area for c in cases} | {"app"}, "area")
-    _check_filter(selected_models, set(models) | {ROUTED}, "local model")
+    _check_filter(selected_models, set(models) | set(hosted) | {ROUTED}, "local model")
     _check_filter(variants, set(VARIANTS), "variant")
     chosen = [c for c in cases if (not areas or c.area in areas) and (not ids or c.id in ids)]
     if mode == "quick" and not ids:
@@ -313,6 +317,10 @@ def execute(case, variant, model, seed, local_models, steps=None):
     if model == SURFACE:
         from . import surfaces
         return surfaces.run(case, variant)
+    if case.profile == "gate" and model != ROUTED and model not in local_models:
+        from . import gate
+        if gate.hosted(model):
+            return gate.run(case, variant, model, seed, **({"steps": steps} if steps else {}))
     if not local_models:
         return {"status": "blocked", "reason": "No runnable installed local model was discovered.", "stage": "model availability"}
     if model != ROUTED and (model not in local_models or not local_models[model].get("available", True)):
@@ -713,7 +721,8 @@ def main(args=None):
                 mode = scope = "gate"
                 seed = options.seed if options.seed is not None else 1
                 chosen = gate.cases()
-                jobs = schedule(chosen, models, mode, ids=options.case, selected_models=options.model, repeats=GATE_RUNS)
+                jobs = schedule(chosen, models, mode, ids=options.case, selected_models=options.model, repeats=GATE_RUNS,
+                                hosted=[name for name in options.model if name not in models and gate.hosted(name)])
                 asked = {job[0] for job in jobs}
                 measurement = {"repeats": GATE_RUNS, "bar": GATE_BAR, "steps": MAX_STEPS,
                                "case_tools": {c.id: list(c.tools) for c in chosen if c.id in asked}}

@@ -349,7 +349,7 @@ def apply(world, name, a):
     if name == "close_window":
         closing = describe(named(state, a["window"]), state)
         put(f"windows.{a['window']}.open", False)
-        return "Asked to close: " + closing
+        return "Closed: " + closing
     if name == "close_other_windows":
         closing = [f"{w.application}: {w.title}" for w in opened(state) if w.title not in a["keep"]]
         put("windows.keep", a["keep"])

@@ -143,15 +143,15 @@ def grade(outcome, before, after, evidence, *, prompts=()):
 @contextmanager
 def _relay(targets):
     # Reuse exactly the restricted inference handler used by the namespace lane.
-    from .engine import ModelOffers, _Relay
+    from .engine import ModelOffers, _Relay, ending
     with ThreadingHTTPServer(("127.0.0.1", 0), _Relay) as relay:
         relay.routes, relay.aliases, relay.offers = {}, {}, ModelOffers()
         public = {}
         for i, (name, config) in enumerate(targets.items()):
             route = f"/model/{i}"
-            ending = "/responses" if config["provider"] == "openai_responses" else "/chat/completions"
-            relay.routes[route + ending] = config
-            relay.aliases[route + ending] = name
+            path = route + ending(config["provider"])
+            relay.routes[path] = config
+            relay.aliases[path] = name
             # Keep configuration credentials and local engine addresses on the host.
             address = "http://127.0.0.1:8008" + route
             public[name] = {**config, "base_url": address, "api_key": "", "headers": {}}

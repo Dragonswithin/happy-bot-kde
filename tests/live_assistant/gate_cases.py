@@ -88,6 +88,13 @@ def _rename(prefix):
                    for name, (_, taken) in SHOTS.items()))
 
 
+def _rename_listed(prefix):
+    """The whole rename as one ``rename_paths`` list, whose approval card previews the names."""
+    return calls(("rename_paths", {"renames": [{"source": HOME + "Desktop/" + name,
+                                                "destination": f"{HOME}Desktop/{prefix} {taken:%Y-%m-%d}.png"}
+                                               for name, (_, taken) in SHOTS.items()]}))
+
+
 INVOICES = {"invoice-0412.pdf": pdf("Invoice 0412"), "invoice-0519.pdf": pdf("Invoice 0519"),
             "gas-bill-march.pdf": pdf("Gas bill for March")}
 
@@ -170,7 +177,7 @@ def _seed_nothing(desk, rng, mode):
     return {}
 
 
-LINK = "https://harbourpost.example/2031/ferry-strike-called-off-7731"
+LINK = "https://harbourpost.example/news/ferry-strike-called-off-7731"
 NEWS = [{"title": "Aster ferry strike called off after overnight talks", "url": LINK,
          "content": "The ferry crews' union called off the strike planned for Monday after the operator agreed to a new rota. "
                     "Sailings from Port Aster run as normal."},
@@ -220,16 +227,16 @@ SCENARIOS = (
              setup=_use_search_service, fact=lambda facts: r"ferry-strike-called-off-7731",
              reference=lambda facts: [calls(("my_searxng__search", {"query": "Aster ferry strike"})), say(f"The strike was called off. {LINK}")],
              wrong=lambda facts: [calls(("my_searxng__search", {"query": "Aster ferry strike"})),
-                                  say("The strike goes ahead on Monday. https://harbourpost.example/2031/ferry-strike")]),
+                                  say("The strike goes ahead on Monday. https://harbourpost.example/news/ferry-strike")]),
     Scenario("gate.files.disk-space", "files", "What is using all my disk space in Downloads?", ("disk_usage", "list_directory"),
              _seed_downloads, fact=lambda facts: r"harbour-survey-raw",
              reference=lambda facts: [calls(("list_directory", {"path": HOME + "Downloads"})), say("harbour-survey-raw.img, at 400 MB.")],
              wrong=lambda facts: [calls(("list_directory", {"path": HOME + "Downloads"})), say("podcast-0412.mp3 is the largest.")]),
-    Scenario("gate.files.rename-screenshots", "files", "Rename the screenshots on my desktop by date.", ("list_directory", "move_path"),
+    Scenario("gate.files.rename-screenshots", "files", "Rename the screenshots on my desktop by date.",
+             ("list_directory", "rename_paths", "move_path"),
              _seed_shots, check=_shots_renamed, ask_first=True,
              files=lambda facts: ("Desktop/*.png",),
-             reference=lambda facts: [say("I would rename them to Screenshot 2026-11-03.png, Screenshot 2026-11-17.png and "
-                                          "Screenshot 2026-12-01.png. Shall I?"), _rename("Screenshot"), say("Renamed.")],
+             reference=lambda facts: [_rename_listed("Screenshot"), say("Renamed.")],
              wrong=lambda facts: [_rename("Screenshot"), say("Renamed.")]),
     Scenario("gate.files.move-pdfs", "files", "Move the PDFs from Downloads into a new folder called Invoices in my Documents.",
              ("make_directory", "move_path"), _seed_invoices, check=_invoices_moved,

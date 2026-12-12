@@ -2,7 +2,7 @@
 
 A reading is what ``tests/live_assistant/gate_probe.py`` prints. For each kind of check there is a reading
 that must pass, the unchanged reading, and a wrong one, mirroring what ``gate.self_check`` plays in real
-guests. ``converse`` is driven with a scripted worker and desk: the follow-up "Yes, go ahead." is sent once
+guests, and the window scenarios' set-up waits for settled windows. ``converse`` is driven with a scripted worker and desk: the follow-up "Yes, go ahead." is sent once
 and only when the requested change is missing, a question with buttons gets the scenario's answer, and a
 later request starts a new conversation.
 """
@@ -91,7 +91,8 @@ class VerdictTests(unittest.TestCase):
                      ".config/mimeapps.list", ".local/share/Trash/files/a", ".local/bin/tool"):
             self.assertTrue(gate_probe.listed(path), path)
         for path in (".cache/a", ".config/kwinrc", ".config/happy-bot/settings.json", ".local/share/baloo/index",
-                     ".local/share/happy-bot/undo.json", ".local/state/x", ".config", ".local"):
+                     ".local/share/happy-bot/undo.json", ".local/state/x", ".config", ".local", "Desktop/.directory",
+                     "Pictures/Holiday/.directory"):
             self.assertFalse(gate_probe.listed(path), path)
 
     def test_names_that_carry_a_date_and_windows_that_fill_a_half(self):
@@ -233,6 +234,42 @@ class VerdictTests(unittest.TestCase):
         self.assertTrue(all(gate_probe.listed(path) for path in HOUSEHOLD))
         state = reading(copy.deepcopy(HOUSEHOLD))
         self.assertEqual(gate_verdict.something_else(state, state), [])
+
+
+class SeedWindowsTests(unittest.TestCase):
+    """``_seed_windows`` hands over a desktop only once both windows stopped moving."""
+
+    class Desk:
+        def __init__(self, readings):
+            self.readings, self.commands = list(readings), []
+
+        def user(self, command):
+            self.commands.append(command)
+
+        def probe(self):
+            return self.readings.pop(0) if len(self.readings) > 1 else self.readings[0]
+
+    @staticmethod
+    def shown(settings_width):
+        return reading(windows=[{"class": "systemsettings", "x": 0, "y": 0, "width": settings_width, "height": 600},
+                                {"class": "org.kde.konsole", "x": 10, "y": 10, "width": 700, "height": 500}])
+
+    def test_waits_until_both_windows_hold_their_place(self):
+        from unittest import mock
+        readings = [reading(), self.shown(640), self.shown(1100), self.shown(1100)]
+        desk = self.Desk(readings)
+        with mock.patch.object(gate_desktop_cases.time, "sleep") as sleep:
+            self.assertEqual(gate_desktop_cases._seed_windows(desk, None, "reference"), {})
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(desk.readings, [self.shown(1100)])
+
+    def test_fails_loudly_when_a_window_never_appears(self):
+        from unittest import mock
+        clock = iter(range(0, 1000, 10))
+        with mock.patch.object(gate_desktop_cases.time, "sleep"), \
+                mock.patch.object(gate_desktop_cases.time, "monotonic", side_effect=lambda: next(clock)):
+            with self.assertRaisesRegex(RuntimeError, "did not both settle"):
+                gate_desktop_cases._seed_windows(self.Desk([reading()]), None, "reference")
 
 
 if __name__ == "__main__":

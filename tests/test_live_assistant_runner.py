@@ -123,6 +123,21 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.execute(case, "clear", "small", 1, self.models)["status"], "unsupported")
         self.assertEqual(runner.execute(case, "clear", runner.ROUTED, 1, {})["status"], "blocked")
 
+    def test_the_gate_takes_a_configured_hosted_model_past_the_local_model_checks(self):
+        from live_assistant import gate
+        case = gate.cases()[0]
+        with self.assertRaisesRegex(ValueError, "Unknown local model: hosted-one"):
+            runner.schedule([case], self.models, "gate", selected_models=["hosted-one"], repeats=5)
+        jobs = runner.schedule([case], self.models, "gate", selected_models=["hosted-one"], repeats=5, hosted=["hosted-one"])
+        self.assertEqual({model for _, _, model in jobs}, {"hosted-one"})
+        self.assertEqual(len(jobs), 5)
+        with patch.object(gate, "hosted", return_value={"hosted-one": {}}), \
+                patch.object(gate, "run", return_value={"status": "passed"}) as run:
+            self.assertEqual(runner.execute(case, "clear", "hosted-one", 1, {})["status"], "passed")
+        run.assert_called_once_with(case, "clear", "hosted-one", 1)
+        with patch.object(gate, "hosted", return_value={}):
+            self.assertEqual(runner.execute(case, "clear", "hosted-one", 1, self.models)["status"], "blocked")
+
     def test_partial_report_does_not_conflate_a_tool_call_with_a_verified_case(self):
         jobs = [["a", "clear", "@routed"], ["b", "clear", "@routed"], ["c", "clear", "@routed"]]
         with tempfile.TemporaryDirectory() as tmp:
