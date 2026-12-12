@@ -51,11 +51,9 @@ import org.kde.layershell as LayerShell
  * unchanged, like ResultsPopup.qml's, so main.qml treats either the same;
  * `dismissed` is emitted whenever it closes.
  *
- * It is the app's whole interface, so it never stays hidden: the compositor
- * closes a layer-shell surface whose screen goes away or is re-created (a
- * remote session changing the resolution, a monitor unplugged), and Qt then
- * hides the window. `reshow` shows it again shortly after, which gives it a
- * new surface on a screen that remains.
+ * When a display disconnects, the compositor closes its layer-shell
+ * surfaces and Qt hides the window. Show the same window again on a
+ * remaining or returning screen, keeping the shortcut's saved position.
  */
 PositionedWindow {
     id: floating
@@ -248,6 +246,9 @@ PositionedWindow {
 
     width: Math.round(closedWidth + (openWidth - closedWidth) * reveal)
     height: Math.round(closedHeight + (openHeight - closedHeight) * reveal)
+    // main.qml hides plasmawindowed's host window. With it as the implicit
+    // transient parent, Qt defers showing the shortcut until the host reappears.
+    transientParent: null
     visible: true
     title: i18n("Happy Bot")
 
@@ -256,14 +257,14 @@ PositionedWindow {
                                                       : LayerShell.Window.KeyboardInteractivityNone
 
     Component.onCompleted: layout()
-    onVisibleChanged: if (!visible) reshow.restart()
     onSizeChanged: layout()
 
-    // Waits for Qt to finish moving the window off a removed screen before asking for a new surface.
+    // Qt supplies a zero-sized placeholder when the last display disconnects.
+    // Start the delay only once Qt has a usable screen for the new surface.
     Timer {
-        id: reshow
         interval: 250
-        onTriggered: if (!floating.visible) {
+        running: !floating.visible && floating.screen?.width > 0 && floating.screen?.height > 0
+        onTriggered: {
             floating.visible = true;
             floating.layout();
         }

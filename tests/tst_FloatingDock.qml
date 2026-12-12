@@ -14,14 +14,23 @@ Item {
     function i18np(single, plural, count) { return count === 1 ? single : plural; }
     function i18nc(context, message) { return message; }
 
-    HappyBot.FloatingButton {
-        id: shortcut
-        session: HappyBot.AssistantSession { configuredUrl: "http://127.0.0.1:9" }
-        activity: HappyBot.IconActivity {}
-        useRobotMascot: true
-        onClicked: open()
-        onMenuRequested: menuOpen = true
-        onMoved: (x, y) => { posX = x; posY = y; }
+    // Like plasmawindowed, the host is visible at launch and hidden while the shortcut runs.
+    Window {
+        id: host
+        visible: true
+        width: 100
+        height: 100
+
+        HappyBot.FloatingButton {
+            id: shortcut
+            session: HappyBot.AssistantSession { configuredUrl: "http://127.0.0.1:9" }
+            activity: HappyBot.IconActivity {}
+            useRobotMascot: session.ui.robot_mascot
+            onClicked: open()
+            onCloseRequested: close()
+            onMenuRequested: menuOpen = true
+            onMoved: (x, y) => { posX = x; posY = y; }
+        }
     }
 
     SignalSpy { id: clicks; target: shortcut; signalName: "clicked" }
@@ -277,11 +286,43 @@ Item {
             compare(shortcut.edgeFor(shortcut.screenWidth - shortcut.size - 40, shortcut.screenHeight - shortcut.size - 2), "bottom");
         }
 
-        // The compositor closing the surface (its screen went away) hides the window; it must come back.
-        function test_showsAgainAfterTheSurfaceIsClosed() {
-            shortcut.visible = false;
-            tryCompare(shortcut, "visible", true, 2000);
-            compare(leftMargin(), shortcut.placedX);
+        function test_showsAgainAfterTheSurfaceIsClosed_data() {
+            return [{tag: "free", docked: false}, {tag: "docked", docked: true}];
+        }
+
+        function test_showsAgainAfterTheSurfaceIsClosed(data) {
+            shortcut.posX = data.docked ? shortcut.screenWidth - shortcut.size : 112;
+            shortcut.posY = 100;
+            setMode(data.docked, 100);
+            tryCompare(shortcut, "width", data.docked ? shortcut.tabReach : shortcut.size);
+            const ui = shortcut.session.ui;
+            shortcut.session.ui = Object.assign({}, ui, {robot_mascot: true, robot_style: "rivet"});
+            host.hide();
+            try {
+                // A screen can reconnect several times. Each time the old surface closes, Qt hides the window.
+                for (let cycle = 0; cycle < 2; ++cycle) {
+                    shortcut.hide();
+                    verify(!shortcut.visible);
+                    tryCompare(shortcut, "visible", true, 2000);
+                    verify(!host.visible);
+                    compare(leftMargin(), data.docked ? shortcut.screenWidth - shortcut.width : shortcut.posX);
+                    compare(moves.count, 0);
+                }
+                mouseClick(shortcut.contentItem, shortcut.width / 2, shortcut.height / 2);
+                tryCompare(shortcut, "reveal", 1);
+                const view = findView(shortcut.contentItem);
+                compare(view.accent, HappyBot.Look.robotDesign("rivet").accent);
+                shortcut.session.ui = Object.assign({}, ui, {robot_mascot: false});
+                verify(view.nativeLook);
+                const closeButton = findChild(view, "assistantClose");
+                mouseClick(closeButton);
+                tryCompare(shortcut, "reveal", 0);
+                verify(shortcut.visible);
+                verify(!host.visible);
+            } finally {
+                shortcut.session.ui = ui;
+                host.show();
+            }
         }
 
         function test_clickOpensAndLeavingKeepsAssistantOpen() {
